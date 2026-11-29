@@ -816,7 +816,8 @@ pip install -r requirements.txt
 
 | 文件 | 必须 | 说明 |
 |------|------|------|
-| `models/yolov8n.pt` | ✅ | 默认 YOLOv8 检测模型 |
+| `models/yolo26s.pt` | ✅ | 默认检测模型（YOLO26，Yolo26Backend；缺失时回退 yolov8n） |
+| `models/yolov8n.pt` | 推荐 | YOLOv8 检测模型（默认回退项） |
 | `models/yolov8n-pose.pt` | 推荐 | 姿态估计（骨骼+手势） |
 | `models/yolov8n.onnx` | 可选 | ONNX 版本（DirectML 加速） |
 | `models/yolo26n.pt` | 可选 | YOLO26 检测模型 |
@@ -860,7 +861,7 @@ MainWindow.closeEvent()
 ├── main.py              # 入口（必须）
 ├── start.bat            # 启动脚本（自动定位项目目录与 venv；venv 缺失时提示并回退 PATH python）
 ├── venv/                # 虚拟环境（必须）
-├── models/              # 模型文件（必须至少含 yolov8n.pt）
+├── models/              # 模型文件（默认检测器需 yolo26s.pt；缺失时回退 yolov8n.pt 自动发现/下载）
 ├── ai/                  # 推理模块（必须）
 ├── gui/                 # GUI 模块（必须）
 ├── camera/              # 采集模块（必须）
@@ -875,7 +876,7 @@ MainWindow.closeEvent()
 ### 11.1 版本信息
 
 - **版本号**：1.2.0
-- **最近重大更新**：2026-11-28（深度视频时域稳定与近暖远冷色带优化，PR #28）
+- **最近重大更新**：2026-11-29（默认检测器 yolov8n→yolo26s 切换，[设计](docs/detector-upgrade-eval.md) §6）
 
 ### 11.2 已完成的重大特性
 
@@ -919,6 +920,7 @@ MainWindow.closeEvent()
 | 2026-11-27 | 跟踪增强批次 3 ORU/OCR/TCM：[设计](docs/tracker-oru-ocr-tcm.md) 0.2.0（ORU 丢失恢复回滚重放纠外推漂移；OCR 用最后观测二次关联（先于 ROI 重检测）；TCM 置信度一致性奖励（第一阶段，二阶段不加）；三特性默认全关 opt-in，默认路径 golden 未变；Python/Rust 同步 + release 重建，新增 16 项测试，全套件 1524 项通过；对照：stride1 边际改进（DanceTrack IDSW 7982→7822、MOT17 1064→1028），stride4 全特性最优（DanceTrack HOTA 0.2337/IDSW 6261）并消解批次1+2 遗留的 stride4 IDSW 回归；结论：跟踪收益趋缓，下一数量级提升靠检测器升级；含 PR#26 审查修复：P0-1 Rust last_observation 漏 ocr_enabled 致 OCR 单开双端发散（已修+对拍）、P1-1 OCR scipy 回退排序方向、P1-2 删 TCM 死代码、P1-3 报告落 tracker_flags、P1-4 IDSW 上升逐条披露、P2 文档状态头/顺序/rust-tracker-core 登记/双后端对拍一致；全套件 1527 通过；复核 N-1 双后端逐位一致措辞修正（3/4 逐位一致、MOT17 auto HOTA 差 ~1.4e-6 系 AUTO 阈值放大浮点噪声，限定仅在 ukf 成立） + N-2 删写-only 死状态 tcm_conf_prev（双端） + N-3 设计文档版本 0.2.0） | ✅ 已合入 main（PR #26 → `9d7c27c`） |
 | 2026-11-28 | 深度视频（yolo26s-depth 单目深度估计）：[设计](docs/depth-video.md) 0.2.0（独立 DepthWorker 懒加载、多路最新帧公平轮询；固定 0–20 m Inferno 整幅替换；PR27 审查修复：真实 Qt 信号先全量断开再单连接、深度切换只暂停提交并保留 tracker/track ID、错误计数统一加锁、NaN/±Inf 低端映射、非连续帧防护、dashboard 时间窗节流、parent + 协作式停止；33 项深度专项通过，完整套件 1560 项通过、1 项跳过） | ✅ 已合入 main（PR #27 → `876dc07`） |
 | 2026-11-28 | 深度视频观看质量优化：[设计](docs/depth-video.md) 0.3.0（运动自适应米制 EMA + 稳定量程 + 近暖远冷 Turbo/disparity/gamma 0.5；PR28 审查修复：色标按实际量程逐像素一致并锚定视频区、选项随开关展开、per-slot tombstone 代际、cmap 切换作废旧帧、disparity 就地计算降低约 25% 耗时；新增可复现 benchmark 工具；不同实时样本波动下降 56.2%–78.4%，核心链路 30.15fps；63 项相关专项通过，完整套件 1590 项通过、1 项跳过） | ✅ 已合入 main（PR #28 → `d4d0111`） |
+| 2026-11-29 | 默认检测器 yolov8n→yolo26s（[设计](docs/detector-upgrade-eval.md) 0.2.0 §6：默认入口 `_load_detect_model(None)` 优先发现随仓库 `models/yolo26s.pt` → Yolo26Backend，dict schema 不变；yolo26s 缺失回退各后端 yolov8n 默认（pytorch 自动下载/onnx 发现），显式路径行为不变；依据 M4 对照：DanceTrack HOTA 0.2153→0.2612、MOT17 私有检测 0.3184→0.3352、GPU 102fps/CPU 23fps、19.5MB；新增 8 项契约+冒烟测试，全套件全绿） | ✅ 分支 codex/default-detector-yolo26s |
 
 ### 11.3 已知问题
 
@@ -1145,8 +1147,8 @@ if _is_mynew_model(path):
 
 | 命名模式 | 识别为 | 后端 |
 |----------|--------|------|
-| `*yolov8*` | YOLOv8 检测/姿态（默认） | OnnxYoloBackend 或 ultralytics |
-| `*yolo26*` / `*yolov10*` | YOLO26（自动推断任务类型） | Yolo26Backend |
+| `*yolov8*` | YOLOv8 检测/姿态（默认回退项） | OnnxYoloBackend 或 ultralytics |
+| `*yolo26*` / `*yolov10*` | YOLO26（自动推断任务类型；yolo26s 为默认检测器） | Yolo26Backend |
 | `*obb*` | OBB 旋转框任务 | Yolo26Backend (OBB) |
 | `*pose*` | 姿态估计任务 | OnnxYoloBackend/Yolo26Backend (POSE) |
 | `*uhd*` / `*ultratinyod*` | UHD 人体检测 | UhdBackend |

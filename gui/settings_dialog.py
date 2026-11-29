@@ -337,7 +337,7 @@ class SettingsDialog(QDialog):
 
         self._model_combo = WheelFocusComboBox()
         self._model_combo.setFixedHeight(36)
-        self._model_combo.addItem("自动 / 默认 YOLO 模型", "")
+        self._model_combo.addItem("自动 / 默认模型（优先 YOLO26s）", "")
         for path in self._discover_model_paths():
             self._model_combo.addItem(path.name, str(path))
         # 固定 YOLO26 选项（按约定解析为 models/yolo26n.pt 和 models/yolo26n-obb.pt）

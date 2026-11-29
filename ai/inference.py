@@ -1178,6 +1178,14 @@ class InferWorker(QThread):
         return model
 
     def _load_detect_model(self, model_path: str | None = None):
+        # 默认检测器（model_path 为空）：优先随仓库分发的 models/yolo26s.pt，
+        # 走 Yolo26Backend；yolo26s.pt 缺失时保持 None，落回各后端自身的
+        # yolov8n 默认发现/自动下载逻辑（老环境兼容，不崩）。
+        # 用户显式选择的模型路径（非空）行为完全不变。
+        if model_path is None:
+            resolved = _resolve_artifact_path("yolo26s.pt")
+            if resolved is not None and resolved.exists():
+                model_path = str(resolved)
         if model_path and _is_yolo26_model(model_path):
             return self._load_yolo26_model(model_path)
         if self._runtime_backend == "onnx":
