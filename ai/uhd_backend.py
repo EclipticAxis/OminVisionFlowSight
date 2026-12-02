@@ -82,9 +82,8 @@ class UhdBackend:
 
     def _preprocess(self, frame: np.ndarray) -> tuple[np.ndarray, dict]:
         h, w = frame.shape[:2]
-        img = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         img = cv2.resize(
-            img,
+            frame,
             (self._INPUT_SIZE, self._INPUT_SIZE),
             interpolation=cv2.INTER_NEAREST,
         )

@@ -1282,7 +1282,8 @@ class InferWorker(QThread):
         """
         if isinstance(model, (OnnxYoloBackend, UhdBackend, Yolo26Backend)):
             return model.predict(frame, conf=conf)
-        return model(frame, verbose=False, conf=conf, imgsz=self._model_imgsz, device=self._device)
+        bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
+        return model(bgr, verbose=False, conf=conf, imgsz=self._model_imgsz, device=self._device)
 
     def _merge_detections_with_pose(
         self,

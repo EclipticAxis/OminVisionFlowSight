@@ -99,9 +99,9 @@ def test_real_extract_preprocessing_contract():
         assert np.isfinite(batch).all()
     assert np.array_equal(session.calls[0], session.calls[1])
 
-    # 与预处理契约手工复现逐位一致：resize (W=128,H=256) → BGR→RGB → /255
+    # 与预处理契约手工复现逐位一致：resize (W=128,H=256) → /255
     # → ImageNet mean/std（RGB 通道序）→ CHW → batch
-    resized = cv2.resize(roi, (128, 256))[:, :, ::-1].astype(np.float32) / 255.0
+    resized = cv2.resize(roi, (128, 256)).astype(np.float32) / 255.0
     mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
     std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
     expected = np.transpose((resized - mean) / std, (2, 0, 1))[None, ...]

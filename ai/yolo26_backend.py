@@ -1,6 +1,7 @@
 import logging
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 from ai.detection import Detection, Keypoint
@@ -16,6 +17,7 @@ class Yolo26Backend:
     - OBB：有向目标检测，输出 bbox（外接矩形）+ polygon（四边形角点）。
 
     所有坐标均归一化到 [0, 1]，与现有系统保持一致。
+    ``predict`` 接收运行时 RGB 帧，并在调用 Ultralytics 前转换为 BGR。
     """
 
     def __init__(self, model_path: str, task: ModelTask = ModelTask.DETECT):
@@ -40,11 +42,12 @@ class Yolo26Backend:
         return None  # detect
 
     def predict(self, frame: np.ndarray, conf: float = 0.25) -> list[Detection]:
-        """对单帧进行推理，返回 Detection 列表。"""
+        """对单帧 RGB 图像进行推理，返回 Detection 列表。"""
         if frame is None or frame.size == 0:
             return []
         try:
-            results = self._model(frame, verbose=False, conf=conf)
+            bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
+            results = self._model(bgr, verbose=False, conf=conf)
         except Exception as e:
             logging.error("Yolo26Backend inference failed: %s", e)
             return []

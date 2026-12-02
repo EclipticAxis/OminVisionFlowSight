@@ -157,8 +157,9 @@ def test_default_detector_smoke_person(worker):
     if not isinstance(model, Yolo26Backend):
         pytest.skip("默认检测器未走 Yolo26Backend（环境异常）")
 
-    frame = cv2.imread(str(image_path))
-    assert frame is not None
+    bgr_frame = cv2.imread(str(image_path))
+    assert bgr_frame is not None
+    frame = cv2.cvtColor(bgr_frame, cv2.COLOR_BGR2RGB)
     detections = worker._detections_to_dicts(model.predict(frame, conf=0.25))
 
     persons = [d for d in detections if d.get("label") == "person"]

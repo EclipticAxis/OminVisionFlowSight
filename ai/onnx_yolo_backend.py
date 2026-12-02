@@ -97,6 +97,8 @@ _COCO_NAMES = {
 class OnnxYoloBackend:
     """ONNX Runtime YOLO 后端（DETECT / POSE / OBB）。
 
+    ``predict`` 接收运行时 RGB 帧；ONNX 导出模型按 RGB 训练，预处理保持通道顺序。
+
     输出布局（经 `_normalize_output` 统一为 (N, C) 行优先后）：
 
     - DETECT：``cx, cy, w, h`` + 每类分数（COCO 80 类时 C=84）。
@@ -216,9 +218,6 @@ class OnnxYoloBackend:
         return self.predict(frame, conf=conf)
 
     def _preprocess(self, frame: np.ndarray) -> tuple[np.ndarray, dict]:
-        # OpenCV 采集帧为 BGR；ultralytics 训练/推理均以 RGB 输入，导出模型亦按 RGB 归一化。
-        if frame.ndim == 3 and frame.shape[2] == 3:
-            frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         h, w = frame.shape[:2]
         scale = min(self.imgsz / max(w, 1), self.imgsz / max(h, 1))
         new_w = int(round(w * scale))
@@ -309,7 +308,8 @@ class OnnxYoloBackend:
         """解码 OBB 输出：每行 ``cx, cy, w, h`` + 每类分数 + ``angle``（末通道，弧度）。
 
         - 通道布局与 ultralytics OBB 导出一致（``head.py::OBB26`` 输出
-          ``cat([boxes, cls.sigmoid(), angle], 1)``，angle 在末通道）。
+          ``cat([boxes, cls.sigmoid(), angle], 1)``，angle 在末通道）；导出图已包含
+          类别分数 sigmoid，解码端直接比较，不再重复 sigmoid。
         - ``angle`` 为弧度，直接代入；四顶点按 ultralytics ``xywhr2xyxyxyxy`` 逐行对齐。
         - 逐点反映射归一化（letterbox 坐标系 → 原图 [0,1]）。
         - ``bbox`` 为四顶点外接矩形；``polygon`` 为 4 个归一化角点，

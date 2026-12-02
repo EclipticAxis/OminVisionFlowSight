@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 from ai.detection import Detection
@@ -51,8 +52,9 @@ class YOLODetector:
             return []
 
         try:
+            bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
             results = self._model(
-                frame,
+                bgr,
                 verbose=False,
                 conf=conf,
                 imgsz=self._imgsz,
