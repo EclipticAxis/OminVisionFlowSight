@@ -4,7 +4,7 @@
 相似目标区分（0.4·IoU + 0.4·ReID + 0.2·center 代价）。
 
 真实模式：加载 OSNet ONNX 模型（如 PINTO0309 转换的 osnet_x0_25_msmt17），
-预处理契约：cv2.resize(roi, (W=128, H=256)) → BGR→RGB → float32/255 →
+预处理契约：RGB ROI → cv2.resize(roi, (W=128, H=256)) → float32/255 →
 ImageNet 归一化（mean=[0.485,0.456,0.406]、std=[0.229,0.224,0.225]，RGB 通道序）
 → CHW → batch (1,3,256,128)；输出 flatten → float32 → L2 归一化。
 输出维度自适应（本模型 512 维），EMBEDDING_DIM=256 仅 mock 使用。
@@ -102,7 +102,7 @@ class ReIDBackend:
         不回退 mock 向量。
 
         Args:
-            frame_roi: BGR ndarray (H, W, 3)
+            frame_roi: RGB ndarray (H, W, 3)
 
         Returns:
             L2 归一化向量，或 None（ROI 无效 / 真实模式推理失败时）
@@ -136,7 +136,7 @@ class ReIDBackend:
     def _real_extract(self, roi: np.ndarray) -> np.ndarray | None:
         """真实模式：OSNet ONNX 推理提取 embedding（512 维，L2 归一化）。
 
-        预处理契约：cv2.resize(roi, (W=128, H=256)) → BGR→RGB → float32/255 →
+        预处理契约：cv2.resize(roi, (W=128, H=256)) → float32/255 →
         ImageNet 归一化（RGB 通道序 mean/std）→ CHW → batch (1,3,256,128)。
         任何异常 → logger.warning + 返回 None（不回退 mock 向量）。
         """
@@ -147,7 +147,7 @@ class ReIDBackend:
             if resized.ndim != 3 or resized.shape[2] != 3:
                 logger.warning("ReID extract failed: unexpected roi shape %s", resized.shape)
                 return None
-            rgb = resized[:, :, ::-1]  # BGR → RGB
+            rgb = resized
             normalized = rgb.astype(np.float32) / 255.0
             mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
             std = np.array([0.229, 0.224, 0.225], dtype=np.float32)

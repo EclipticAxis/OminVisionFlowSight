@@ -1,8 +1,8 @@
 # OnnxYoloBackend OBB 支持 设计文档
 
-> **版本**：1.0 — 2026-11-22
-> **范围**：`ai/onnx_yolo_backend.py`（OBB 解码 + BGR→RGB 预处理修正）、`ai/inference.py`（`_load_onnx_detect_model` 任务推断接通）、`tests/test_obb_onnx.py`（新增 12 项）、`models/yolo26n-obb.onnx`（随仓库分发，9.5MB，opset 18，simplify=False）
-> **状态**：已合入 main（PR #10 → `95f9ac9`）；`tests/test_obb_onnx.py` 12 项通过；全套件 1378 项全绿 = 1366 既有 + 12 新增
+> **版本**：1.1 — 2026-12-02
+> **范围**：`ai/onnx_yolo_backend.py`（OBB 解码 + RGB 预处理契约）、`ai/yolo26_backend.py` / `common/yolo_detector.py` / `ai/inference.py`（Ultralytics BGR 边界转换）、`ai/uhd_backend.py` / `ai/head_classifier.py` / `ai/reid_backend.py`（RGB 输入契约）、`ai/tracker.py` / `ai/tracker_backend.py`（RGB HSV 外观直方图）、`tests/test_color_space_contract.py`（新增 7 项）及相关测试
+> **状态**：待合并（RGB 色彩契约修复；相关专项 36 项通过，全套件 1605 项通过、1 项跳过）
 
 ---
 
@@ -70,12 +70,27 @@ angle 弧度直接代入（无 sigmoid、无 `(s-0.25)·π`——那是旧版 `O
 （同帧对拍实测：pt 178 vs onnx 165 检出，165 个近重复全部匹配）。
 如需精确 rotated NMS 需引入 probIoU 实现（当前禁止新增依赖，未做）。
 
-### 2.5 预处理修正（BGR→RGB）
+### 2.5 预处理与全链路色彩契约（RGB）
 
-`_preprocess` 增加 `cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)`。
-依据：OpenCV 采集帧为 BGR，而 ultralytics 训练/推理与导出模型均以 RGB 归一化输入；
-此前 DETECT/POSE ONNX 路径同样把 BGR 直喂模型（潜在静默偏差，本次一并修正，
-使 ONNX 各任务与 `Yolo26Backend` 输入语义一致）。
+运行时采集帧、GUI 显示与几何/外观模块统一使用 **RGB**：
+`camera/capture.py` 通过 PyAV `rgb24` 输出 RGB，`InferWorker.submit_frame`
+与各后处理模块不再交换通道。
+
+模型边界按后端契约处理：
+
+- `OnnxYoloBackend`、`UhdBackend`、`HeadClassificationBackend`、`ReIDBackend`
+  直接接收 RGB，预处理保持通道顺序；PR #10 引入的 `BGR2RGB` 会二次交换运行时
+  RGB 帧，本次已删除。
+- Ultralytics `.pt` 路径（`Yolo26Backend`、`common/yolo_detector.py` 与
+  `InferWorker._predict_model` 的原始 YOLO 调用）在模型边界显式执行
+  `RGB→BGR`，因为 Ultralytics 的 numpy 输入约定为 BGR。
+- `DepthWorker` 已采用相同的 `RGB→BGR` 边界转换，保持不变。
+- 跟踪器外观直方图 `_compute_hsv_hist` 使用 `COLOR_RGB2HSV`；Python tracker 与
+  Rust facade 复用同一 helper，Rust core 只接收已计算好的直方图数组。
+
+`tests/test_color_space_contract.py` 使用非对称颜色帧锁定上述契约；OBB 同帧对拍
+也改为先由 `cv2.imread()` 解码 BGR，再转换为运行时 RGB 后同时传给 PT/ONNX 后端，
+避免测试输入与真实链路不一致。
 
 ### 2.6 任务推断与选择链
 
@@ -88,9 +103,10 @@ angle 弧度直接代入（无 sigmoid、无 `(s-0.25)·π`——那是旧版 `O
 | 项 | 结果 |
 |----|------|
 | `pytest tests/test_obb_onnx.py -q` | 12 项通过（9 项合成 + 对拍 + 选择链 2 项） |
+| `pytest tests/test_color_space_contract.py tests/test_obb_onnx.py tests/test_reid_osnet.py tests/test_default_detector.py -q` | 36 项通过 |
 | 同帧对拍（`models/test_obb.jpg`，.pt@640 vs ONNX CPU） | pt=178 / onnx=165；matched(IoU≥0.5)=174；valid(IoU≥0.8)=165 ≥ 89；valid IoU min 0.848 / mean 0.989；conf diff max 0.063；polygon dev max 0.0138 |
 | DirectML 冒烟 | `OnnxYoloBackend(..., task=OBB)` auto=Dml+CPU 加载成功，predict 返回 165 检出 |
-| `pytest tests -q` 全套件 | 1378 项全绿（1366 既有 + 12 新增） |
+| `pytest tests -q` 全套件 | 1605 项通过、1 项跳过 |
 
 对拍注意：`.pt` 检查点默认 imgsz=1024（rect 1024x576），ONNX 导出为 640x640，
 对拍时须将 `.pt` 侧 `overrides["imgsz"]` 设为 640（测试内已处理）。
@@ -107,5 +123,7 @@ angle 弧度直接代入（无 sigmoid、无 `(s-0.25)·π`——那是旧版 `O
    下游若依赖与 ultralytics 完全一致的 NMS 结果，需实现 rotated NMS。
 4. **模型导出命令**：`yolo export model=yolo26n-obb.pt format=onnx imgsz=640 simplify=False`；
    `simplify=False` 为当前实测可用配置，换 simplify=True 需重新对拍。
-5. **不做事项**：不引入 shapely/新依赖；不改 `Yolo26Backend`；不动 Rust 跟踪内核
+5. **不做事项**：不引入 shapely/新依赖；不改 `Yolo26Backend` 的输出 schema；不动 Rust 跟踪内核
    （跟踪行为不变，`docs/rust-tracker-core.md` 无需更新）。
+6. **色彩空间**：运行时帧统一 RGB；新增模型后端时在边界按模型输入契约转换，
+   禁止在采集、GUI 或推理调度层重复交换通道。

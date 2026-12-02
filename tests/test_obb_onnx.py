@@ -177,8 +177,9 @@ def test_obb_onnx_vs_pt_same_frame_parity():
 
     from ai.yolo26_backend import Yolo26Backend
 
-    frame = cv2.imread(str(TEST_IMAGE))
-    assert frame is not None
+    bgr_frame = cv2.imread(str(TEST_IMAGE))
+    assert bgr_frame is not None
+    frame = cv2.cvtColor(bgr_frame, cv2.COLOR_BGR2RGB)
 
     pt_backend = Yolo26Backend(str(OBB_PT), task=ModelTask.OBB)
     # .pt 侧默认 imgsz=1024（rect），而 ONNX 导出为 640x640；统一到 640 才能同帧对拍

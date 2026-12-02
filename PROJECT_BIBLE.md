@@ -1,7 +1,7 @@
 # VisionBata（VisionDataPlatform）项目白皮书
 
-> **版本**：1.2.0
-> **最后更新**：2026-11-28
+> **版本**：1.2.1
+> **最后更新**：2026-12-02
 > **文档类型**：项目全量技术白皮书（PROJECT BIBLE）  
 > **目标读者**：新开发者、AI Agent、项目维护者  
 
@@ -921,6 +921,7 @@ MainWindow.closeEvent()
 | 2026-11-28 | 深度视频（yolo26s-depth 单目深度估计）：[设计](docs/depth-video.md) 0.2.0（独立 DepthWorker 懒加载、多路最新帧公平轮询；固定 0–20 m Inferno 整幅替换；PR27 审查修复：真实 Qt 信号先全量断开再单连接、深度切换只暂停提交并保留 tracker/track ID、错误计数统一加锁、NaN/±Inf 低端映射、非连续帧防护、dashboard 时间窗节流、parent + 协作式停止；33 项深度专项通过，完整套件 1560 项通过、1 项跳过） | ✅ 已合入 main（PR #27 → `876dc07`） |
 | 2026-11-28 | 深度视频观看质量优化：[设计](docs/depth-video.md) 0.3.0（运动自适应米制 EMA + 稳定量程 + 近暖远冷 Turbo/disparity/gamma 0.5；PR28 审查修复：色标按实际量程逐像素一致并锚定视频区、选项随开关展开、per-slot tombstone 代际、cmap 切换作废旧帧、disparity 就地计算降低约 25% 耗时；新增可复现 benchmark 工具；不同实时样本波动下降 56.2%–78.4%，核心链路 30.15fps；63 项相关专项通过，完整套件 1590 项通过、1 项跳过） | ✅ 已合入 main（PR #28 → `d4d0111`） |
 | 2026-11-29 | 默认检测器 yolov8n→yolo26s（[设计](docs/detector-upgrade-eval.md) 0.2.0 §6：默认入口 `_load_detect_model(None)` 优先发现随仓库 `models/yolo26s.pt` → Yolo26Backend，dict schema 不变；yolo26s 缺失回退各后端 yolov8n 默认（pytorch 自动下载/onnx 发现），显式路径行为不变；依据 M4 对照：DanceTrack HOTA 0.2153→0.2612、MOT17 私有检测 0.3184→0.3352、GPU 102fps/CPU 23fps、19.5MB；新增 8 项契约+冒烟测试，全套件全绿） | ✅ 已合入 main（PR #29 → `574c4e0`） |
+| 2026-12-02 | 修复运行时 RGB 帧的模型边界通道顺序回归（[设计](docs/obb-onnx-backend.md) 1.1：采集/GUI/几何模块统一 RGB；OnnxYoloBackend 删除 PR #10 引入的二次 `BGR2RGB`；Ultralytics `.pt` 路径在边界显式 `RGB→BGR`；UHD/头部属性/ReID 同步 RGB 契约；跟踪器 HSV 直方图改为 `RGB2HSV`，Python/Rust facade 共用同一 helper；新增 7 项色彩契约测试，OBB 对拍改为运行时 RGB 输入；相关专项 36 项通过，全套件 1605 项通过、1 项跳过） | ✅ 工作区修复完成（待合并） |
 
 ### 11.3 已知问题
 
@@ -1139,6 +1140,7 @@ if _is_mynew_model(path):
 | 预测输出与内部轨迹生命周期分离 | `max_output_misses` 只控制可见性，`max_misses` 只控制内部过期；避免 stride 放大幽灵预测，同时保留重关联原 ID | ✅（禁止用提前删除轨迹代替输出门控，见 [设计](docs/prediction-output-gating.md)） |
 | squircle 资产单一定义源（theme.SQUIRCLE_ASSETS + 生成器） | 样式一致性机器可查（契约测试三方比对） | ✅ |
 | 归一化坐标 | 分辨率无关，跨摄像头一致 | ✅ |
+| 运行时帧统一 RGB | 采集、GUI、矩形检测与外观特征保持一致；仅 Ultralytics 等 BGR 模型边界显式转换 | ✅（新增后端必须锁定输入色彩契约，见 [设计](docs/obb-onnx-backend.md) §2.5） |
 | QSettings 持久化 | 跨会话配置记忆 | ✅ |
 | 信号槽解耦 | 线程安全，独立生命周期 | ✅ |
 | Detection dict 兼容层 | 旧模块（手势/矩形/头部属性）仍使用 dict | 可逐步迁移为 Detection 对象 |

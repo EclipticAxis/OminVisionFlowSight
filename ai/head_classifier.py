@@ -82,9 +82,8 @@ class HeadClassificationBackend:
         return frame[y1:y2, x1:x2]
 
     def _norm_hwc(self, roi: np.ndarray, size: tuple[int, int]) -> np.ndarray:
-        """将 BGR ROI 转为 CHW 归一化张量。"""
-        img = cv2.cvtColor(roi, cv2.COLOR_BGR2RGB)
-        img = cv2.resize(img, size, interpolation=cv2.INTER_LINEAR)
+        """将 RGB ROI 转为 CHW 归一化张量。"""
+        img = cv2.resize(roi, size, interpolation=cv2.INTER_LINEAR)
         img = img.astype(np.float32) / 255.0
         return np.transpose(img, (2, 0, 1))
 

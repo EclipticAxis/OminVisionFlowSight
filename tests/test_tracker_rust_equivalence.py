@@ -334,7 +334,7 @@ def test_redetect_failure():
 def _appearance_frames(n: int, person_specs, fh: int = 360, fw: int = 480):
     """生成与快照场景 10 同风格的图案帧 + 检测序列。
 
-    person_specs: list of (color_bgr, cx_fn) —— 每个行人一个固定色块。
+    person_specs: list of (color_rgb, cx_fn) —— 每个行人一个固定 RGB 色块。
     """
     seq, frames = [], []
     for f in range(n):
@@ -363,7 +363,7 @@ def _det_hists_for_frame(py_trk, frame, dets):
 
 
 def test_frame_appearance():
-    """场景 10：传入固定图案 BGR 帧，person 检测 x10 帧（HSV 外观路径）。
+    """场景 10：传入固定图案 RGB 帧，person 检测 x10 帧（HSV 外观路径）。
 
     Python 侧 update(frame=frame) 内部计算 det_hist；Rust 侧由 Python 预计算后
     以 det_hist 传入（模拟未来 facade 行为）。
@@ -455,9 +455,9 @@ class _FakeReidBackend:
     def extract(self, roi):
         if roi is None or roi.size == 0:
             return None
-        b, g, r = roi[..., 0].mean(), roi[..., 1].mean(), roi[..., 2].mean()
+        r, g, b = roi[..., 0].mean(), roi[..., 1].mean(), roi[..., 2].mean()
         h = roi.shape[0]
-        v = np.array([b, g, r, (b + g + r) / 3.0 + 0.01 * h, 0.5], dtype=np.float64)
+        v = np.array([r, g, b, (r + g + b) / 3.0 + 0.01 * h, 0.5], dtype=np.float64)
         n = np.linalg.norm(v)
         return v / n if n > 1e-6 else v
 
