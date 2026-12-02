@@ -2,7 +2,7 @@
 
 > **版本**：0.2.0 — 2026-11-29
 > **范围**：检测器升级的量化诊断（§1–§5）+ 默认检测器切换落地（§6）。
-> **状态**：评估完成；默认检测器已切换 yolo26s（§6）。前置：`docs/tracking-quality-benchmark.md`（基线与协议）、`docs/tracker-oru-ocr-tcm.md`（跟踪全特性）。
+> **状态**：评估完成；默认检测器已切换 yolo26s（§6，已合入 main（PR #29 → 574c4e0））。前置：`docs/tracking-quality-benchmark.md`（基线与协议）、`docs/tracker-oru-ocr-tcm.md`（跟踪全特性）。
 
 ---
 
