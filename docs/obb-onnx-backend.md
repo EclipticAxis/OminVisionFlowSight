@@ -1,8 +1,8 @@
 # OnnxYoloBackend OBB 支持 设计文档
 
 > **版本**：1.1 — 2026-12-02
-> **范围**：`ai/onnx_yolo_backend.py`（OBB 解码 + RGB 预处理契约）、`ai/yolo26_backend.py` / `common/yolo_detector.py` / `ai/inference.py`（Ultralytics BGR 边界转换）、`ai/uhd_backend.py` / `ai/head_classifier.py` / `ai/reid_backend.py`（RGB 输入契约）、`tests/test_color_space_contract.py`（新增 6 项）及相关测试
-> **状态**：待合并（RGB 色彩契约修复；相关专项 35 项通过，全套件 1604 项通过、1 项跳过）
+> **范围**：`ai/onnx_yolo_backend.py`（OBB 解码 + RGB 预处理契约）、`ai/yolo26_backend.py` / `common/yolo_detector.py` / `ai/inference.py`（Ultralytics BGR 边界转换）、`ai/uhd_backend.py` / `ai/head_classifier.py` / `ai/reid_backend.py`（RGB 输入契约）、`ai/tracker.py` / `ai/tracker_backend.py`（RGB HSV 外观直方图）、`tests/test_color_space_contract.py`（新增 7 项）及相关测试
+> **状态**：待合并（RGB 色彩契约修复；相关专项 36 项通过，全套件 1605 项通过、1 项跳过）
 
 ---
 
@@ -85,6 +85,8 @@ angle 弧度直接代入（无 sigmoid、无 `(s-0.25)·π`——那是旧版 `O
   `InferWorker._predict_model` 的原始 YOLO 调用）在模型边界显式执行
   `RGB→BGR`，因为 Ultralytics 的 numpy 输入约定为 BGR。
 - `DepthWorker` 已采用相同的 `RGB→BGR` 边界转换，保持不变。
+- 跟踪器外观直方图 `_compute_hsv_hist` 使用 `COLOR_RGB2HSV`；Python tracker 与
+  Rust facade 复用同一 helper，Rust core 只接收已计算好的直方图数组。
 
 `tests/test_color_space_contract.py` 使用非对称颜色帧锁定上述契约；OBB 同帧对拍
 也改为先由 `cv2.imread()` 解码 BGR，再转换为运行时 RGB 后同时传给 PT/ONNX 后端，
@@ -101,10 +103,10 @@ angle 弧度直接代入（无 sigmoid、无 `(s-0.25)·π`——那是旧版 `O
 | 项 | 结果 |
 |----|------|
 | `pytest tests/test_obb_onnx.py -q` | 12 项通过（9 项合成 + 对拍 + 选择链 2 项） |
-| `pytest tests/test_color_space_contract.py tests/test_obb_onnx.py tests/test_reid_osnet.py tests/test_default_detector.py -q` | 35 项通过 |
+| `pytest tests/test_color_space_contract.py tests/test_obb_onnx.py tests/test_reid_osnet.py tests/test_default_detector.py -q` | 36 项通过 |
 | 同帧对拍（`models/test_obb.jpg`，.pt@640 vs ONNX CPU） | pt=178 / onnx=165；matched(IoU≥0.5)=174；valid(IoU≥0.8)=165 ≥ 89；valid IoU min 0.848 / mean 0.989；conf diff max 0.063；polygon dev max 0.0138 |
 | DirectML 冒烟 | `OnnxYoloBackend(..., task=OBB)` auto=Dml+CPU 加载成功，predict 返回 165 检出 |
-| `pytest tests -q` 全套件 | 1604 项通过、1 项跳过 |
+| `pytest tests -q` 全套件 | 1605 项通过、1 项跳过 |
 
 对拍注意：`.pt` 检查点默认 imgsz=1024（rect 1024x576），ONNX 导出为 640x640，
 对拍时须将 `.pt` 侧 `overrides["imgsz"]` 设为 640（测试内已处理）。

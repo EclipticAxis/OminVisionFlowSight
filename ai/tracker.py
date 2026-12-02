@@ -113,11 +113,11 @@ def _box_to_cxcywh(box: np.ndarray) -> tuple[float, float, float, float]:
 
 
 def _compute_hsv_hist(roi: np.ndarray) -> np.ndarray | None:
-    """计算增强 HSV 直方图：H[32]×S[16] + V[8] = 520 维，L2 归一化。"""
+    """计算 RGB ROI 的增强 HSV 直方图：H[32]×S[16] + V[8] = 520 维，L2 归一化。"""
     if roi is None or roi.size == 0:
         return None
     try:
-        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        hsv = cv2.cvtColor(roi, cv2.COLOR_RGB2HSV)
     except cv2.error:
         return None
     # H-S 联合直方图

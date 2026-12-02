@@ -303,7 +303,7 @@ def scenario_redetect_failure() -> dict:
 
 
 def scenario_frame_appearance() -> dict:
-    """场景 10：传入固定图案 BGR 帧，person 检测 x10 帧（HSV 外观路径）。"""
+    """场景 10：传入固定图案 RGB 帧，person 检测 x10 帧（HSV 外观路径）。"""
     tracker = DetectionTracker(backend="python", )
     fh, fw = 360, 480
     seq, frames = [], []

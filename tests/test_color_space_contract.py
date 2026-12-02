@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import cv2
 import numpy as np
 
 from ai.head_classifier import HeadClassificationBackend
 from ai.inference import InferWorker
 from ai.onnx_yolo_backend import OnnxYoloBackend
+from ai.tracker import _compute_hsv_hist
 from ai.uhd_backend import UhdBackend
 from ai.yolo26_backend import Yolo26Backend
 from common.yolo_detector import YOLODetector
@@ -90,3 +92,17 @@ def test_inferworker_converts_runtime_rgb_for_raw_ultralytics_models():
 
     assert worker._predict_model(model, _rgb_frame(), 0.25) == []
     _assert_bgr(model.frame)
+
+
+def test_tracker_hsv_hist_uses_rgb_hue_bins():
+    red = _rgb_frame((255, 0, 0), size=8)
+    blue = _rgb_frame((0, 0, 255), size=8)
+
+    red_hist = _compute_hsv_hist(red)
+    blue_hist = _compute_hsv_hist(blue)
+
+    assert red_hist is not None and blue_hist is not None
+    red_hs = red_hist[:512].reshape(32, 16)
+    blue_hs = blue_hist[:512].reshape(32, 16)
+    assert np.unravel_index(np.argmax(red_hs), red_hs.shape) == (0, 15)
+    assert np.unravel_index(np.argmax(blue_hs), blue_hs.shape) == (21, 15)
