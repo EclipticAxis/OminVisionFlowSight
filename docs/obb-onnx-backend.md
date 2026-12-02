@@ -2,7 +2,7 @@
 
 > **版本**：1.1 — 2026-12-02
 > **范围**：`ai/onnx_yolo_backend.py`（OBB 解码 + RGB 预处理契约）、`ai/yolo26_backend.py` / `common/yolo_detector.py` / `ai/inference.py`（Ultralytics BGR 边界转换）、`ai/uhd_backend.py` / `ai/head_classifier.py` / `ai/reid_backend.py`（RGB 输入契约）、`ai/tracker.py` / `ai/tracker_backend.py`（RGB HSV 外观直方图）、`tests/test_color_space_contract.py`（新增 7 项）及相关测试
-> **状态**：待合并（RGB 色彩契约修复；相关专项 36 项通过，全套件 1605 项通过、1 项跳过）
+> **状态**：已合入 main（PR #30 → `19c481b`）；相关专项 36 项通过，全套件 1605 项通过、1 项跳过
 
 ---
 
