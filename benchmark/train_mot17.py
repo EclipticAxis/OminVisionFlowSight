@@ -57,6 +57,8 @@ class TrainOptions:
     name: str
     seed: int
     smoke: bool
+    lr0: float = 0.0001   # 微调初始学习率（默认 0.0001，小数据域适配；auto 的 0.002 会破坏预训练权重）
+    freeze: int = 10      # 冻结 backbone 前 N 层（小数据域适配只训检测头，防预训练特征退化）
 
 
 def resolve_model_path(model: str) -> str:
@@ -79,6 +81,8 @@ def build_train_kwargs(opts: TrainOptions) -> dict:
         "device": opts.device,
         "workers": 0 if opts.smoke else opts.workers,
         "patience": 1 if opts.smoke else opts.patience,
+        "lr0": opts.lr0,            # 微调初始学习率（覆盖 optimizer=auto 的过大默认）
+        "freeze": opts.freeze,      # 冻结 backbone 前 N 层（只训检测头）
         "cos_lr": True,               # 余弦学习率
         "optimizer": "auto",
         "seed": opts.seed,
@@ -210,6 +214,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help=f"训练产物根目录（默认 {DEFAULT_OUT}）")
     p.add_argument("--name", default=DEFAULT_NAME, help=f"run 名（默认 {DEFAULT_NAME}）")
     p.add_argument("--seed", type=int, default=0, help="随机种子（默认 0）")
+    p.add_argument("--lr0", type=float, default=0.0001,
+                   help="初始学习率（默认 0.0001，微调友好；optimizer=auto 默认 0.002 对微调过大，会退化预训练权重）")
+    p.add_argument("--freeze", type=int, default=10,
+                   help="冻结 backbone 前 N 层（默认 10，小数据域适配只训检测头）")
     p.add_argument("--smoke", action="store_true",
                    help="冒烟模式：1 epoch + 2%% 数据 + batch 8，仅验证管线")
     return p
@@ -220,7 +228,8 @@ def main(argv: Iterable[str] | None = None) -> int:
     opts = TrainOptions(
         data=args.data, model=args.model, epochs=args.epochs, imgsz=args.imgsz,
         batch=args.batch, device=args.device, workers=args.workers,
-        patience=args.patience, out=args.out, name=args.name, seed=args.seed,
+        patience=args.patience, out=args.out, name=args.name, seed=args.seed, lr0=args.lr0,
+        freeze=args.freeze,
         smoke=args.smoke,
     )
     try:
