@@ -1,0 +1,39 @@
+name: benchmark-regression
+
+# MOT 基准自动回归网·静态校验（docs/tracking-quality-benchmark.md §6.2）：
+# 对 benchmark/results/ 下入库报告跑 schema v2 校验（纯 python 标准库，
+# 不需数据集/GPU/trackeval）。真实重测 + compare 回归对比需数据集，不在 CI 跑。
+# 两份 20261127_enhance_*.json 为已被 enhance_v2 重出取代的 schema v1 历史报告
+# （方案 0.2.2），显式 --exclude 排除（排除项会在日志中逐条打印）。
+
+on:
+  pull_request:
+    paths:
+      - "benchmark/results/**"
+      - "benchmark/check_regression.py"
+      - "tests/test_benchmark_regression.py"
+      - ".github/workflows/benchmark-regression.yml"
+  push:
+    branches: [main]
+    paths:
+      - "benchmark/results/**"
+      - "benchmark/check_regression.py"
+      - "tests/test_benchmark_regression.py"
+      - ".github/workflows/benchmark-regression.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  report-schema-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Validate checked-in benchmark reports (schema v2)
+        run: >-
+          python benchmark/check_regression.py validate-dir benchmark/results
+          --exclude "20261127_enhance_dancetrack_val.json"
+          --exclude "20261127_enhance_mot17_frcnn.json"
