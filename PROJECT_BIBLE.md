@@ -922,6 +922,7 @@ MainWindow.closeEvent()
 | 2026-11-28 | 深度视频观看质量优化：[设计](docs/depth-video.md) 0.3.0（运动自适应米制 EMA + 稳定量程 + 近暖远冷 Turbo/disparity/gamma 0.5；PR28 审查修复：色标按实际量程逐像素一致并锚定视频区、选项随开关展开、per-slot tombstone 代际、cmap 切换作废旧帧、disparity 就地计算降低约 25% 耗时；新增可复现 benchmark 工具；不同实时样本波动下降 56.2%–78.4%，核心链路 30.15fps；63 项相关专项通过，完整套件 1590 项通过、1 项跳过） | ✅ 已合入 main（PR #28 → `d4d0111`） |
 | 2026-11-29 | 默认检测器 yolov8n→yolo26s（[设计](docs/detector-upgrade-eval.md) 0.2.0 §6：默认入口 `_load_detect_model(None)` 优先发现随仓库 `models/yolo26s.pt` → Yolo26Backend，dict schema 不变；yolo26s 缺失回退各后端 yolov8n 默认（pytorch 自动下载/onnx 发现），显式路径行为不变；依据 M4 对照：DanceTrack HOTA 0.2153→0.2612、MOT17 私有检测 0.3184→0.3352、GPU 102fps/CPU 23fps、19.5MB；新增 8 项契约+冒烟测试，全套件全绿） | ✅ 已合入 main（PR #29 → `574c4e0`） |
 | 2026-12-02 | 修复运行时 RGB 帧的模型边界通道顺序回归（[设计](docs/obb-onnx-backend.md) 1.1：采集/GUI/几何模块统一 RGB；OnnxYoloBackend 删除 PR #10 引入的二次 `BGR2RGB`；Ultralytics `.pt` 路径在边界显式 `RGB→BGR`；UHD/头部属性/ReID 同步 RGB 契约；跟踪器 HSV 直方图改为 `RGB2HSV`，Python/Rust facade 共用同一 helper；新增 7 项色彩契约测试，OBB 对拍改为运行时 RGB 输入；相关专项 36 项通过，全套件 1605 项通过、1 项跳过） | ✅ 已合入 main（PR #30 → `19c481b`） |
+| 2026-12-03 | MOT 基准自动回归网 P2-7（[方案](docs/tracking-quality-benchmark.md) 0.2.4 §6.2：`benchmark/check_regression.py` validate/validate-dir/compare 三子命令——schema v2 校验（缺字段/越界/空序列 fail、-dirty 仅 warning）、按 det 协议+缓存版本+stride+filter+backend+六开关+iou 对齐键同配置回归对比（HOTA/AssA 回退>0.002 fail、IDSW 上升零容忍 fail、DetA 仅 warn、零对比退出码 2 防静默通过）；CI `benchmark-regression.yml` 对入库报告静态校验，真实重测需数据集不在 CI 跑；新增 39 项测试） | ✅ 分支 `codex/benchmark-regression-net`（待审查合入） |
 
 ### 11.3 已知问题
 

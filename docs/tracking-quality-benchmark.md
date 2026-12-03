@@ -1,6 +1,6 @@
 # 跟踪质量量化基准：MOT17 / MOT20 / DanceTrack
 
-> **版本**：0.2.3 — 2026-11-27
+> **版本**：0.2.4 — 2026-12-03
 > **范围**：批次 0 评测基建的基准选型与协议定型；约束后续所有滤波器/关联层改造（NSA-KF、OCM、HMIoU、TCM、ORU 等）的量化验收方式。不涉及跟踪器行为变更。
 > **状态**：M0 主体完成——基建重建（34 passed + 1 skipped，含 TrackEval 端到端合成用例），DanceTrack val 与 MOT17 FRCNN 基线均已落盘（§6.1），双后端真实基准逐位一致；MOT20 暂未下载（泛化抽查可后补）。
 >
@@ -11,6 +11,8 @@
 > **0.2.2 变更（PR#22 复核 15.1–15.3）**：① `git_revision` 加工作区脏指纹（代码路径、排除产物），产出代码可复现锚点；② 报告加 `report_schema_version=2` 并明确 §4 字段定义（revision=执行时 HEAD / tracker_revisions=各 run 产出代码）；③ `iou_threshold` 收为 per-tracker 集合 + 不一致告警。全部落盘报告在干净 commit `816a1c2` 上重跑重出为 schema v2，数字与初版逐位一致。
 >
 > **0.2.3 变更（PR#26 复核 N-1）**：§6.1"逐位一致"结论加限定——仅在 ukf 上成立，auto 模式的 AUTO 离散切换可能放大浮点噪声（批次 3 对拍实测 MOT17 auto HOTA 双端差 ~1.4e-6）。
+>
+> **0.2.4 变更（P2-7 自动回归网）**：新增 §6.2——`benchmark/check_regression.py`（validate / validate-dir / compare 三子命令）把 §6 回归门槛从"人工盯"变为"机器拦"；新增 CI `benchmark-regression.yml` 对入库报告做 schema v2 静态校验（真实重测需数据集，不在 CI 跑）；阈值契约不变（HOTA/AssA 0.002、IDSW 零容忍），compare 对齐键与退出码契约见 §6.2。
 
 ---
 
@@ -120,6 +122,30 @@ MOT17 train / FRCNN 公开检测 / 7 序列（02/04/05/09/10/11/13）：
 | ukf / rust / s4 | 0.4123 | 0.4117 | 0.4173 | 0.4766 | 0.4473 | 1371 |
 
 结论：DetA≈0.42 受 FRCNN 公开检测与 miss-不输出策略共同限制；AssA≈0.38 仍显著低于 Deep OC-SORT 量级（0.6+），关联层是主改造对象；stride 4 的 HOTA 更高但 IDSW 更多（跳帧外推漂移与关联频率的权衡，后续 ORU/方向代价的直接靶点）。报告文件：`benchmark/results/20261127_baseline_mot17_frcnn.json/.md`。
+
+### 6.2 自动回归网（P2-7，2026-12-03）
+
+§6 的回归门槛此前靠人工对照报告执行，现由 `benchmark/check_regression.py` 机器拦截。纯离线、仅标准库（无 trackeval/torch import 副作用），三个子命令：
+
+| 子命令 | 用途 | 退出码 |
+|--------|------|--------|
+| `validate <report.json ...>` | 单/多份报告 schema v2 校验（不需数据集） | 0 通过 / 1 失败 |
+| `validate-dir <dir> [--exclude GLOB ...]` | 目录下全部 `*.json` 批量校验（供 CI）；`--exclude` 排除项逐条打印，不静默 | 同上 |
+| `compare <baseline.json> <current.json> [--hota-tol T] [--allow-idsw-increase N]` | 按配置对齐后的回归对比 | 0 通过 / 1 回归 / **2 NO COMPARE** |
+
+**validate 契约**（对应 §4 字段定义）：`report_schema_version==2`；`evaluated_sequences` 非空、字符串、去重；`revision`/`tracker_revisions` 存在；`trackers[tag].combined` 含 HOTA/AssA/DetA/IDF1/MOTA/IDSW，前五项 ∈ [0,1] 有限数、IDSW ≥0 有限数。revision 含 `-dirty` → **warning 不 fail**（可入库但不可作复现锚点）；缺字段/越界/空序列 → fail 并逐条列出原因。
+
+**compare 契约**：
+- **对齐键**：`det_protocol + det_cache_version + stride + filter_type + backend + tracker_flags（六开关）+ iou_threshold`，同配置才对比；早期缺 `tracker_flags` 的报告按"未知"处理（None ≠ False，不与任何显式开关同配置）。配置无一匹配 → 结论 **NO COMPARE（退出码 2）**，防止"零对比静默通过"。
+- **阈值**（§6 第 3 条机器化，数值不变）：HOTA 绝对回退 > `--hota-tol`（默认 **0.002**）→ fail；AssA 同容差 → fail；**IDSW 上升 > `--allow-idsw-increase`（默认 0，无幅度门槛）→ fail**；DetA 回退 > 容差仅 **warn**（检测器变更预期路径，仍须在 PR 说明）；MOTA 仅打印参考。
+- 输出每个配置对的 Δ 表 + 总结论（PASS/FAIL/NO COMPARE + 失败原因清单）；compare 前先对两份报告做 validate，坏报告不参与对比。
+
+**CI**：`.github/workflows/benchmark-regression.yml` 在 `benchmark/results/**`、检查器或测试变更时对入库报告跑 `validate-dir`（纯 python，不需数据集/GPU）。两份 `20261127_enhance_*.json` 为已被 `enhance_v2` 重出取代的 schema v1 历史报告（0.2.2），CI 中显式 `--exclude`（日志可见）。**真实重测 + compare 需数据集，不在 CI 跑**：跟踪行为变更的 PR 仍按 §6 第 2 条在本地跑 `compare` 并附 Δ 表。
+
+**维护指南**：
+- 阈值/对齐键变更属破坏性变更：同步更新本节、`--hota-tol` 默认值与 `tests/test_benchmark_regression.py`。
+- 新增 tracker 特性开关时，`FLAG_KEYS` 须与 `evaluate_trackeval.py` 落盘的 `_FLAG_KEYS` 同步（两侧同源契约）。
+- 新增入库报告必须过 `validate-dir`；历史 v1 报告只允许以显式 `--exclude` 豁免，禁止放宽校验器本身。
 
 ## 7. 里程碑
 
