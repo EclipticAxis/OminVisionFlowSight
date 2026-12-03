@@ -204,7 +204,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--batch", type=float, default=-1,
                    help="batch（默认 -1 = AutoBatch 自适应显存；可给 8/16 等）")
     p.add_argument("--device", default="0", help="训练设备（默认 0；cpu 可传 cpu）")
-    p.add_argument("--workers", type=int, default=8, help="dataloader workers（默认 8）")
+    p.add_argument("--workers", type=int, default=0, help="dataloader workers（默认 0：Windows 上多进程 DataLoader 易崩溃致训练中止，单进程最稳；Linux 可调大）")
     p.add_argument("--patience", type=int, default=15, help="早停 patience（默认 15）")
     p.add_argument("--out", type=Path, default=DEFAULT_OUT,
                    help=f"训练产物根目录（默认 {DEFAULT_OUT}）")
