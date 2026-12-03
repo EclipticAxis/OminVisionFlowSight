@@ -63,6 +63,7 @@
 - `DetectionTracker.__init__` / `set_tracker_params` 增加上述参数；Rust `py_api` 同步暴露。
 - 默认全关 ⇒ 现有 `tests/test_tracker_snapshot.py` golden 与 `test_tracker_rust_equivalence.py` 默认路径**不应**有任何数值变化（这是验收硬条件）。
 - 离线 runner 增加 `--nsa/--ocm/--hmiou`（及对应权重参数）透传。
+- **GUI 开关（2026-12-03 起）**：设置面板 AI 区"跟踪增强（高级）"子区暴露 `nsa_enabled` / `ocm_enabled` / `hmiou_enabled` 复选框（默认全部关闭 opt-in），QSettings 键 `ai/nsa_enabled` / `ai/ocm_enabled` / `ai/hmiou_enabled`；配置链 `SettingsDialog → MainWindow._apply_ai_settings → InferWorker.set_tracker_params → DetectionTracker`（双端），启动时恢复持久化状态。子参数（`nsa_interval` 等）仍仅 runner/代码可调，GUI 只暴露开关。
 
 ## 3. 测试计划
 

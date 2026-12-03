@@ -54,6 +54,7 @@
 ### 2.4 配置与接口
 
 - `DetectionTracker.__init__` / `set_tracker_params` 增加上述参数；Rust `py_api` 同步暴露；runner 增加 `--oru/--ocr/--tcm`（及 `--ocr-threshold/--tcm-weight`）。
+- **GUI 开关（2026-12-03 起）**：设置面板 AI 区"跟踪增强（高级）"子区暴露 `oru_enabled` / `ocr_enabled` / `tcm_enabled` 复选框（默认全部关闭 opt-in），QSettings 键 `ai/oru_enabled` / `ai/ocr_enabled` / `ai/tcm_enabled`；配置链 `SettingsDialog → MainWindow._apply_ai_settings → InferWorker.set_tracker_params → DetectionTracker`（双端），启动时恢复持久化状态。子参数（`ocr_threshold` / `tcm_weight`）仍仅 runner/代码可调，GUI 只暴露开关。
 - 默认全关 ⇒ 默认路径 golden 与等价测试**不应**有任何数值变化（硬验收条件）。
 - 复用批次 1+2 的 `_Track.observations`/`last_observation`/`velocity`（OCM 基础设施），ORU/OCR 不重复建设观测历史。
 

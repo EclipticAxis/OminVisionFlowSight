@@ -174,6 +174,15 @@ class MainWindow(QMainWindow):
         self._infer_worker.set_tracker_backend(
             SettingsDialog.load_ai_tracker_backend()
         )
+        # 跟踪增强六开关（默认全部关闭 opt-in）：启动时恢复 QSettings 持久化状态
+        self._infer_worker.set_tracker_params(
+            nsa_enabled=SettingsDialog.load_ai_nsa_enabled(),
+            ocm_enabled=SettingsDialog.load_ai_ocm_enabled(),
+            hmiou_enabled=SettingsDialog.load_ai_hmiou_enabled(),
+            oru_enabled=SettingsDialog.load_ai_oru_enabled(),
+            ocr_enabled=SettingsDialog.load_ai_ocr_enabled(),
+            tcm_enabled=SettingsDialog.load_ai_tcm_enabled(),
+        )
         self._infer_worker.set_head_classifier(
             self._ai_head_classifier_enabled,
             self._ai_head_classifier_path or None,
@@ -1387,6 +1396,13 @@ class MainWindow(QMainWindow):
             max_output_misses=int(cfg.get("max_output_misses", 0)),
             velocity_clip=float(cfg.get("velocity_clip", 0.30)),
             high_conf_thresh=float(cfg.get("high_conf_thresh", 0.5)),
+            # 跟踪增强六开关（默认全部关闭 opt-in）
+            nsa_enabled=bool(cfg.get("nsa_enabled", False)),
+            ocm_enabled=bool(cfg.get("ocm_enabled", False)),
+            hmiou_enabled=bool(cfg.get("hmiou_enabled", False)),
+            oru_enabled=bool(cfg.get("oru_enabled", False)),
+            ocr_enabled=bool(cfg.get("ocr_enabled", False)),
+            tcm_enabled=bool(cfg.get("tcm_enabled", False)),
         )
         # 透传重检测预算和 ReID 配置
         self._infer_worker.set_redetect_budget(int(cfg.get("redetect_budget", 1)))
