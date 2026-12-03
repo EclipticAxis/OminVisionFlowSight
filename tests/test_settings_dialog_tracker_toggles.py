@@ -302,3 +302,33 @@ def test_rust_backend_receives_toggles(worker) -> None:
     out = tracker.update([det])
     assert len(out) == 1
     assert out[0]["label"] == "person"
+
+
+def test_confirm_persists_advanced_params(dialog, isolated_settings, monkeypatch) -> None:
+    """Issue #34：高级参数（matching_strategy/iou_threshold/velocity_clip/
+    high_conf_thresh/redetect_budget/reid_*）确认后必须保存 GUI 当前值，
+    不得被重置为默认值（既有 bug：_on_confirm 漏传这些形参）。"""
+    from gui import settings_dialog as sd
+
+    idx = dialog._matching_strategy_combo.findData("cascade")
+    if idx >= 0:
+        dialog._matching_strategy_combo.setCurrentIndex(idx)
+    dialog._iou_threshold_spin.setValue(0.42)
+    dialog._velocity_clip_spin.setValue(0.45)
+    dialog._high_conf_thresh_spin.setValue(0.77)
+    dialog._redetect_budget_spin.setValue(3)
+    dialog._reid_min_tracks_spin.setValue(5)
+    dialog._reid_stride_spin.setValue(7)
+    monkeypatch.setattr(dialog, "_animate_close", lambda _d: None)
+
+    dialog._on_confirm()
+
+    store = isolated_settings
+    cls = sd.SettingsDialog
+    assert store[cls._KEY_AI_MATCHING_STRATEGY] == "cascade"
+    assert abs(store[cls._KEY_AI_IOU_THRESHOLD] - 0.42) < 1e-9
+    assert abs(store[cls._KEY_AI_VELOCITY_CLIP] - 0.45) < 1e-9
+    assert abs(store[cls._KEY_AI_HIGH_CONF_THRESH] - 0.77) < 1e-9
+    assert store[cls._KEY_AI_REDETECT_BUDGET] == 3
+    assert store[cls._KEY_AI_REID_MIN_TRACKS] == 5
+    assert store[cls._KEY_AI_REID_STRIDE] == 7
