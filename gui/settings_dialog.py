@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QHBoxLayout,
     QLabel,
+    QCheckBox,
     QLineEdit,
     QPushButton,
     QFileDialog,
@@ -71,6 +72,14 @@ class SettingsDialog(QDialog):
     _KEY_AI_HEAD_CLASSIFIER_ENABLED = "ai/head_classifier_enabled"
     _KEY_AI_HEAD_CLASSIFIER_PATH = "ai/head_classifier_path"
     _KEY_AI_HEAD_CLASSIFIER_STRIDE = "ai/head_classifier_stride"
+    # 跟踪增强六开关（docs/tracker-nsa-ocm-hmiou.md / docs/tracker-oru-ocr-tcm.md，
+    # 默认全部关闭 opt-in）
+    _KEY_AI_NSA_ENABLED = "ai/nsa_enabled"
+    _KEY_AI_OCM_ENABLED = "ai/ocm_enabled"
+    _KEY_AI_HMIOU_ENABLED = "ai/hmiou_enabled"
+    _KEY_AI_ORU_ENABLED = "ai/oru_enabled"
+    _KEY_AI_OCR_ENABLED = "ai/ocr_enabled"
+    _KEY_AI_TCM_ENABLED = "ai/tcm_enabled"
     _KEY_PIPELINE_ENABLED = "ai/pipeline_enabled"
 
     _DEFAULT_DIR = str(Path.cwd() / "recordings")
@@ -136,6 +145,12 @@ class SettingsDialog(QDialog):
         self._ai_head_classifier_enabled = self.load_ai_head_classifier_enabled()
         self._ai_head_classifier_path = self.load_ai_head_classifier_path()
         self._ai_head_classifier_stride = self.load_ai_head_classifier_stride()
+        self._ai_nsa_enabled = self.load_ai_nsa_enabled()
+        self._ai_ocm_enabled = self.load_ai_ocm_enabled()
+        self._ai_hmiou_enabled = self.load_ai_hmiou_enabled()
+        self._ai_oru_enabled = self.load_ai_oru_enabled()
+        self._ai_ocr_enabled = self.load_ai_ocr_enabled()
+        self._ai_tcm_enabled = self.load_ai_tcm_enabled()
         self._reset_confirming = False
         self._reset_confirm_timer = QTimer(self)
         self._reset_confirm_timer.setSingleShot(True)
@@ -228,6 +243,7 @@ class SettingsDialog(QDialog):
         layout.addLayout(self._create_spin_row_int("重检测尝试", self._ai_redetect_retries, 0, 5, 1, "_redetect_retries_spin", suffix=" (0=关)"))
         layout.addLayout(self._create_spin_row("ROI 扩展系数", self._ai_redetect_roi_pad, 0.0, 0.5, 0.05, "_roi_pad_spin"))
         layout.addLayout(self._create_filter_type_row())
+        layout.addLayout(self._create_tracker_enhancements_group())
         layout.addLayout(self._create_tracker_backend_row())
         layout.addLayout(self._create_spin_row("MCUKF 核带宽", self._ai_mcukf_sigma, 0.5, 3.0, 0.25, "_mcukf_sigma_spin"))
         layout.addLayout(self._create_matching_strategy_row())
@@ -502,6 +518,50 @@ class SettingsDialog(QDialog):
         row.addWidget(self._filter_type_combo, stretch=1)
         return row
 
+    # 跟踪增强六开关定义：(checkbox 属性名, 已加载状态属性名, 标签, 说明)
+    # 与 ai/tracker.py DetectionTracker 的六机制参数一一对应，默认全部关闭（opt-in）。
+    _TRACKER_ENHANCEMENTS = (
+        ("_nsa_check", "_ai_nsa_enabled", "NSA-KF（观测噪声随置信度缩放）",
+         "高置信度观测更信任、低置信度观测降权，减少低质量检测污染轨迹状态"),
+        ("_ocm_check", "_ai_ocm_enabled", "OCM（观测中心动量方向代价）",
+         "关联代价加入观测中心速度方向一致性，抑制变向/交叉场景的误匹配"),
+        ("_hmiou_check", "_ai_hmiou_enabled", "HMIoU（高度 1 维 IoU 调制）",
+         "以高度维 IoU 调制 2D IoU，遮挡/高度重叠时提供近似深度线索"),
+        ("_oru_check", "_ai_oru_enabled", "ORU（丢失恢复回滚重放）",
+         "丢失轨迹恢复时回滚卡尔曼状态并重放虚拟观测，消除外推累计误差"),
+        ("_ocr_check", "_ai_ocr_enabled", "OCR（丢失态最后观测二次关联）",
+         "用丢失轨迹的最后观测（而非预测框）与剩余检测做二次关联"),
+        ("_tcm_check", "_ai_tcm_enabled", "TCM（置信度一致性奖励）",
+         "检测置信度作为弱线索加入关联代价，遮挡/聚类时消除歧义匹配"),
+    )
+
+    def _create_tracker_enhancements_group(self) -> QVBoxLayout:
+        """跟踪增强（高级）开关组：六机制默认全部关闭（opt-in）。
+
+        开关即时生效于运行中的 tracker（经 MainWindow._apply_ai_settings →
+        InferWorker.set_tracker_params 透传），QSettings 键见 _KEY_AI_*_ENABLED。
+        """
+        group = QVBoxLayout()
+        group.setSpacing(4)
+
+        header = QLabel("跟踪增强（高级）")
+        header.setStyleSheet(f"color: {C['TEXT_SECONDARY']}; font-size: 9pt; font-weight: 600;")
+        group.addWidget(header)
+
+        hint = QLabel("默认全部关闭；开启后对新推理帧即时生效")
+        hint.setStyleSheet(f"color: {C['TEXT_SECONDARY']}; font-size: 8pt;")
+        group.addWidget(hint)
+
+        for attr_name, state_attr, label, tooltip in self._TRACKER_ENHANCEMENTS:
+            check = QCheckBox(label)
+            check.setChecked(bool(getattr(self, state_attr)))
+            check.setToolTip(tooltip)
+            check.setCursor(Qt.CursorShape.PointingHandCursor)
+            check.setFixedHeight(28)
+            setattr(self, attr_name, check)
+            group.addWidget(check)
+        return group
+
     def _create_tracker_backend_row(self) -> QHBoxLayout:
         """跟踪后端下拉框（auto 默认；Rust 项仅在 omintrack 可导入时提供）。"""
         row = QHBoxLayout()
@@ -629,6 +689,8 @@ class SettingsDialog(QDialog):
         self.setStyleSheet(
             f"QDialog {{ color: {C['TEXT_PRIMARY']}; "
             f"{squircle_border_image('DIALOG', 'CARD')} }} "
+            f"QCheckBox {{ color: {C['TEXT_PRIMARY']}; font-size: 9pt; spacing: 8px; }} "
+            f"QCheckBox::indicator {{ width: 16px; height: 16px; }} "
             f"QLineEdit {{ color: {C['TEXT_PRIMARY']}; "
             f"{squircle_border_image('CONTROL', 'CONTROL')} padding: 4px 12px; }} "
             f"QScrollArea#settingsScroll {{ background-color: transparent; border: none; }} "
@@ -756,6 +818,9 @@ class SettingsDialog(QDialog):
         idx_tb = self._tracker_backend_combo.findData(self._RECOMMENDED_TRACKER_BACKEND)
         if idx_tb >= 0:
             self._tracker_backend_combo.setCurrentIndex(idx_tb)
+        # 跟踪增强推荐 = 全部关闭（与 opt-in 默认一致）
+        for attr_name, *_ in self._TRACKER_ENHANCEMENTS:
+            getattr(self, attr_name).setChecked(False)
         # 推荐恢复 = 启用随仓库模型：走与默认加载相同的"默认模型发现"逻辑，
         # 避免把推荐路径退化为回填 ""（= 恢复成关闭）。
         default_reid = self._default_reid_model_path()
@@ -785,6 +850,12 @@ class SettingsDialog(QDialog):
             self._denoise_strength_spin.value(),
             max_misses=int(self._max_misses_spin.value()),
             max_output_misses=int(self._max_output_misses_spin.value()),
+            nsa_enabled=self._nsa_check.isChecked(),
+            ocm_enabled=self._ocm_check.isChecked(),
+            hmiou_enabled=self._hmiou_check.isChecked(),
+            oru_enabled=self._oru_check.isChecked(),
+            ocr_enabled=self._ocr_check.isChecked(),
+            tcm_enabled=self._tcm_check.isChecked(),
         )
         self._save_reid_model_settings(
             self._reid_model_combo.currentData() or "",
@@ -852,6 +923,12 @@ class SettingsDialog(QDialog):
             "head_classifier_enabled": bool(self._head_classifier_combo.currentData()),
             "head_classifier_path": self._head_classifier_combo.currentData() or "",
             "head_classifier_stride": int(self._head_classifier_stride_spin.value()),
+            "nsa_enabled": bool(self._nsa_check.isChecked()),
+            "ocm_enabled": bool(self._ocm_check.isChecked()),
+            "hmiou_enabled": bool(self._hmiou_check.isChecked()),
+            "oru_enabled": bool(self._oru_check.isChecked()),
+            "ocr_enabled": bool(self._ocr_check.isChecked()),
+            "tcm_enabled": bool(self._tcm_check.isChecked()),
         }
 
     def _save_settings(self, path: str) -> None:
@@ -880,6 +957,12 @@ class SettingsDialog(QDialog):
         redetect_budget: int = 1,
         reid_min_tracks: int = 3,
         reid_stride: int = 3,
+        nsa_enabled: bool = False,
+        ocm_enabled: bool = False,
+        hmiou_enabled: bool = False,
+        oru_enabled: bool = False,
+        ocr_enabled: bool = False,
+        tcm_enabled: bool = False,
     ) -> None:
         settings = QSettings(self._SETTINGS_ORG, self._SETTINGS_APP)
         settings.setValue(self._KEY_AI_CONF, conf)
@@ -901,6 +984,16 @@ class SettingsDialog(QDialog):
         settings.setValue(self._KEY_AI_REDETECT_BUDGET, int(redetect_budget))
         settings.setValue(self._KEY_AI_REID_MIN_TRACKS, int(reid_min_tracks))
         settings.setValue(self._KEY_AI_REID_STRIDE, int(reid_stride))
+        settings.setValue(self._KEY_AI_NSA_ENABLED, bool(nsa_enabled))
+        settings.setValue(self._KEY_AI_OCM_ENABLED, bool(ocm_enabled))
+        settings.setValue(self._KEY_AI_HMIOU_ENABLED, bool(hmiou_enabled))
+        settings.setValue(self._KEY_AI_ORU_ENABLED, bool(oru_enabled))
+        settings.setValue(self._KEY_AI_OCR_ENABLED, bool(ocr_enabled))
+        settings.setValue(self._KEY_AI_TCM_ENABLED, bool(tcm_enabled))
+        logging.info(
+            "SettingsDialog: saved tracker enhancements nsa=%s ocm=%s hmiou=%s oru=%s ocr=%s tcm=%s",
+            nsa_enabled, ocm_enabled, hmiou_enabled, oru_enabled, ocr_enabled, tcm_enabled,
+        )
         logging.info(
             "SettingsDialog: saved AI settings conf=%.2f stride=%d smooth=%.2f hide=%d redetect=%d roi_pad=%.2f filter=%s sigma=%.2f denoise=%s str=%d matching=%s iou=%.2f misses=%d output_misses=%d",
             conf, stride, smooth, hide_ms, redetect_retries, redetect_roi_pad, filter_type, mcukf_kernel_sigma, denoise_method, denoise_strength, matching_strategy, iou_threshold, max_misses, max_output_misses,
@@ -1031,6 +1124,36 @@ class SettingsDialog(QDialog):
         if val in ("auto", "python", "rust"):
             return val
         return SettingsDialog._RECOMMENDED_TRACKER_BACKEND
+
+    @staticmethod
+    def load_ai_nsa_enabled() -> bool:
+        """NSA-KF 开关（默认 False，opt-in）。"""
+        return SettingsDialog._load_bool(SettingsDialog._KEY_AI_NSA_ENABLED, False)
+
+    @staticmethod
+    def load_ai_ocm_enabled() -> bool:
+        """OCM 开关（默认 False，opt-in）。"""
+        return SettingsDialog._load_bool(SettingsDialog._KEY_AI_OCM_ENABLED, False)
+
+    @staticmethod
+    def load_ai_hmiou_enabled() -> bool:
+        """HMIoU 开关（默认 False，opt-in）。"""
+        return SettingsDialog._load_bool(SettingsDialog._KEY_AI_HMIOU_ENABLED, False)
+
+    @staticmethod
+    def load_ai_oru_enabled() -> bool:
+        """ORU 开关（默认 False，opt-in）。"""
+        return SettingsDialog._load_bool(SettingsDialog._KEY_AI_ORU_ENABLED, False)
+
+    @staticmethod
+    def load_ai_ocr_enabled() -> bool:
+        """OCR 开关（默认 False，opt-in）。"""
+        return SettingsDialog._load_bool(SettingsDialog._KEY_AI_OCR_ENABLED, False)
+
+    @staticmethod
+    def load_ai_tcm_enabled() -> bool:
+        """TCM 开关（默认 False，opt-in）。"""
+        return SettingsDialog._load_bool(SettingsDialog._KEY_AI_TCM_ENABLED, False)
 
     @staticmethod
     def load_ai_mcukf_kernel_sigma() -> float:

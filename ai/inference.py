@@ -488,6 +488,14 @@ class InferWorker(QThread):
         self._high_conf_thresh = 0.5
         self._velocity_clip = 0.30
         self._second_stage_iou_min = 0.1
+        # 跟踪增强六开关（默认全部关闭 opt-in；
+        # docs/tracker-nsa-ocm-hmiou.md / docs/tracker-oru-ocr-tcm.md）
+        self._nsa_enabled = False
+        self._ocm_enabled = False
+        self._hmiou_enabled = False
+        self._oru_enabled = False
+        self._ocr_enabled = False
+        self._tcm_enabled = False
         # 去噪配置
         self._denoise_method = "none"
         self._denoise_strength = 5
@@ -850,8 +858,18 @@ class InferWorker(QThread):
         high_conf_thresh: float | None = None,
         velocity_clip: float | None = None,
         second_stage_iou_min: float | None = None,
+        nsa_enabled: bool | None = None,
+        ocm_enabled: bool | None = None,
+        hmiou_enabled: bool | None = None,
+        oru_enabled: bool | None = None,
+        ocr_enabled: bool | None = None,
+        tcm_enabled: bool | None = None,
     ) -> None:
-        """批量更新跟踪器匹配参数，对所有槽位生效。"""
+        """批量更新跟踪器匹配参数，对所有槽位生效。
+
+        跟踪增强六开关（nsa/ocm/hmiou/oru/ocr/tcm）同样在此透传，
+        已有 tracker 运行时生效，新注册 slot 由 register_slot 携带。
+        """
         if iou_threshold is not None:
             self._iou_threshold = float(iou_threshold)
         if max_misses is not None:
@@ -866,6 +884,18 @@ class InferWorker(QThread):
             self._velocity_clip = float(velocity_clip)
         if second_stage_iou_min is not None:
             self._second_stage_iou_min = float(second_stage_iou_min)
+        if nsa_enabled is not None:
+            self._nsa_enabled = bool(nsa_enabled)
+        if ocm_enabled is not None:
+            self._ocm_enabled = bool(ocm_enabled)
+        if hmiou_enabled is not None:
+            self._hmiou_enabled = bool(hmiou_enabled)
+        if oru_enabled is not None:
+            self._oru_enabled = bool(oru_enabled)
+        if ocr_enabled is not None:
+            self._ocr_enabled = bool(ocr_enabled)
+        if tcm_enabled is not None:
+            self._tcm_enabled = bool(tcm_enabled)
         for tracker in self._trackers.values():
             tracker.set_tracker_params(
                 iou_threshold=self._iou_threshold,
@@ -875,12 +905,21 @@ class InferWorker(QThread):
                 high_conf_thresh=self._high_conf_thresh,
                 velocity_clip=self._velocity_clip,
                 second_stage_iou_min=self._second_stage_iou_min,
+                nsa_enabled=self._nsa_enabled,
+                ocm_enabled=self._ocm_enabled,
+                hmiou_enabled=self._hmiou_enabled,
+                oru_enabled=self._oru_enabled,
+                ocr_enabled=self._ocr_enabled,
+                tcm_enabled=self._tcm_enabled,
             )
         self._clear_slot_caches()
         logging.info(
-            "Tracker params: strategy=%s iou=%.2f misses=%d output_misses=%d vel_clip=%.2f",
+            "Tracker params: strategy=%s iou=%.2f misses=%d output_misses=%d vel_clip=%.2f "
+            "enhancements(nsa=%s ocm=%s hmiou=%s oru=%s ocr=%s tcm=%s)",
             self._matching_strategy, self._iou_threshold, self._max_misses,
             self._max_output_misses, self._velocity_clip,
+            self._nsa_enabled, self._ocm_enabled, self._hmiou_enabled,
+            self._oru_enabled, self._ocr_enabled, self._tcm_enabled,
         )
 
     def set_denoise(self, method: str, strength: int = 5) -> None:
@@ -2123,6 +2162,12 @@ class InferWorker(QThread):
                     high_conf_thresh=self._high_conf_thresh,
                     velocity_clip=self._velocity_clip,
                     second_stage_iou_min=self._second_stage_iou_min,
+                    nsa_enabled=self._nsa_enabled,
+                    ocm_enabled=self._ocm_enabled,
+                    hmiou_enabled=self._hmiou_enabled,
+                    oru_enabled=self._oru_enabled,
+                    ocr_enabled=self._ocr_enabled,
+                    tcm_enabled=self._tcm_enabled,
                     redetect_budget=self._redetect_budget_per_frame,
                     reid_backend=self._reid_backend,
                     reid_min_tracks=self._reid_min_tracks,

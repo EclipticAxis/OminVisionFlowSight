@@ -110,6 +110,7 @@ VisionBata（内部代号 VisionDataPlatform，简称 VDP）是一个**桌面级
 - 滤波器类型选择
 - ROI 重检测参数
 - 头部属性分类
+- 跟踪增强六开关 NSA-KF / OCM / HMIoU / ORU / OCR / TCM（默认全部关闭 opt-in，[设计](docs/tracker-nsa-ocm-hmiou.md)、[设计](docs/tracker-oru-ocr-tcm.md)）
 - 深度视频预览（与检测推理互斥，[设计](docs/depth-video.md)）
 
 ---
@@ -776,6 +777,12 @@ for each vertex (vx, vy):
 | `ai/roi_pad` | 0.15 | 0–0.5 | ROI 裁剪扩展系数 |
 | `ai/mcukf_kernel_sigma` | 1.0 | 0.5–3.0 | MCUKF 白化残差无量纲核带宽；旧越界配置回退 1.0 |
 | `ai/head_classifier_stride` | 2 | 1–10 | 头部属性推理跳帧 |
+| `ai/nsa_enabled` | false | bool | NSA-KF：观测噪声随检测置信度缩放（opt-in） |
+| `ai/ocm_enabled` | false | bool | OCM：观测中心动量方向一致性进关联代价（opt-in） |
+| `ai/hmiou_enabled` | false | bool | HMIoU：高度 1 维 IoU 调制 2D IoU（opt-in） |
+| `ai/oru_enabled` | false | bool | ORU：丢失恢复时回滚重放（观测中心重更新，opt-in） |
+| `ai/ocr_enabled` | false | bool | OCR：丢失态 track 用最后观测二次关联（opt-in） |
+| `ai/tcm_enabled` | false | bool | TCM：置信度一致性奖励进关联代价（opt-in） |
 
 ### 9.3 配置传递路径
 
@@ -924,6 +931,7 @@ MainWindow.closeEvent()
 | 2026-12-02 | 修复运行时 RGB 帧的模型边界通道顺序回归（[设计](docs/obb-onnx-backend.md) 1.1：采集/GUI/几何模块统一 RGB；OnnxYoloBackend 删除 PR #10 引入的二次 `BGR2RGB`；Ultralytics `.pt` 路径在边界显式 `RGB→BGR`；UHD/头部属性/ReID 同步 RGB 契约；跟踪器 HSV 直方图改为 `RGB2HSV`，Python/Rust facade 共用同一 helper；新增 7 项色彩契约测试，OBB 对拍改为运行时 RGB 输入；相关专项 36 项通过，全套件 1605 项通过、1 项跳过） | ✅ 已合入 main（PR #30 → `19c481b`） |
 | 2026-12-03 | MOT 基准自动回归网 P2-7（[方案](docs/tracking-quality-benchmark.md) 0.2.4 §6.2：`benchmark/check_regression.py` validate/validate-dir/compare 三子命令——schema v2 校验（缺字段/越界/空序列 fail、-dirty 仅 warning）、按 det 协议+缓存版本+stride+filter+backend+六开关+iou 对齐键同配置回归对比（HOTA/AssA 回退>0.002 fail、IDSW 上升零容忍 fail、DetA 仅 warn、零对比退出码 2 防静默通过）；CI `benchmark-regression.yml` 对入库报告静态校验，真实重测需数据集不在 CI 跑；新增 39 项测试） | ✅ 已合入 main（PR #31 → `f83e390`） |
 | 2026-12-03 | MOT17 行人域微调管线 #1（[设计](docs/detector-upgrade-eval.md) 0.3.0 §7：`benchmark/prepare_mot17_yolo.py`——GT class==1 且 conf==1 筛选 → YOLO 单类数据集（序列级 5 train/2 val 互斥划分，5316 帧/112297 框，硬链接零拷贝+空帧空标签+manifest 审计）；`benchmark/train_mot17.py`——yolo26s 微调（epochs 40/imgsz 640/batch AutoBatch/cos_lr/早停 15，--smoke 1 epoch+2% 数据冒烟，train_manifest.json 落盘）；`benchmark/compare_mot17_ft.py`——跨 det_cache_version 显式 A/B（归一该键、其余对齐键与 HOTA/AssA 0.002+IDSW 零容忍门槛不变，复用 check_regression）；冒烟端到端跑通：smoke 模型 HOTA 0.3215 vs yolo26s 基线 0.3352（FAIL 属预期，正式训练待 GPU 启动），评估链路/对齐/退出码全部验证；新增 25 项测试，全套件 1669 项通过） | ✅ 已合入 main（PR #32 → `e623967`）；**微调暂搁置**（MOT17 公开 FRCNN 检测已最优、微调假设未验证、训练退化未解决；管线保留，freeze/lr0 参数已补齐） |
+| 2026-12-03 | 跟踪增强六开关 GUI 化（NSA-KF/OCM/HMIoU/ORU/OCR/TCM 从评测 runner 专属暴露到设置面板 AI 区“跟踪增强（高级）”子区，默认全部关闭 opt-in；QSettings `ai/nsa_enabled` `ai/ocm_enabled` `ai/hmiou_enabled` `ai/oru_enabled` `ai/ocr_enabled` `ai/tcm_enabled` 六键默认 False；配置链 SettingsDialog → MainWindow._apply_ai_settings → InferWorker.set_tracker_params（新增六开关透传，register_slot 构造携带，启动时恢复持久化状态）→ DetectionTracker Python/Rust 双端；“恢复推荐参数”同步复位为全关；新增 23 项 GUI/配置链测试（`tests/test_settings_dialog_tracker_toggles.py`），全套件 1692 项通过、1 项跳过） | 🔀 PR 待审（未合并） |
 
 ### 11.3 已知问题
 
