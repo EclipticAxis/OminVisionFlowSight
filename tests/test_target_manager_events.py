@@ -471,6 +471,93 @@ def test_mark_removed_accepts_timestamp():
 
 
 # ---------------------------------------------------------------------------
+# 9. tick 事件 (periodic sweep emission)
+# ---------------------------------------------------------------------------
+
+def test_tick_emits_lost_and_removed_events_with_fields():
+    """tick publishes target.lost / target.removed with correct fields."""
+    mgr, _bus, received = _make_manager_with_bus()
+    t_active = mgr.create_target(track=_make_track(1), slot_id=0, last_seen=1.0)
+    t_lost = mgr.create_target(track=_make_track(2), slot_id=1, last_seen=1.0)
+    assert mgr.mark_lost(t_lost.target_id, timestamp=2.0) is True  # last_seen=2.0
+    received.clear()
+
+    mgr.tick(timestamp=40.0)  # t_active: age=39 -> LOST; t_lost: age=38 -> REMOVED
+
+    assert _event_types(received) == ["target.lost", "target.removed"]
+
+    lost_ev, removed_ev = received
+    assert isinstance(lost_ev, TargetLostEvent)
+    assert lost_ev.target_id == t_active.target_id
+    assert lost_ev.slot_id == 0
+    assert lost_ev.timestamp == 40.0
+    assert lost_ev.payload["last_seen"] == 40.0
+
+    assert isinstance(removed_ev, TargetRemovedEvent)
+    assert removed_ev.target_id == t_lost.target_id
+    assert removed_ev.slot_id == 1
+    assert removed_ev.timestamp == 40.0
+    assert removed_ev.payload["final_state"] == "LOST"
+
+
+def test_tick_events_emitted_exactly_once():
+    """Repeated ticks at the same timestamp never duplicate events."""
+    mgr, _bus, received = _make_manager_with_bus()
+    mgr.create_target(track=_make_track(1), last_seen=1.0)
+    received.clear()
+    mgr.tick(timestamp=10.0)
+    mgr.tick(timestamp=10.0)
+    mgr.tick(timestamp=10.0)
+    assert _event_types(received) == ["target.lost"]
+
+
+def test_tick_without_bus_still_transitions():
+    """Without an EventBus, tick performs transitions silently."""
+    mgr = TargetManager()  # no bus attached
+    t = mgr.create_target(track=_make_track(1), last_seen=1.0)
+    mgr.tick(timestamp=10.0)
+    assert t.state == TargetState.LOST
+    assert mgr.target_count == 1
+
+
+def test_tick_bus_failure_does_not_break_sweep():
+    """A raising bus must not interrupt tick transitions or deletion.
+
+    The sweep is authoritative; events are best-effort. Even with a
+    broken dispatcher, ACTIVE -> LOST and LOST -> REMOVED (+ store
+    deletion) still take effect.
+    """
+    mgr, bus, _received = _make_manager_with_bus()
+    t_active = mgr.create_target(track=_make_track(1), last_seen=1.0)
+    t_lost = mgr.create_target(track=_make_track(2), last_seen=1.0)
+    assert mgr.mark_lost(t_lost.target_id, timestamp=2.0) is True
+
+    # Sabotage the dispatcher so publish() raises inside _emit.
+    original_dispatcher = bus._dispatcher
+
+    class _BoomDispatcher:
+        def dispatch(self, subscribers, event):
+            raise RuntimeError("simulated publish failure")
+
+    bus._dispatcher = _BoomDispatcher()  # type: ignore[assignment]
+    try:
+        mgr.tick(timestamp=40.0)  # must not raise
+        assert t_active.state == TargetState.LOST
+        assert mgr.get_target(t_lost.target_id) is None  # removed + deleted
+    finally:
+        bus._dispatcher = original_dispatcher  # type: ignore[assignment]
+
+    # After restoring the dispatcher, events flow again on later ticks.
+    received: list = []
+    bus.subscribe("*", received.append)
+    t3 = mgr.create_target(track=_make_track(3), last_seen=50.0)
+    received.clear()
+    mgr.tick(timestamp=60.0)
+    assert _event_types(received) == ["target.lost"]
+    assert received[0].target_id == t3.target_id
+
+
+# ---------------------------------------------------------------------------
 # Module entry point
 # ---------------------------------------------------------------------------
 

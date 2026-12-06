@@ -8,9 +8,9 @@ extensible ``payload`` dict.
 
 The hierarchy mirrors the :class:`~visioncore.core.target.TargetState`
 lifecycle: every state transition that a Target can undergo has a
-corresponding event class. Producers (typically the TargetManager, in a
-later milestone) instantiate these events and publish them; consumers
-(loggers, alerting, UI, persistence) subscribe by ``event_type``.
+corresponding event class. Producers (the TargetManager) instantiate
+these events and publish them; consumers (loggers, alerting, UI,
+persistence) subscribe by ``event_type``.
 
 Design:
     * ``BaseEvent`` holds the common fields and a ``__repr__``. It is not
@@ -43,10 +43,8 @@ Lifecycle correspondence::
     ACTIVE       --lost------>  LOST        [TargetLostEvent]
     LOST         --recovered>   RECOVERED   [TargetRecoveredEvent]
     ACTIVE       --locked---->  LOCKED      [TargetLockedEvent]
-    LOCKED       --released-->  ACTIVE      (no dedicated event; reuse
-                                             TargetCreatedEvent? no -- release
-                                             is a state change, see note)
-    any          --removed----> REMOVED      [TargetRemovedEvent]
+    LOCKED       --released-->  ACTIVE      (no dedicated event type)
+    LOST         --removed----> REMOVED      [TargetRemovedEvent]
 
 Note:
     The ``payload`` dict is technically mutable (Python has no frozen
@@ -182,7 +180,8 @@ class TargetRecoveredEvent(BaseEvent):
 
     Corresponds to the ``LOST -> RECOVERED`` transition. A subsequent
     :class:`TargetCreatedEvent` is not emitted -- the same target_id is
-    retained; RECOVERED transitions back to ACTIVE on the next update.
+    retained; the same ``mark_recovered`` call immediately continues
+    ``RECOVERED -> ACTIVE`` (that second step has no dedicated event).
 
     Typical payload:
         new_track_id (int): The track id that re-anchored the target.
@@ -217,7 +216,7 @@ class TargetLockedEvent(BaseEvent):
 class TargetRemovedEvent(BaseEvent):
     """Emitted when a Target is permanently removed (-> REMOVED, terminal).
 
-    Corresponds to the ``any -> REMOVED`` transition. REMOVED is
+    Corresponds to the ``LOST -> REMOVED`` transition. REMOVED is
     terminal: no further events are emitted for this target_id.
 
     Typical payload:

@@ -645,43 +645,97 @@ class TargetManager:
     # Maintenance
     # ------------------------------------------------------------------
 
-    def tick(self, timestamp: float) -> None:
-        """Periodic maintenance hook.
+    def tick(
+        self,
+        timestamp: float,
+        stale_threshold: float = 5.0,
+        removal_threshold: float = 30.0,
+    ) -> None:
+        """Periodic maintenance sweep driven by wall-clock time.
 
         Called at a fixed cadence (e.g. once per second) by an external
         driver -- typically the main window's QTimer or a dedicated
         maintenance thread. Unlike :meth:`update_targets`, which is
-        driven by per-frame detection results, :meth:`tick` operates on
-        **wall-clock time** and is responsible for housekeeping that does
-        not depend on having fresh detections.
+        driven by per-frame detection results and sweeps only the slot
+        that produced the current frame, :meth:`tick` sweeps **all**
+        slots based purely on ``last_seen`` age:
 
-        Current behaviour (Milestone 2):
-            * Logs a debug trace with the current timestamp and target
-              count. This is intentionally a **no-op** -- no targets are
-              created, transitioned, or removed.
+        * An **ACTIVE** target whose age (``timestamp - last_seen``) is
+          at least ``stale_threshold`` seconds transitions to LOST via
+          :meth:`mark_lost`.
+        * A **LOST** target whose age is at least ``removal_threshold``
+          seconds transitions to REMOVED via :meth:`mark_removed` and is
+          deleted from the store.
+        * **LOCKED** and **RECOVERED** targets are never touched.
 
-        .. todo:: (Milestone 3 -- EventBus)
+        When an :class:`EventBus` is attached, each transition emits the
+        corresponding lifecycle event (``target.lost`` /
+        ``target.removed``) through the existing
+        :meth:`_emit_lifecycle_event` path -- tick adds no new event
+        types of its own.
 
-            * **Stale sweep**: iterate all targets whose ``last_seen``
-              exceeds the stale / removal thresholds and transition them
-              via :meth:`mark_lost` / :meth:`mark_removed`. This
-              complements :meth:`update_targets` which only sweeps the
-              slot that produced the current frame -- :meth:`tick` can
-              sweep *all* slots including those that have gone dark.
-            * **EventBus emission**: emit lifecycle events
-              (``target.lost``, ``target.removed``, ``target.recovered``)
-              via the future :class:`EventBus` so that downstream
-              subscribers (GUI, logging, gimbal controller) react to
-              state changes without polling the store.
-            * **Metrics snapshot**: aggregate per-slot target counts and
-              state distributions for the health-monitor dashboard.
+        Properties:
+
+        * **Idempotent** -- :meth:`mark_lost` refreshes ``last_seen`` to
+          ``timestamp`` on the ACTIVE -> LOST transition, so repeated
+          ticks at (or near) the same timestamp neither re-fire
+          transitions nor duplicate events. A LOST target is only
+          removed once its *new* ``last_seen`` has aged past
+          ``removal_threshold``.
+        * **No-op without a clock** -- ``timestamp <= 0`` performs no
+          transitions: there is no meaningful age to compare against.
+        * **Event-safe** -- event publication failures are logged and
+          swallowed by :meth:`_emit_lifecycle_event`, so a broken bus
+          never interrupts the sweep or rolls back a transition.
+          EventBus delivery is synchronous while the Manager lock is
+          held; subscribers must not block or wait for another thread
+          that may be calling this Manager.
+
+        The sweep runs under ``self._lock`` (a
+        :class:`threading.RLock`), coordinating with concurrent
+        :meth:`update_targets` calls; being re-entrant, it cannot
+        deadlock when invoked from within another locked manager method.
 
         Parameters:
             timestamp: Current wall-clock or monotonic time (seconds).
+                Values ``<= 0`` are ignored (no transitions).
+            stale_threshold: Seconds since ``last_seen`` after which an
+                ACTIVE target is marked lost (inclusive, ``>=``).
+                Defaults to the same value as :meth:`update_targets`.
+            removal_threshold: Seconds since ``last_seen`` after which a
+                LOST target is removed (inclusive, ``>=``). Defaults to
+                the same value as :meth:`update_targets`.
         """
+        if timestamp <= 0.0:
+            self._logger.debug(
+                "tick: ts=%.4f ignored (no positive clock) target_count=%d",
+                timestamp, len(self._store),
+            )
+            return
+
+        lost_count: int = 0
+        removed_count: int = 0
+        with self._lock:
+            # Iterate over a snapshot list: mark_removed deletes from the
+            # store while we walk it.
+            for target in self._store.get_all_targets():
+                age: float = timestamp - target.last_seen
+                if (
+                    target.state == TargetState.ACTIVE
+                    and age >= stale_threshold
+                ):
+                    if self.mark_lost(target.target_id, timestamp=timestamp):
+                        lost_count += 1
+                elif (
+                    target.state == TargetState.LOST
+                    and age >= removal_threshold
+                ):
+                    if self.mark_removed(target.target_id, timestamp=timestamp):
+                        removed_count += 1
+
         self._logger.debug(
-            "tick: ts=%.4f target_count=%d (event_bus=%s)",
-            timestamp, len(self._store),
+            "tick: ts=%.4f lost=%d removed=%d remaining=%d (event_bus=%s)",
+            timestamp, lost_count, removed_count, len(self._store),
             "on" if self._event_bus is not None else "off",
         )
 

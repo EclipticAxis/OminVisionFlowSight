@@ -1,8 +1,8 @@
 # InferWorker Legacy 行为基线与 Pipeline 对拍契约
 
-> **版本**：0.4.0（2026-11-20）
-> **范围**：`tests/test_inferworker_pipeline_contract.py`、`visioncore/pipeline/adapters.py`、`ai/inference.py`（InferWorker）、`tests/test_inferworker_migration.py`、`tests/test_inferworker_resilience.py`、`docs/inferworker-pipeline-parity.md`（本文件）、`PROJECT_BIBLE.md`（§11.2 / §12.2 同步）；不改 `ai/tracker.py`、`rust/`
-> **状态**：已合入 main（PR #4 → `b4286d3`，2026-11-20）；Legacy ↔ Pipeline 双模式对拍 22 项（11 scenario × 2 模式）全部转绿，run 级 TargetManager 单写证明 5 项 + 双槽位 slot 信号契约 2 项 + Pipeline runtime 复用与生命周期收口 11 项通过（对拍专项命令 137 项、含 Pipeline/core 扩展命令 168 项、全套件 1336 项通过）
+> **版本**：0.5.0（2026-12-06）
+> **范围**：`tests/test_inferworker_pipeline_contract.py`、`tests/test_inferworker_real_frame_integration.py`、`visioncore/pipeline/adapters.py`、`ai/inference.py`（InferWorker）、`tests/test_inferworker_migration.py`、`tests/test_inferworker_resilience.py`、`docs/inferworker-pipeline-parity.md`（本文件）、`PROJECT_BIBLE.md`（§11.2 / §12.2 / §16 同步）；不改 `ai/tracker.py`、`rust/`
+> **状态**：0.4.0 已合入 main（PR #4 → `b4286d3`）；0.5.0 为本地工作区已验证改动，真实图像帧双模式与最终检测单写专项 177 项、本阶段合并专项 296 项通过；全套件 1715 项通过、1 项跳过（2026-12-06）
 
 ## 目标与背景
 
@@ -20,17 +20,25 @@ VisionCore Pipeline（C8）正在逐里程碑迁移 Legacy 推理路径。迁移
   `_postprocess_slot_detections`，两侧调用同一实现；新增 run 级双槽位
   `detection_ready` slot_id 信号契约（真实生产 QThread，非 mock 帧处理）。
 
-- **第 4 步（0.4.0，本版）**：Pipeline 实例复用与生命周期收口——
+- **第 4 步（0.4.0）**：Pipeline 实例复用与生命周期收口——
   `_run_pipeline_mode` 从"每帧新建 Pipeline + 4 adapters 并
   initialize/shutdown"改为每 slot 懒创建并复用一个已 initialize 的
   runtime（`_SlotPipelineRuntime`）；补齐 redetect 回调逐帧重设、异常
   runtime 淘汰重建、运行中 unregister 的 retirement 收口、stop 批量
   清理契约与 11 项精确生命周期测试（spy/计数，无长 sleep）。
 
-**明确边界**：本契约是 `_process_slot_frame` 级单元契约 + run 级单写契约，
-**不是**摄像头采集→推理→显示的端到端集成测试（该缺口仍记录在
-PROJECT_BIBLE §12.2）。不涉及 GUI、不启用 Pipeline 默认开关、不接入
-orphan `inference_controller`。
+- **第 5 步（0.5.0，本版）**：真实图像帧 run 级对拍 + 最终检测单写
+  接缝对齐——新增确定性移动矩形穿过真实 QThread、
+  `_process_slot_frame`、RectangleDetector/RectangleTracker、Qt 信号和
+  TargetManager；Pipeline 顺序调整为 Detector → Tracker → **共享后处理**
+  → Target → Event，使矩形等后处理追加项与 Legacy 一样进入
+  TargetManager，且每帧仍只写一次。
+
+**明确边界**：0.1.0–0.4.0 是 `_process_slot_frame` 级单元契约 + run 级
+单写契约；0.5.0 扩展到真实图像内容驱动的 run 级集成，但仍**不是**
+摄像头采集→推理→MainWindow 显示的完整端到端测试（该缺口仍记录在
+PROJECT_BIBLE §12.2）。不涉及 GUI 主窗口、不启用 Pipeline 默认开关、
+不接入 orphan `inference_controller`。
 
 ## 测试架构
 
@@ -249,15 +257,80 @@ class _AdaptedDetection(CoreDetection):
 - `test_pipeline_runtime_retired_during_creation_shutdown_outside_lock`（contract）：
   runtime initialize 期间出现 retirement，锁外 shutdown、返回 `[]`，半成品不入 cache。
 - `test_pipeline_postprocess_exception_retains_runtime_for_next_frame`（contract）：
-  TargetStage 成功后的后处理异常不淘汰 runtime，下一帧继续复用且不重复 initialize。
+  后处理异常不淘汰 runtime，下一帧继续复用且不重复 initialize；
+  0.5.0 将后处理移入 Pipeline 后仍保持该边界。
+
+## 真实图像帧对拍与最终检测单写（0.5.0）
+
+### 真实图像 run 级链路
+
+`tests/test_inferworker_real_frame_integration.py` 使用 320×240 黑底上的
+确定性移动白色矩形，在同一输入序列上分别运行 Legacy 与 Pipeline：
+
+```text
+合成 RGB 帧
+  → InferWorker.submit_frame
+  → 真实 QThread.run / _process_slot_frame
+  → 真实 RectangleDetector / RectangleTracker
+  → detection_ready Qt 信号
+  → 真实 TargetManager
+```
+
+只替换模型初始化、warmup 和 YOLO 主推理（固定返回空列表）；不替换
+`_process_slot_frame`、矩形检测器、矩形跟踪器或 TargetManager。空白帧
+零检出与矩形帧有检出形成对照，避免“scenario fake 驱动一切”的假阳性。
+
+该层新增以下证明：
+
+- 双模式逐帧输出、真实矩形轨迹连续性与 TargetManager 终态一致；
+- 每帧 `TargetManager.update_targets` 恰好一次，输入包含与
+  `detection_ready` 相同的最终矩形 track；
+- 全程无 `error_occurred` / `processing_recovered`；
+- 帧提交采用“提交一帧→有界处理 Qt 事件并等待该帧信号→下一帧”，
+  不依赖无界 sleep，并在 `finally` 中停止线程和断开信号。
+
+### 共享后处理前移
+
+生产 Pipeline 的每 slot 顺序现为：
+
+```text
+DetectorStage
+  → TrackerStage
+  → InferWorkerSharedPostprocessStage
+  → TargetStage
+  → EventStage
+```
+
+新增 Stage 调用唯一的 `_postprocess_slot_detections(mode="pipeline")`，
+保存最终 dicts 作为 `_run_pipeline_mode` 的返回值，并用 Legacy bypass
+同款 `detections_to_tracks()` 转换后写入 `context.tracks`。因此
+`TargetManager` 与 GUI 信号消费同一份最终检测，不再漏掉矩形、手部等
+后处理追加项，也不引入第二次 TargetManager 写入。
+
+### 异常与复用边界
+
+- 每帧清空后处理 Stage 的输出列表（重新赋值，不原地清空已 emit 列表）、
+  错误标记和帧上下文；runtime 仍按 slot 复用。
+- 后处理异常记录对象身份并原样上抛给 run() 单槽防火带，**不淘汰**
+  runtime；Detector/Tracker/Target/Event 异常仍执行 warning + 返回空列表
+  + shutdown/淘汰，下一帧重建。
+- ROI redetect 回调、TargetStage `updated` 单写标志、retirement 与
+  shutdown 语义保持原契约。
+
+本版仍未覆盖真实 YOLO 模型、真实摄像头、多 slot 并发、跳帧预测或
+MainWindow 绘制；这些不能被上述 5 项真实图像集成测试替代。
 
 ## 维护指南
 
-- 跑对拍：`venv\Scripts\python.exe -m pytest tests/test_inferworker_pipeline_contract.py tests/test_inferworker_resilience.py tests/test_inferworker_migration.py tests/test_pipeline.py tests/test_shadow_integration.py tests/test_core_models.py -q`（当前 168 项；其中 contract+resilience+migration+pipeline+shadow 五文件 137 项）。
+- 跑对拍：`venv\Scripts\python.exe -m pytest tests/test_inferworker_real_frame_integration.py tests/test_inferworker_pipeline_contract.py tests/test_inferworker_resilience.py tests/test_inferworker_migration.py tests/test_pipeline.py tests/test_shadow_integration.py tests/test_core_models.py -q`（0.5.0 专项 177 项）。
 - 新增帧处理步骤：先加进 Legacy 基线顺序断言（双模式同红同绿），再实现对 Pipeline 侧。
 - 新增扩展字段：在对拍测试与 `_dict_to_core_detection` 往返专项中同步验证；
   非基础字段自动经 `extras` 往返，无需登记白名单。
 - 单写契约：修改 TargetStage / bypass 任一侧时，必须保持 run 级 5 项证明同红同绿。
+- 最终检测单写：TargetStage 必须位于共享后处理之后；新增后处理追加项时，
+  同步验证 GUI 输出与 TargetManager 输入一致，禁止在前方另写一次目标状态。
+- 真实图像对拍：不得把 `_process_slot_frame`、RectangleDetector、
+  RectangleTracker 或 TargetManager 替换成 fake；新增帧须保持确定性和有界等待。
 - 共享后处理：增删后处理步骤只改 `_postprocess_slot_detections` 一处；
   健康文案按 mode 区分是契约，新增模式需补文案断言。
 - slot 信号契约：`detection_ready` 首参数语义（slot_id）变更必须同步
@@ -286,16 +359,20 @@ class _AdaptedDetection(CoreDetection):
 懒创建并复用已 initialize 的 `_SlotPipelineRuntime`（详见上文 0.4.0
 契约），生命周期（retirement / stop / 异常淘汰）契约化并转绿。
 
-1. **端到端（采集→推理→显示）**：仍无集成测试覆盖完整链路（PROJECT_BIBLE §12.2）。
-2. **全套件回归**：1336 项已通过（2026-11-20）；后续改动仍须保持 `pytest tests/` 全绿。
+1. **端到端（采集→推理→显示）**：0.5.0 已覆盖真实图像的 InferWorker run
+   级链路，但真实摄像头与 MainWindow 显示仍未接入该集成测试（PROJECT_BIBLE §12.2）。
+2. **全套件回归**：本阶段最终全套件结果由 PROJECT_BIBLE §11.2 / §12.2
+   和本文件状态头统一记录；后续改动仍须保持 `pytest tests/` 全绿。
 
 ## 剩余边界摘要
 
 | 边界 | 现状 |
 |------|------|
-| 端到端（采集→推理→显示） | 不在本契约范围，缺口仍在 §12.2 |
+| 真实图像 run 级对拍 | 0.5.0 已覆盖：单 slot、矩形链路、Qt 信号、TargetManager 终态与单写 |
+| 端到端（采集→推理→显示） | 真实摄像头 / MainWindow 不在本契约范围，缺口仍在 §12.2 |
 | Pipeline 对拍 | 11 scenario × 2 模式全部转绿（契约 #1–#7 + 共享后处理 3 项，#9 slot 信号为 run 级） |
 | TargetManager 单写 | run 级 5 项证明通过（契约 #8） |
+| 后处理最终检测入 TargetManager | 0.5.0 收口：共享后处理位于 Target/Event 前，矩形等追加项双模式同源单写 |
 | Pipeline 默认开关 | 保持默认关闭；无 UI 开关 |
 | Pipeline runtime 复用 | 0.4.0 收口：每 slot 懒创建复用，Legacy 零 runtime；生命周期契约 + 11 项测试转绿 |
 | orphan inference_controller | 不使用、不修复、不接入 |

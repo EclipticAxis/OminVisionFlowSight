@@ -1,7 +1,8 @@
 """Unit tests for visioncore.target_manager.TargetManager.
 
 Verifies Target creation, deletion, state transitions (lock/unlock/recover),
-and batch reconciliation (update_targets).
+batch reconciliation (update_targets), and the periodic maintenance
+sweep (tick).
 
 Run::
 
@@ -613,12 +614,142 @@ def test_repr():
     assert "target_count=1" in r
 
 
-def test_tick_noop():
-    """tick does not raise and does not change state."""
+# ---------------------------------------------------------------------------
+# 9b. tick -- 周期性 stale/lost 清扫
+# ---------------------------------------------------------------------------
+
+def test_tick_returns_none_and_marks_stale_active_lost():
+    """tick returns None and transitions a stale ACTIVE target to LOST."""
     mgr = _make_manager()
-    mgr.create_target(track=_make_track(1))
-    mgr.tick(timestamp=1.0)  # should not raise
+    t = mgr.create_target(track=_make_track(1), last_seen=1.0)
+    assert mgr.tick(timestamp=10.0) is None  # age=9 >= stale 5
+    assert t.state == TargetState.LOST
+    # mark_lost refreshes last_seen to the tick timestamp.
+    assert t.last_seen == 10.0
+
+
+def test_tick_below_stale_threshold_keeps_active():
+    """An ACTIVE target younger than stale_threshold is untouched."""
+    mgr = _make_manager()
+    t = mgr.create_target(track=_make_track(1), last_seen=1.0)
+    mgr.tick(timestamp=5.9)  # age=4.9 < 5.0
+    assert t.state == TargetState.ACTIVE
+
+
+def test_tick_boundary_age_equal_stale_threshold_marks_lost():
+    """age == stale_threshold transitions (inclusive >=)."""
+    mgr = _make_manager()
+    t = mgr.create_target(track=_make_track(1), last_seen=1.0)
+    mgr.tick(timestamp=6.0)  # age=5.0 == stale 5.0
+    assert t.state == TargetState.LOST
+
+
+def test_tick_removes_old_lost_and_deletes_from_store():
+    """A LOST target older than removal_threshold is removed + deleted."""
+    mgr = _make_manager()
+    t = mgr.create_target(track=_make_track(1), last_seen=1.0)
+    assert mgr.mark_lost(t.target_id, timestamp=2.0) is True  # last_seen=2.0
+    mgr.tick(timestamp=32.0)  # age=30 >= removal 30
+    assert mgr.target_count == 0
+    assert mgr.get_target(t.target_id) is None
+
+
+def test_tick_boundary_age_equal_removal_threshold_removes():
+    """LOST age == removal_threshold transitions (inclusive >=)."""
+    mgr = _make_manager()
+    t = mgr.create_target(track=_make_track(1), last_seen=1.0)
+    mgr.mark_lost(t.target_id, timestamp=2.0)
+    mgr.tick(timestamp=31.9)  # age=29.9 < 30 -> kept
+    assert t.state == TargetState.LOST
     assert mgr.target_count == 1
+    mgr.tick(timestamp=32.0)  # age=30.0 == 30 -> removed
+    assert mgr.target_count == 0
+
+
+def test_tick_multislot_sweeps_all_slots():
+    """tick sweeps every slot, unlike update_targets (single slot)."""
+    mgr = _make_manager()
+    stale: list[Target] = []
+    for slot in range(4):
+        stale.append(
+            mgr.create_target(
+                track=_make_track(slot + 1), slot_id=slot, last_seen=1.0,
+            )
+        )
+    fresh = mgr.create_target(track=_make_track(9), slot_id=2, last_seen=9.5)
+    mgr.tick(timestamp=10.0)
+    for t in stale:
+        assert t.state == TargetState.LOST
+    assert fresh.state == TargetState.ACTIVE  # age=0.5 < 5
+
+
+def test_tick_ignores_non_positive_timestamp():
+    """timestamp <= 0 performs no transitions."""
+    mgr = _make_manager()
+    t = mgr.create_target(track=_make_track(1), last_seen=1.0)
+    mgr.tick(timestamp=0.0)
+    assert t.state == TargetState.ACTIVE
+    mgr.tick(timestamp=-3.0)
+    assert t.state == TargetState.ACTIVE
+    assert mgr.target_count == 1
+
+
+def test_tick_does_not_touch_locked():
+    """LOCKED targets are never swept, however old."""
+    mgr = _make_manager()
+    t = mgr.create_target(track=_make_track(1), last_seen=1.0)
+    assert mgr.lock_target(t.target_id) is True
+    mgr.tick(timestamp=1000.0)
+    assert t.state == TargetState.LOCKED
+    assert mgr.target_count == 1
+
+
+def test_tick_repeated_calls_are_idempotent():
+    """Repeated ticks do not re-fire transitions or remove too early."""
+    mgr = _make_manager()
+    t = mgr.create_target(track=_make_track(1), last_seen=1.0)
+    mgr.tick(timestamp=10.0)   # -> LOST, last_seen refreshed to 10.0
+    assert t.state == TargetState.LOST
+    mgr.tick(timestamp=10.0)   # same ts: age=0, nothing happens
+    mgr.tick(timestamp=39.9)   # age=29.9 < 30: still LOST
+    assert t.state == TargetState.LOST
+    assert mgr.target_count == 1
+    mgr.tick(timestamp=40.0)   # age=30 >= 30: removed
+    assert mgr.target_count == 0
+    mgr.tick(timestamp=40.0)   # store empty: no-op, no raise
+    assert mgr.target_count == 0
+
+
+def test_tick_custom_thresholds():
+    """tick honours caller-supplied stale/removal thresholds."""
+    mgr = _make_manager()
+    t = mgr.create_target(track=_make_track(1), last_seen=1.0)
+    mgr.tick(timestamp=2.0, stale_threshold=1.0)  # age=1 >= 1 -> LOST
+    assert t.state == TargetState.LOST
+    # mark_lost refreshed last_seen to 2.0, so age is measured from there.
+    mgr.tick(timestamp=5.0, removal_threshold=3.0)  # age=3 >= 3 -> removed
+    assert mgr.target_count == 0
+
+
+def test_tick_interleaved_with_update_targets():
+    """tick and update_targets compose: sweep, recover, sweep again."""
+    mgr = _make_manager()
+    counts = mgr.update_targets([_make_track(1)], timestamp=1.0)
+    assert counts["created"] == 1
+    t = mgr.get_all_targets()[0]
+
+    mgr.tick(timestamp=10.0)  # age=9 -> LOST
+    assert t.state == TargetState.LOST
+
+    counts = mgr.update_targets([_make_track(1)], timestamp=11.0)
+    assert counts["recovered"] == 1
+    assert t.state == TargetState.ACTIVE
+    assert t.last_seen == 11.0
+
+    mgr.tick(timestamp=12.0)  # age=1 < 5: stays ACTIVE
+    assert t.state == TargetState.ACTIVE
+    mgr.tick(timestamp=16.0)  # age=5 >= 5: LOST again
+    assert t.state == TargetState.LOST
 
 
 # ---------------------------------------------------------------------------

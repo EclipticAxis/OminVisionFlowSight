@@ -299,7 +299,8 @@ class _SlotPipelineRuntime:
     """每 slot 复用的已 initialize Pipeline runtime（0.4.0 生命周期收口）。
 
     打包一个 :class:`~visioncore.pipeline.Pipeline`（DetectorStage →
-    TrackerStage → TargetStage → EventStage）与 4 个适配器。相对 0.3.0
+    TrackerStage → 共享后处理 Stage → TargetStage → EventStage）与
+    4 个适配器 + 1 个 InferWorker 专用后处理 Stage。相对 0.3.0
     "每帧新建 Pipeline + 4 adapters 并 initialize/shutdown" 的行为，
     本类让同一 slot 的连续帧复用同一 runtime：
 
@@ -316,8 +317,8 @@ class _SlotPipelineRuntime:
     """
 
     __slots__ = (
-        "pipeline", "det_adapter", "trk_adapter", "tgt_adapter",
-        "evt_adapter", "_shutdown_done",
+        "pipeline", "det_adapter", "trk_adapter", "post_stage",
+        "tgt_adapter", "evt_adapter", "_shutdown_done",
     )
 
     def __init__(
@@ -325,12 +326,14 @@ class _SlotPipelineRuntime:
         pipeline,
         det_adapter,
         trk_adapter,
+        post_stage,
         tgt_adapter,
         evt_adapter,
     ) -> None:
         self.pipeline = pipeline
         self.det_adapter = det_adapter
         self.trk_adapter = trk_adapter
+        self.post_stage = post_stage
         self.tgt_adapter = tgt_adapter
         self.evt_adapter = evt_adapter
         self._shutdown_done = False
@@ -346,6 +349,7 @@ class _SlotPipelineRuntime:
         from visioncore.pipeline.adapters import (
             InferWorkerDetectorAdapter,
             InferWorkerTrackerAdapter,
+            InferWorkerSharedPostprocessStage,
             InferWorkerTargetManagerAdapter,
             InferWorkerEventBusAdapter,
         )
@@ -355,16 +359,21 @@ class _SlotPipelineRuntime:
 
         det_adapter = InferWorkerDetectorAdapter(worker)
         trk_adapter = InferWorkerTrackerAdapter(worker, slot_id)
+        post_stage = InferWorkerSharedPostprocessStage(worker, slot_id, trk_adapter)
         tgt_adapter = InferWorkerTargetManagerAdapter(worker, slot_id)
         evt_adapter = InferWorkerEventBusAdapter(worker)
 
+        # 接缝对齐：共享后处理 Stage 位于 Tracker 与 Target 之间，使
+        # TargetManager 与 Legacy bypass 一样看到最终检测（含矩形/手部等
+        # 后处理追加项），且每帧 update_targets 仍恰好一次（单写契约）。
         pipeline = Pipeline()
         pipeline.add_stage(DetectorStage(det_adapter, name="detect"))
         pipeline.add_stage(TrackerStage(trk_adapter, name="track"))
+        pipeline.add_stage(post_stage)
         pipeline.add_stage(TargetStage(tgt_adapter, name="targets"))
         pipeline.add_stage(EventStage(evt_adapter, name="events"))
 
-        runtime = cls(pipeline, det_adapter, trk_adapter, tgt_adapter, evt_adapter)
+        runtime = cls(pipeline, det_adapter, trk_adapter, post_stage, tgt_adapter, evt_adapter)
         try:
             pipeline.initialize()
         except Exception:
@@ -520,7 +529,7 @@ class InferWorker(QThread):
 
         # Milestone C8 — Pipeline 模式开关（默认 False = Legacy Mode）。
         # 当 True 时，推理帧经 Pipeline（DetectorStage → TrackerStage →
-        # TargetStage → EventStage）处理，使用 visioncore.pipeline.adapters
+        # 共享后处理 Stage → TargetStage → EventStage）处理，使用 visioncore.pipeline.adapters
         # 中的适配器包装现有后端。Legacy 代码路径完全不变。
         self._pipeline_enabled: bool = False
         # 跟踪后端模式（"auto" / "python" / "rust"），默认 "auto"：
@@ -543,7 +552,7 @@ class InferWorker(QThread):
         """切换 Pipeline 模式（C8）。
 
         当 ``enabled=True`` 时，推理帧经 VisionCore Pipeline（DetectorStage →
-        TrackerStage → TargetStage → EventStage）处理，使用
+        TrackerStage → 共享后处理 Stage → TargetStage → EventStage）处理，使用
         ``visioncore.pipeline.adapters`` 中的适配器包装现有 YOLO/Tracker/
         TargetManager 后端。当 ``False``（默认）时，现有 Legacy 代码路径
         原样运行，业务行为完全不变。
@@ -628,9 +637,12 @@ class InferWorker(QThread):
 
         复用每 slot 懒创建、已 initialize 的
         :class:`_SlotPipelineRuntime`（DetectorStage → TrackerStage →
-        TargetStage → EventStage + 4 适配器），运行后提取跟踪检测结果
-        并应用与 Legacy 命中帧共享的同一后处理实现
-        （``_postprocess_slot_detections``，见契约文档第 4 步）。
+        共享后处理 Stage → TargetStage → EventStage + 4 适配器）。
+        共享后处理 Stage（``InferWorkerSharedPostprocessStage``）在
+        Pipeline 内调用与 Legacy 命中帧共享的同一
+        ``_postprocess_slot_detections`` 实现，使 TargetStage 与 Legacy
+        bypass 一样看到最终检测（含矩形/手部等后处理追加项），
+        ``detection_ready`` 输出与 TargetManager 写入同源（接缝对齐）。
 
         每帧契约（0.4.0）：
 
@@ -639,11 +651,13 @@ class InferWorker(QThread):
           （与 Legacy 共用 ``_make_redetect_callback`` 工厂），
           disabled 时必须清 ``None``（旧回调不得残留到下一帧）；
         - 清零 tgt adapter 的 ``updated`` 标志（单写契约的帧内语义）与
-          各 adapter 的帧输出缓存，并新建 ``PipelineContext``；
-        - 成功帧不得 shutdown；initialize/run 异常保持既有行为
-          （记 warning、返回 []、``_pipeline_target_updated`` 记录
-          adapter 的 updated 值），同时该异常 runtime 被 shutdown 并
-          从 cache 淘汰，下一帧可重建。
+          各 adapter 的帧输出缓存，重置共享后处理 Stage 的帧上下文 /
+          输出 / 异常标记，并新建 ``PipelineContext``；
+        - 成功帧不得 shutdown；Detector/Tracker/Target/Event 的
+          initialize/run 异常保持既有行为（记 warning、返回 []、
+          ``_pipeline_target_updated`` 记录 adapter 的 updated 值），
+          同时该异常 runtime 被 shutdown 并从 cache 淘汰。共享后处理
+          异常则原样上抛给 run() 防火带，runtime 保留供下一帧复用。
 
         返回 ``list[dict]``（与 Legacy 路径格式完全一致），供
         ``detection_ready.emit`` 和 ``_bypass_update_targets`` 使用。
@@ -681,10 +695,19 @@ class InferWorker(QThread):
         else:
             trk_adapter.set_redetect_callback(None)
 
-        # 每帧重置 adapter 帧输出与单写标志（上一帧的 updated 不得泄漏）。
+        # 每帧重置 adapter 帧输出与单写标志（上一帧的 updated 不得泄漏），
+        # 并同步共享后处理 Stage 的帧上下文 / 输出缓存 / 异常标记。
         tgt_adapter.updated = False
         trk_adapter.last_tracked_dicts = []
         det_adapter.last_raw_detections = []
+        post_stage = runtime.post_stage
+        post_stage.reset_frame_state()
+        post_stage.set_frame_context(
+            frame_id=frame_id,
+            submitted_ts=submitted_ts,
+            infer_frame=infer_frame,
+            original_frame=original_frame,
+        )
 
         # 每帧新建 Context 并运行
         ctx = PipelineContext.empty(timestamp=submitted_ts)
@@ -698,6 +721,11 @@ class InferWorker(QThread):
         try:
             runtime.pipeline.run(ctx)
         except Exception as e:
+            if e is post_stage.last_error:
+                # 共享后处理异常：与接缝对齐前"pipeline.run 之后再做后处理"
+                # 的行为一致——原样上抛，由 run() 的单槽位单帧防火带兜底；
+                # runtime 保持存活、不淘汰，下一帧继续复用。
+                raise
             logging.warning("Pipeline mode error (falling back to empty): %s", e)
             # TargetStage 前失败时 adapter.updated 为 False -> run() 尾部
             # 仍会执行一次 bypass（过期清理语义，单写契约）。
@@ -711,17 +739,12 @@ class InferWorker(QThread):
         # run() 尾部据此跳过 _bypass_update_targets，避免同帧二次写入。
         self._pipeline_target_updated = tgt_adapter.updated
 
-        # 从 Tracker 适配器恢复跟踪后的检测 dicts（含 track_id 等）
-        detections = trk_adapter.last_tracked_dicts
-
-        # 后处理链（架构第 4 步抽取）：与 Legacy 命中帧共用同一实现
-        # _postprocess_slot_detections，保证两侧逐事件一致。后处理异常
-        # 仍由 run() 的单槽位单帧防火带兜底（不改变 shutdown 语义：
-        # runtime 保持存活，下一帧继续复用）。
-        return self._postprocess_slot_detections(
-            slot_id, frame_id, submitted_ts, detections,
-            infer_frame, original_frame, mode="pipeline",
-        )
+        # 共享后处理 Stage（Detector->Tracker->后处理->Target->Event 中的
+        # 第三环）已在 Pipeline 内完成与 Legacy 命中帧共用的同一
+        # _postprocess_slot_detections 实现，最终 dicts（含矩形/手部等
+        # 后处理追加项）即 TargetStage 所见、亦为本帧返回值——不再于
+        # pipeline.run 之后做第二次外部后处理。
+        return post_stage.last_final_dicts
 
     def set_head_classifier(self, enabled: bool, model_path: str | None = None, stride: int = 2) -> None:
         """运行时启停或切换头部属性分类模型。"""
