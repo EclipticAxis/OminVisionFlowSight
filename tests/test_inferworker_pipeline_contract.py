@@ -1181,17 +1181,19 @@ def test_postprocess_rectangle_reaches_target_manager_single_write(monkeypatch, 
     assert len(calls) == 1, f"update_targets 应恰好一次: {len(calls)}"
 
     # 写入内容含矩形 track（FakeRectangleTracker 直通 track_id=1），
-    # 即后处理追加项确实到达 TargetManager
+    # 即后处理追加项确实到达 TargetManager；矩形 track 携带独立 source
     rect_tracks = [tr for tr in calls[0] if tr.detection.class_name == "rectangle"]
     assert len(rect_tracks) == 1, f"写入缺少矩形 track: {calls[0]}"
     assert rect_tracks[0].track_id == 1
+    assert rect_tracks[0].source == "rectangle"
 
-    # TargetManager 终态：恰好 1 个 ACTIVE 矩形目标
+    # TargetManager 终态：恰好 1 个 ACTIVE 矩形目标（source 一等字段保存）
     targets = worker._target_mgr.get_all_targets()
     assert len(targets) == 1
     assert targets[0].state.name == "ACTIVE"
     assert targets[0].track.detection.class_name == "rectangle"
     assert targets[0].track.track_id == 1
+    assert targets[0].source == "rectangle"
 
     # detection_ready 输出契约不变：矩形检测带 track 字段与 source 标记
     rects = [d for d in result if d.get("label") == "rectangle"]
@@ -1243,6 +1245,30 @@ def test_pipeline_target_manager_write_matches_legacy_bypass_content(monkeypatch
     )
     # person + rectangle 均到达 TargetManager
     assert {sig[1] for sig in _sig(calls_pipe[0])} == {"person", "rectangle"}
+
+    # F1 终态断言：Fake person track_id=1 与 Fake rectangle track_id=1
+    # 数值相同但 source 不同，两模式下都必须落为两个独立 ACTIVE 目标，
+    # target_id 互不相同的、source 正确（修复前键碰撞塌缩为 1 个目标）。
+    for mode, env in (("legacy", env_legacy), ("pipeline", env_pipe)):
+        targets = env.worker._target_mgr.get_all_targets()
+        assert len(targets) == 2, (
+            f"{mode} 模式应持有 person+rectangle 两个独立目标: {targets}"
+        )
+        assert all(t.state.name == "ACTIVE" for t in targets), (
+            f"{mode} 模式存在非 ACTIVE 目标: "
+            f"{[(t.target_id, t.state.name) for t in targets]}"
+        )
+        by_label = {t.track.detection.class_name: t for t in targets}
+        assert set(by_label) == {"person", "rectangle"}
+        assert by_label["person"].source == "tracker"
+        assert by_label["rectangle"].source == "rectangle"
+        assert by_label["person"].target_id != by_label["rectangle"].target_id, (
+            f"{mode} 模式两目标 target_id 冲突: "
+            f"{by_label['person'].target_id}"
+        )
+        # track 不互相串写：各目标的 back-reference 保持各自类别
+        assert by_label["person"].track.detection.class_name == "person"
+        assert by_label["rectangle"].track.detection.class_name == "rectangle"
 
     # detection_ready 输出跨模式一致（剥离时序字段后逐字段相等）
     def _strip(dets):

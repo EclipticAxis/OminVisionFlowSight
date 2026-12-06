@@ -345,17 +345,19 @@ def test_detection_has_four_fields():
     assert fields == {"bbox", "score", "class_id", "class_name"}
 
 
-def test_track_has_five_fields():
-    """Track must have exactly: track_id, detection, velocity, age, lost_frames."""
+def test_track_has_six_fields():
+    """Track includes identity, motion state and its source namespace."""
     fields = {f.name for f in dataclasses.fields(Track)}
-    assert fields == {"track_id", "detection", "velocity", "age", "lost_frames"}
+    assert fields == {
+        "track_id", "detection", "velocity", "age", "lost_frames", "source",
+    }
 
 
-def test_target_has_seven_fields():
-    """Target must have exactly: target_id, track, slot_id, priority, state, attributes, last_seen."""
+def test_target_has_eight_fields():
+    """Target includes lifecycle state, observation time and source namespace."""
     fields = {f.name for f in dataclasses.fields(Target)}
     assert fields == {"target_id", "track", "slot_id", "priority", "state",
-                      "attributes", "last_seen"}
+                      "attributes", "last_seen", "source"}
 
 
 def test_event_has_three_fields():

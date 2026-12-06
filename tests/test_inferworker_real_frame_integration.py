@@ -363,6 +363,9 @@ def test_target_manager_final_state_legacy(worker):
     assert target.track is not None
     assert target.track.track_id == last_track_id
     assert target.track.detection.class_name == "rectangle"
+    # F1：矩形 track 经 label 回退推导为独立 source 并保存到 Target
+    assert target.source == "rectangle"
+    assert target.track.source == "rectangle"
 
 
 def _target_state_snapshot(targets: list) -> list[dict]:
@@ -376,6 +379,7 @@ def _target_state_snapshot(targets: list) -> list[dict]:
                 "slot_id": target.slot_id,
                 "track_id": target.track.track_id if target.track else None,
                 "label": target.track.detection.class_name if target.track else None,
+                "source": target.source,
             }
         )
     return sorted(snap, key=lambda d: d["target_id"])
@@ -451,5 +455,6 @@ def test_target_manager_final_state_parity_across_modes(worker, monkeypatch):
             "slot_id": SLOT_ID,
             "track_id": last_track_id,
             "label": "rectangle",
+            "source": "rectangle",
         }
     ]

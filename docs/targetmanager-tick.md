@@ -1,8 +1,8 @@
 # TargetManager 周期维护与全 slot 清理契约
 
-> **版本**：1.0.0（2026-12-06）<br>
-> **范围**：`visioncore/target_manager/manager.py`、`visioncore/eventbus/events.py`（仅注释）、`tests/test_target_manager.py`、`tests/test_target_manager_events.py`、`docs/targetmanager-tick.md`（本文件）、`PROJECT_BIBLE.md`<br>
-> **状态**：本地工作区已实现并验证；TargetManager 专项 119 项、本阶段合并专项 296 项通过；全套件 1715 项通过、1 项跳过（2026-12-06）
+> **版本**：1.1.0（2026-12-06）<br>
+> **范围**：`visioncore/target_manager/manager.py`、`visioncore/eventbus/events.py`（仅注释）、`ai/inference.py`、`tests/test_target_manager.py`、`tests/test_target_manager_events.py`、`tests/test_inferworker_resilience.py`、`docs/targetmanager-tick.md`（本文件）、`PROJECT_BIBLE.md`<br>
+> **状态**：草稿 PR #36，未合并；1.1.0 已接入生产调度；本轮合并专项 309 项、全套件 1728 项通过、1 项跳过（2026-12-06）
 
 ## 目标与背景
 
@@ -11,14 +11,15 @@ slot。摄像头停止出帧后，该路径不再执行，目标可能长期停�
 LOST。`tick()` 是与其互补的**外部时钟驱动维护入口**：即使没有新帧，也能
 对全部 slot 执行超时转换，并复用既有 EventBus 生命周期事件。
 
-本版只实现维护原语，不新增 GUI QTimer 或维护线程，不改变默认
-Legacy/Pipeline 模式，也不引入指标聚合 API。
+1.0.0 实现维护原语；1.1.0 将其接入 `InferWorker.run()` 的既有循环。
+不新增 GUI QTimer 或维护线程，不改变默认 Legacy/Pipeline 模式，也不
+引入指标聚合 API。
 
 ## 架构与职责划分
 
 ```text
-每帧有输入                              周期性外部时钟
-update_targets(slot_id, timestamp)      tick(timestamp)
+每帧有输入                              InferWorker.run 周期驱动
+update_targets(slot_id, timestamp)      tick(time.monotonic())
   创建 / 更新 / 恢复当前 slot 目标         遍历全部 slot 的快照
   清扫当前 slot 的过期目标                 ACTIVE -> LOST -> REMOVED
                 └──────────┬───────────────┘
@@ -37,7 +38,7 @@ update_targets(slot_id, timestamp)      tick(timestamp)
 | 项 | 约定 |
 |----|------|
 | 调用方式 | `tick(timestamp, stale_threshold=5.0, removal_threshold=30.0) -> None` |
-| 时间源 | 调用方必须提供与 `update_targets()` / `last_seen` 同时钟域的秒级时间戳 |
+| 时间源 | 必须与 `update_targets()` / `last_seen` 同时钟域；本应用统一使用 `time.monotonic()`，禁止向生产 tick 传 `time.time()` |
 | 非正时间戳 | `timestamp <= 0` 直接返回，不做任何转换 |
 | ACTIVE 清理 | `timestamp - last_seen >= stale_threshold` 时调用 `mark_lost()` |
 | LOST 清理 | `timestamp - last_seen >= removal_threshold` 时调用 `mark_removed()`，随后从 Store 删除 |
@@ -49,7 +50,8 @@ update_targets(slot_id, timestamp)      tick(timestamp)
 | 事件失败 | 状态转换是权威结果；发布失败由既有 `_emit_lifecycle_event()` 隔离，不回滚状态 |
 | 删除顺序 | 先完成 LOST→REMOVED 并尝试事件发布，再从 Store 删除；非法转换不得删除 |
 | 并发 | 在 Manager 的可重入锁内遍历快照；EventBus 回调也在该锁内同步执行，订阅者不得阻塞或跨线程等待正在调用同一 Manager 的线程 |
-| 调度 | 本版不自动调度；外部 QTimer / 维护线程决定调用周期 |
+| 调度 | `InferWorker.run()` 每 1 秒调用一次；无输入帧也执行；到期先记录时间再调用，异常不终止推理线程；连续失败在第 1 次及每 30 次记录，成功后复位 |
+| 停止语义 | Worker 停止后不运行 tick；目标可保留到下次启动后的首次到期清理 |
 
 ## 测试契约
 
@@ -57,14 +59,16 @@ update_targets(slot_id, timestamp)      tick(timestamp)
 - 覆盖多 slot 同时清扫，fresh 与 LOCKED 目标不受影响。
 - 覆盖非正时间戳、重复调用、自定义阈值和与 `update_targets()` 交错恢复。
 - 覆盖 lost / removed 的字段、顺序、恰好一次、无 EventBus 和发布异常。
+- 覆盖无输入帧的生产调度、monotonic 时间区间、ACTIVE→LOST 与
+  LOST→REMOVED 实际清理，以及 tick 连续异常后的线程存活。
 - 保留返回 `None`，避免把维护入口意外变成新的统计接口。
 
 ## 维护指南
 
 1. 修改生命周期规则时，先同步 `TargetLifecycleManager.TRANSITIONS`、
    `update_targets()` 与本文件，禁止只在 tick 中增加特殊转换。
-2. 接入生产 scheduler 前，必须确认帧时间戳与定时器时间戳属于同一时钟域；
-   不得把 `time.time()` 与 `time.monotonic()` 混用。
+2. 生产 scheduler 位于 `InferWorker.run()`，必须与 `submit_frame()` 一样使用
+   `time.monotonic()`；不得把 `time.time()` 与 `time.monotonic()` 混用。
 3. `create_target(track=None)` 可产生 LOST 且 `last_seen=0` 的占位目标；
    若未来采用预注册占位语义，需先定义其免清扫或初始化时间戳策略。
 4. 若需要指标聚合，新增独立只读快照接口，不改变 tick 的返回类型和清理语义。

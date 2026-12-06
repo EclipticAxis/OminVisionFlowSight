@@ -235,6 +235,7 @@ class TargetManager:
         priority: int = 0,
         attributes: dict[str, Any] | None = None,
         last_seen: float = 0.0,
+        source: str | None = None,
     ) -> Target:
         """Create a new Target, register it in the store, and return it.
 
@@ -246,6 +247,10 @@ class TargetManager:
             priority: Processing priority [0, 255].
             attributes: Optional metadata dict (shallow-copied).
             last_seen: Timestamp (seconds) of most recent observation.
+            source: Track-source namespace stored on the Target (see
+                :attr:`Target.source`). When ``None`` (default) it is
+                derived from ``track.source`` if a track is given, else
+                ``"tracker"``.
 
         Returns:
             The newly created :class:`Target`.
@@ -256,6 +261,14 @@ class TargetManager:
                 TargetState.ACTIVE if track is not None
                 else TargetState.LOST
             )
+            resolved_source: str = (
+                source if source is not None
+                else (track.source if track is not None else "tracker")
+            )
+            if track is not None:
+                # An explicit override must not leave Target and Track in
+                # different reconciliation namespaces.
+                track.source = resolved_source
             target: Target = Target(
                 target_id=tid,
                 track=track,
@@ -264,6 +277,7 @@ class TargetManager:
                 state=initial_state,
                 attributes=dict(attributes) if attributes else {},
                 last_seen=last_seen,
+                source=resolved_source,
             )
             self._store.add_target(target)
             self._logger.info(
@@ -277,6 +291,7 @@ class TargetManager:
                     "initial_state": initial_state.name,
                     "track_id": track.track_id if track is not None else None,
                     "priority": priority,
+                    "source": resolved_source,
                 },
             )
             return target
@@ -464,7 +479,11 @@ class TargetManager:
 
         This is the **per-frame reconciliation** method. It:
 
-        1. Builds an index of existing targets by ``(slot_id, track_id)``.
+        1. Builds an index of existing targets by
+           ``(slot_id, source, track_id)`` -- the source segment keeps
+           same-numbered tracks from different subsystems (e.g. a person
+           track ``1`` and a rectangle track ``1``) from aliasing onto a
+           single target.
         2. For each input track:
            * If a matching target exists and is **ACTIVE** → update its
              track and ``last_seen``.
@@ -504,18 +523,18 @@ class TargetManager:
         }
 
         with self._lock:
-            # --- Build index: (slot_id, track_id) -> Target ---
-            target_by_key: dict[tuple[int, int], Target] = {}
+            # --- Build index: (slot_id, source, track_id) -> Target ---
+            target_by_key: dict[tuple[int, str, int], Target] = {}
             for t in self._store.get_all_targets():
                 if t.track is not None and t.state != TargetState.REMOVED:
-                    target_by_key[(t.slot_id, t.track.track_id)] = t
+                    target_by_key[(t.slot_id, t.source, t.track.track_id)] = t
 
             # --- Process input tracks ---
             matched_ids: set[str] = set()
-            current_keys: set[tuple[int, int]] = set()
+            current_keys: set[tuple[int, str, int]] = set()
 
             for track in tracks:
-                key: tuple[int, int] = (slot_id, track.track_id)
+                key: tuple[int, str, int] = (slot_id, track.source, track.track_id)
                 current_keys.add(key)
                 existing: Target | None = target_by_key.get(key)
 
@@ -525,6 +544,7 @@ class TargetManager:
                         track=track,
                         slot_id=slot_id,
                         last_seen=timestamp,
+                        source=track.source,
                     )
                     counts["created"] += 1
                 elif existing.state == TargetState.ACTIVE:
@@ -554,8 +574,11 @@ class TargetManager:
                     continue
                 if target.slot_id != slot_id:
                     continue  # different slot — not our concern
-                if target.track is not None and (slot_id, target.track.track_id) in current_keys:
-                    continue  # already handled above
+                if (
+                    target.track is not None
+                    and (slot_id, target.source, target.track.track_id) in current_keys
+                ):
+                    continue  # already handled above (same source + id seen this frame)
 
                 if target.state == TargetState.ACTIVE:
                     age: float = timestamp - target.last_seen if timestamp > 0 else 0.0
@@ -651,11 +674,11 @@ class TargetManager:
         stale_threshold: float = 5.0,
         removal_threshold: float = 30.0,
     ) -> None:
-        """Periodic maintenance sweep driven by wall-clock time.
+        """Periodic maintenance sweep driven by a monotonic clock.
 
-        Called at a fixed cadence (e.g. once per second) by an external
-        driver -- typically the main window's QTimer or a dedicated
-        maintenance thread. Unlike :meth:`update_targets`, which is
+        Called once per second by :class:`~ai.inference.InferWorker` while
+        its run loop is active, including when no frames arrive. Unlike
+        :meth:`update_targets`, which is
         driven by per-frame detection results and sweeps only the slot
         that produced the current frame, :meth:`tick` sweeps **all**
         slots based purely on ``last_seen`` age:
@@ -697,8 +720,18 @@ class TargetManager:
         deadlock when invoked from within another locked manager method.
 
         Parameters:
-            timestamp: Current wall-clock or monotonic time (seconds).
-                Values ``<= 0`` are ignored (no transitions).
+            timestamp: Current time in seconds. **Clock-domain contract:**
+                this value is compared directly against
+                ``Target.last_seen``, which is written from
+                :meth:`update_targets` / :meth:`mark_lost` timestamps.
+                ``timestamp`` therefore MUST come from the same clock
+                domain as those writes. In this application
+                :class:`~ai.inference.InferWorker` stamps frames with
+                :func:`time.monotonic`, so callers must pass
+                ``time.monotonic()`` here as well; passing
+                :func:`time.time` (wall-clock) mixes epochs and would
+                instantly age every target past both thresholds. Values
+                ``<= 0`` are ignored (no transitions).
             stale_threshold: Seconds since ``last_seen`` after which an
                 ACTIVE target is marked lost (inclusive, ``>=``).
                 Defaults to the same value as :meth:`update_targets`.

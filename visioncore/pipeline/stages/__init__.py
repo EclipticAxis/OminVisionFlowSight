@@ -60,6 +60,9 @@ from visioncore.pipeline.stages.event_stage import (
     EventBus,
     EventStage,
 )
+from visioncore.pipeline.stages.inferworker_postprocess_stage import (
+    InferWorkerSharedPostprocessStage,
+)
 from visioncore.pipeline.stages.target_stage import (
     DummyTargetManager,
     TargetError,
@@ -95,4 +98,6 @@ __all__ = [
     "EventBus",
     "EventStage",
     "DummyEventBus",
+    # ---- InferWorker shared postprocess (C8 seam alignment) ----
+    "InferWorkerSharedPostprocessStage",
 ]

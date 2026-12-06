@@ -11,6 +11,9 @@
     - TargetManager 单写契约（第 4 步接缝对齐）：Pipeline TargetStage 成功时
       总 update 恰好一次（而非两次）；Legacy / Pipeline 前置失败路径仍经
       run 尾部 bypass 恰好写一次，保留过期清理语义
+    - 生产 tick 调度：无输入帧时 run 循环仍按周期调用 TargetManager.tick
+      （monotonic 同域）；真实目标生命周期推进（过期 ACTIVE->LOST、超时
+      LOST->删除）；tick 连续抛错不杀死线程、不阻断后续帧
 
 确定性保障：monkeypatch 禁掉 _initialize_backend/_warmup（不加载模型），
 patch _process_slot_frame 注入异常；等待全部采用有界轮询（处理事件 +
@@ -684,3 +687,136 @@ def test_set_tracker_params_broadcasts_max_output_misses(worker):
     for slot_id in (0, 1, 2):
         assert worker._trackers[slot_id]._max_output_misses == 1
     assert worker._last_detections == {}
+
+
+# ---------------------------------------------------------------------------
+# F4 生产 tick 调度（run 级证明）
+# ---------------------------------------------------------------------------
+
+def _spy_target_ticks(worker, monkeypatch):
+    """包装 TargetManager.tick（类级 patch），记录 (入参 ts, 调用时 monotonic)。"""
+    calls: list[tuple[float, float]] = []
+    mgr_cls = type(worker._target_mgr)
+    real_tick = mgr_cls.tick
+
+    def _spy(self, timestamp, *args, **kwargs):
+        calls.append((timestamp, time.monotonic()))
+        return real_tick(self, timestamp, *args, **kwargs)
+
+    monkeypatch.setattr(mgr_cls, "tick", _spy)
+    return calls
+
+
+def test_tick_runs_periodically_without_any_input_frames(qapp, worker, monkeypatch):
+    """无任何输入帧：run 循环仍按周期实际调用 TargetManager.tick，
+    且入参时间戳与调用时刻同域（time.monotonic，严禁 time.time）。"""
+    calls = _spy_target_ticks(worker, monkeypatch)
+    worker._target_tick_interval = 0.01  # 加速调度（私有测试旋钮）
+    spies = _connect_spies(worker)
+
+    worker.start()
+    try:
+        # 不注册 slot、不提交任何帧：tick 仍须运行
+        assert _wait_until(lambda: len(calls) >= 3), "无帧时 tick 未被周期调用"
+        assert spies["detection"].count == 0
+        assert worker.isRunning()
+
+        t0 = time.monotonic()
+        n_before = len(calls)
+        assert _wait_until(lambda: len(calls) > n_before), "tick 未持续调度"
+        t1 = time.monotonic()
+
+        # 入参 ts 与 spy 内采样的 monotonic 几乎相等 —— 同域证明
+        # （若为 time.time() 域，两者相差 monotonic 起点量级，远超容差）。
+        for ts_arg, ts_at_call in calls:
+            assert ts_arg == pytest.approx(ts_at_call, abs=0.05)
+        # 观察窗口内发生的调用：入参 ts 落在窗口前后 monotonic 区间
+        windowed = [c for c in calls if t0 <= c[1] <= t1]
+        assert windowed, "观察窗口内无 tick 调用"
+        for ts_arg, _ in windowed:
+            assert t0 - 0.05 <= ts_arg <= t1 + 0.05
+    finally:
+        worker.stop()
+    assert not worker.isRunning()
+
+
+def test_tick_transitions_real_targets_without_frames(qapp, worker, monkeypatch):
+    """真实 TargetManager 生命周期推进（非 spy）：无帧运行中，
+    过期 ACTIVE -> LOST，超时 LOST -> 从 store 删除。"""
+    from visioncore.core.target import TargetState
+    from visioncore.target_manager import detections_to_tracks
+
+    mgr = worker._target_mgr
+    now = time.monotonic()  # 与 submit_frame 的 last_seen 同域
+    tracks = detections_to_tracks(
+        [{
+            "track_id": 1, "x1": 0.0, "y1": 0.0, "x2": 0.1, "y2": 0.1,
+            "confidence": 0.9, "class_id": 0, "label": "person",
+        }]
+    )
+    # 过期 ACTIVE：last_seen 早于 stale_threshold（默认 5s）
+    stale_active = mgr.create_target(tracks[0], slot_id=0, last_seen=now - 10.0)
+    # 可删除 LOST：创建即 LOST，age 超过 removal_threshold（默认 30s）
+    expired_lost = mgr.create_target(None, slot_id=1, last_seen=now - 40.0)
+    assert stale_active.state == TargetState.ACTIVE
+    assert expired_lost.state == TargetState.LOST
+
+    worker._target_tick_interval = 0.01
+    spies = _connect_spies(worker)
+
+    worker.start()
+    try:
+        assert _wait_until(
+            lambda: (t := mgr.get_target(stale_active.target_id)) is not None
+            and t.state == TargetState.LOST
+        ), "过期 ACTIVE 未被 tick 标记为 LOST"
+        assert _wait_until(
+            lambda: mgr.get_target(expired_lost.target_id) is None
+        ), "超时 LOST 未被 tick 从 store 删除"
+        # 全程无帧：转换完全由 tick 驱动，而非 bypass/update_targets
+        assert spies["detection"].count == 0
+        assert worker.isRunning()
+    finally:
+        worker.stop()
+    assert not worker.isRunning()
+
+
+def test_tick_failures_do_not_kill_thread_or_block_frames(qapp, worker, monkeypatch):
+    """tick 连续抛错：线程存活、调度继续、后续帧正常处理且不触发失败上报。"""
+    attempts: list[float] = []
+    mgr_cls = type(worker._target_mgr)
+
+    def _boom_tick(self, timestamp, *args, **kwargs):
+        attempts.append(timestamp)
+        raise RuntimeError("tick boom")
+
+    monkeypatch.setattr(mgr_cls, "tick", _boom_tick)
+    worker._target_tick_interval = 0.01
+
+    def fake(slot_id, frame_id, submitted_ts, frame):
+        return [dict(GOOD_DET)]
+
+    _patch_frame_processing(worker, monkeypatch, fake)
+    spies = _connect_spies(worker)
+    worker.register_slot(0)
+
+    worker.start()
+    try:
+        assert _wait_until(lambda: len(attempts) >= 3), "tick 异常后调度未继续"
+        assert worker.isRunning()
+
+        worker.submit_frame(0, FRAME)
+        assert _wait_until(lambda: spies["detection"].count >= 1), (
+            "tick 异常阻断了后续帧处理"
+        )
+        n = len(attempts)
+        assert _wait_until(lambda: len(attempts) > n), "tick 持续抛错后调度停止"
+        assert worker.isRunning()
+
+        worker.submit_frame(0, FRAME)
+        assert _wait_until(lambda: spies["detection"].count >= 2), "后续帧未处理"
+        # tick 异常被 logging.exception 隔离，不进入槽位失败上报通道
+        assert spies["error"].count == 0
+    finally:
+        worker.stop()
+    assert not worker.isRunning()

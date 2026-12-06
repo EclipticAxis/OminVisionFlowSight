@@ -24,6 +24,7 @@ Field mapping (Track → Target)
     ``velocity`` (tuple)  ``attributes["velocity"]``
     *(timestamp param)*   ``last_seen`` (float)
     ``lost_frames``       ``state`` (0 → ACTIVE, >0 → LOST)
+    ``source``            ``source`` (and the id namespace, see below)
     ====================  ================================================
 
 Additional fields set automatically:
@@ -32,6 +33,13 @@ Additional fields set automatically:
     * ``priority`` -- caller-specified, default 0.
     * ``attributes["age"]`` -- copied from Track.age for traceability.
     * ``attributes["lost_frames"]`` -- copied for traceability.
+
+Source namespacing:
+    ``Track.source`` (default ``"tracker"``) selects the id namespace
+    used by :func:`create_target_id`. The default source keeps the
+    historical ``S{slot}-T{NNNN}`` id; any other source produces
+    ``S{slot}-{source}-T{NNNN}`` so same-numbered tracks from different
+    subsystems never map to the same target id.
 
 Detection dict → Track mapping
 ------------------------------
@@ -44,7 +52,16 @@ Detection dict → Track mapping
     ``confidence``     ``Detection.score``
     ``class_id``       ``Detection.class_id``
     ``label``          ``Detection.class_name``
+    ``track_source``   ``Track.source`` (explicit, highest priority)
+    ``source``         ``Track.source`` (explicit, if ``track_source``
+                       absent; production dicts carry no ``source`` key,
+                       only ``source_frame_id`` / ``source_ts``)
     =================  ================================================
+
+When neither explicit key is present, ``Track.source`` is derived from
+``label``: ``"rectangle"`` maps to source ``"rectangle"`` (the rectangle
+tracker runs its own id sequence that can collide numerically with the
+main tracker's), every other label maps to the default ``"tracker"``.
 
 Thread safety:
     These functions are pure and stateless. They create new objects
@@ -62,6 +79,35 @@ from visioncore.core.track import Track
 from visioncore.target_manager.target_id_factory import create_target_id
 
 _logger: logging.Logger = logging.getLogger(__name__)
+
+#: Default track source for detections produced by the main tracker.
+DEFAULT_TRACK_SOURCE: str = "tracker"
+
+#: Labels whose detections come from a dedicated subsystem with its own
+#: numeric id sequence; used as the fallback when the detection dict
+#: carries no explicit ``track_source`` / ``source`` key.
+_LABEL_SOURCE_FALLBACK: dict[str, str] = {
+    "rectangle": "rectangle",
+}
+
+
+def _resolve_track_source(det: dict, label: str) -> str:
+    """Resolve the track source for a detection dict.
+
+    Priority:
+
+    1. Explicit ``det["track_source"]`` (highest priority).
+    2. Explicit ``det["source"]`` -- safe to honour because production
+       detection dicts never carry a bare ``source`` key (they use
+       ``source_frame_id`` / ``source_ts`` for frame provenance).
+    3. Label fallback via :data:`_LABEL_SOURCE_FALLBACK`
+       (``"rectangle"`` → ``"rectangle"``).
+    4. :data:`DEFAULT_TRACK_SOURCE` (``"tracker"``).
+    """
+    explicit: Any = det.get("track_source") or det.get("source")
+    if explicit:
+        return str(explicit)
+    return _LABEL_SOURCE_FALLBACK.get(label, DEFAULT_TRACK_SOURCE)
 
 
 # ---------------------------------------------------------------------------
@@ -136,10 +182,14 @@ def track_to_target(
         True
     """
     # --- Derive target_id via the unified factory (unless overridden) ---
+    # The track's source selects the id namespace: the default "tracker"
+    # keeps the historical S{slot}-T{NNNN} format, any other source gets
+    # a distinct S{slot}-{source}-T{NNNN} namespace so same-numbered
+    # tracks from different subsystems never share a default id.
     tid: str = (
         target_id
         if target_id is not None
-        else create_target_id(slot_id, track.track_id)
+        else create_target_id(slot_id, track.track_id, source=track.source)
     )
 
     # --- Derive state from lost_frames ---
@@ -163,6 +213,7 @@ def track_to_target(
         state=state,
         attributes=attrs,
         last_seen=timestamp,
+        source=track.source,
     )
 
     _logger.debug(
@@ -258,6 +309,9 @@ def detection_to_track(det: dict) -> Track | None:
         * ``confidence`` (float)-- detection score.
         * ``class_id`` (int)    -- class index.
         * ``label`` (str)       -- class name.
+        * ``track_source`` / ``source`` (str) -- optional source namespace;
+          ``track_source`` has priority. Rectangle labels fall back to the
+          ``rectangle`` source; all others default to ``tracker``.
 
     The bbox corners are converted to centre + size
     (``BBox(x=cx, y=cy, w=x2-x1, h=y2-y1)``) to match the
@@ -289,6 +343,7 @@ def detection_to_track(det: dict) -> Track | None:
     y1 = float(det.get("y1", 0.0))
     x2 = float(det.get("x2", 0.0))
     y2 = float(det.get("y2", 0.0))
+    label = str(det.get("label", ""))
 
     track: Track = Track(
         track_id=int(tid),
@@ -301,8 +356,9 @@ def detection_to_track(det: dict) -> Track | None:
             ),
             score=float(det.get("confidence", 0.0)),
             class_id=int(det.get("class_id", 0)),
-            class_name=str(det.get("label", "")),
+            class_name=label,
         ),
+        source=_resolve_track_source(det, label),
     )
     return track
 
