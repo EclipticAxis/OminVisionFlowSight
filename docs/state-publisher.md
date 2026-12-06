@@ -2,7 +2,7 @@
 
 > **版本**：B6.1 — 2026-12-06
 > **范围**：`visioncore/protocol/publisher/state_publisher.py`、`tests/test_state_publisher.py`、`tests/test_shadow_publisher.py`、`docs/state-publisher.md`
-> **状态**：草稿 PR #36，未合并；带 source 的 Target ID 解析完成；StatePublisher/ShadowPublisher 专项 73 项、本轮扩展专项 409 项、全套件 1751 项通过、1 项跳过（2026-12-06）
+> **状态**：已合入 main（PR #36 → `8e9a0a4`）；带 source 的 Target ID 解析完成；StatePublisher/ShadowPublisher 专项 73 项、本轮扩展专项 409 项、全套件 1751 项通过、1 项跳过（2026-12-06）
 
 ---
 

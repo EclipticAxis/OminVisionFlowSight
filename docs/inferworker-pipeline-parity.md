@@ -2,7 +2,7 @@
 
 > **版本**：0.5.2（2026-12-06）
 > **范围**：`tests/test_inferworker_pipeline_contract.py`、`tests/test_inferworker_real_frame_integration.py`、`visioncore/pipeline/adapters.py`、`visioncore/pipeline/stages/inferworker_postprocess_stage.py`、`ai/inference.py`（InferWorker）、`tests/test_inferworker_migration.py`、`tests/test_inferworker_resilience.py`、`docs/inferworker-pipeline-parity.md`（本文件）、`docs/target-track-source.md`、`PROJECT_BIBLE.md`（§11.2 / §12.2 / §16 同步）；不改 `ai/tracker.py`、`rust/`
-> **状态**：0.4.0 已合入 main（PR #4 → `b4286d3`）；0.5.x 位于草稿 PR #36，未合并；0.5.2 断流调度与协议 ID review 收口完成，本轮扩展专项 409 项、全套件 1751 项通过、1 项跳过（2026-12-06）
+> **状态**：0.4.0 已合入 main（PR #4 → `b4286d3`）；0.5.x 已合入 main（PR #36 → `8e9a0a4`）；0.5.2 断流调度与协议 ID review 收口完成，本轮扩展专项 409 项、全套件 1751 项通过、1 项跳过（2026-12-06）
 
 ## 目标与背景
 

@@ -2,7 +2,7 @@
 
 > **版本**：1.1.0（2026-12-06）<br>
 > **范围**：`visioncore/core/track.py`、`visioncore/core/target.py`、`visioncore/target_manager/`、`tests/test_target_manager.py`、`tests/test_core_models.py`、`tests/test_inferworker_pipeline_contract.py`、`tests/test_inferworker_real_frame_integration.py`、`docs/target-track-source.md`（本文件）、`PROJECT_BIBLE.md`<br>
-> **状态**：草稿 PR #36，未合并；1.1.0 不再改写调用方 Track，来源冲突快速失败；本轮扩展专项 409 项、全套件 1751 项通过、1 项跳过（2026-12-06）
+> **状态**：已合入 main（PR #36 → `8e9a0a4`）；1.1.0 不再改写调用方 Track，来源冲突快速失败；本轮扩展专项 409 项、全套件 1751 项通过、1 项跳过（2026-12-06）
 
 ## 目标与背景
 

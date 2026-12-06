@@ -2,7 +2,7 @@
 
 > **版本**：1.2.0（2026-12-06）<br>
 > **范围**：`visioncore/target_manager/manager.py`、`visioncore/eventbus/events.py`（仅注释）、`ai/inference.py`、`tests/test_target_manager.py`、`tests/test_target_manager_events.py`、`tests/test_inferworker_resilience.py`、`docs/targetmanager-tick.md`（本文件）、`PROJECT_BIBLE.md`<br>
-> **状态**：草稿 PR #36，未合并；1.2.0 活跃 slot 排除与高延迟回归完成；本轮扩展专项 409 项、全套件 1751 项通过、1 项跳过（2026-12-06）
+> **状态**：已合入 main（PR #36 → `8e9a0a4`）；1.2.0 活跃 slot 排除与高延迟回归完成；本轮扩展专项 409 项、全套件 1751 项通过、1 项跳过（2026-12-06）
 
 ## 目标与背景
 
