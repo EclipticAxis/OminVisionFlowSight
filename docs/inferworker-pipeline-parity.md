@@ -1,8 +1,8 @@
 # InferWorker Legacy 行为基线与 Pipeline 对拍契约
 
-> **版本**：0.5.1（2026-12-06）
+> **版本**：0.5.2（2026-12-06）
 > **范围**：`tests/test_inferworker_pipeline_contract.py`、`tests/test_inferworker_real_frame_integration.py`、`visioncore/pipeline/adapters.py`、`visioncore/pipeline/stages/inferworker_postprocess_stage.py`、`ai/inference.py`（InferWorker）、`tests/test_inferworker_migration.py`、`tests/test_inferworker_resilience.py`、`docs/inferworker-pipeline-parity.md`（本文件）、`docs/target-track-source.md`、`PROJECT_BIBLE.md`（§11.2 / §12.2 / §16 同步）；不改 `ai/tracker.py`、`rust/`
-> **状态**：0.4.0 已合入 main（PR #4 → `b4286d3`）；0.5.x 位于草稿 PR #36，未合并；0.5.1 review 收口完成，本轮合并专项 309 项、全套件 1728 项通过、1 项跳过（2026-12-06）
+> **状态**：0.4.0 已合入 main（PR #4 → `b4286d3`）；0.5.x 位于草稿 PR #36，未合并；0.5.2 断流调度与协议 ID review 收口完成，本轮扩展专项 409 项、全套件 1751 项通过、1 项跳过（2026-12-06）
 
 ## 目标与背景
 
@@ -38,6 +38,10 @@ VisionCore Pipeline（C8）正在逐里程碑迁移 Legacy 推理路径。迁移
   `(slot_id, source, track_id)`，消除人轨与矩形轨同数值 ID 的覆盖和
   zombie；同时明确只有带 `track_id` 的最终检测进入 TargetManager，
   `hand_gesture` 无 `track_id`，仅经 GUI 输出，不承诺建立生命周期。
+
+- **0.5.2 review 收口**：周期 tick 只接管已断流 slot，活跃 slot 继续由
+  帧 submitted_ts 驱动，消除高处理延迟下的 lost/recovered 抖动；
+  协议 StatePublisher 同步接受带 source 的 Target ID。
 
 **明确边界**：0.1.0–0.4.0 是 `_process_slot_frame` 级单元契约 + run 级
 单写契约；0.5.0 扩展到真实图像内容驱动的 run 级集成，但仍**不是**
@@ -379,10 +383,10 @@ MainWindow 绘制；这些不能被上述 5 项真实图像集成测试替代。
 | 端到端（采集→推理→显示） | 真实摄像头 / MainWindow 不在本契约范围，缺口仍在 §12.2 |
 | Pipeline 对拍 | 11 scenario × 2 模式全部转绿（契约 #1–#7 + 共享后处理 3 项，#9 slot 信号为 run 级） |
 | TargetManager 单写 | run 级 5 项证明通过（契约 #8） |
-| 后处理最终检测入 TargetManager | 0.5.0 收口：共享后处理位于 Target/Event 前，矩形等追加项双模式同源单写 |
+| 后处理最终检测入 TargetManager | 0.5.0 收口：共享后处理位于 Target/Event 前，矩形轨追加项双模式同源单写 |
 | 同 slot 跨 source track_id | 0.5.1 收口：使用 `(slot_id, source, track_id)`，person/rectangle 同数值 ID 不覆盖、可独立过期 |
 | 无 track_id 的手部手势 | 仅 GUI / detection_ready；不进入 TargetManager，不建立生命周期 |
 | Pipeline 默认开关 | 保持默认关闭；无 UI 开关 |
 | Pipeline runtime 复用 | 0.4.0 收口：每 slot 懒创建复用，Legacy 零 runtime；生命周期契约 + 11 项测试转绿 |
-| orphan inference_controller | 不使用、不修复、不接入 |
+| orphan inference_controller | 仍非生产路径、不接入；本轮仅同步 tick 的断流清扫与单调时钟约束 |
 | `ai/tracker.py` / `rust/` | 未触碰；无需重建 |

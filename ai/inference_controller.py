@@ -117,6 +117,15 @@ class InferWorker(QThread):
         # Pipeline mode
         self._pipeline_enabled: bool = False
 
+        # TargetManager tick scheduling (mirrors ai/inference.py N1):
+        # per-slot monotonic timestamp of the last *successful* frame
+        # processing. Used only to gate TargetManager.tick via
+        # active_slot_ids -- never written to Target.last_seen.
+        self._slot_last_success_mono: dict[int, float] = {}
+        self._target_tick_interval: float = 1.0
+        self._last_target_tick_ts: float = 0.0
+        self._target_tick_failures: int = 0
+
         logging.info(
             "InferWorker (controller) created: conf=%.2f stride=%d backend=%s",
             self._conf, self._infer_stride, self._backend_mode,
@@ -163,14 +172,50 @@ class InferWorker(QThread):
                     except Exception as exc:
                         logging.warning("InferWorker: frame %d failed: %s", frame_id, exc)
                         detections = []
+                    else:
+                        self._slot_last_success_mono[slot_id] = time.monotonic()
                     self._last_detections[slot_id] = detections
                     self.detection_ready.emit(frame_id, detections)
                     self._runtime_state.record_infer_cycle()
+                else:
+                    # Stride-skipped frames are still normally consumed:
+                    # refresh success activity so low frame rates are not
+                    # mistaken for a stalled slot by tick gating. Only a
+                    # real _process_frame exception (above) skips refresh.
+                    self._slot_last_success_mono[slot_id] = time.monotonic()
+
+            # Tick after this batch, gated by active slots (pending
+            # frames + recent successes), so lagging submitted_ts values
+            # never make tick roll back live targets.
+            self._maybe_tick_targets()
 
             if not snapshots:
                 time.sleep(0.001)
 
         logging.info("InferWorker stopped")
+
+    def _snapshot_active_tick_slots(self, now: float, active_window: float = 5.0) -> set[int]:
+        """Active slots for tick gating: pending frames or recent success."""
+        with self._lock:
+            pending = {s for s, slot in self._buffers.items() if slot.frame is not None}
+            recent = {s for s, ts in self._slot_last_success_mono.items() if now - ts < active_window}
+        return pending | recent
+
+    def _maybe_tick_targets(self) -> None:
+        """Drive TargetManager.tick once per interval (fault-isolated)."""
+        now = time.monotonic()
+        if now - self._last_target_tick_ts < self._target_tick_interval:
+            return
+        self._last_target_tick_ts = now
+        try:
+            self._target_mgr.tick(now, active_slot_ids=self._snapshot_active_tick_slots(now))
+        except Exception:  # noqa: BLE001 -- tick failure must not kill the thread
+            self._target_tick_failures += 1
+            if self._target_tick_failures == 1 or self._target_tick_failures % 30 == 0:
+                logging.exception("TargetManager.tick failed (suppressed, ts=%.4f, consecutive=%d)",
+                                  now, self._target_tick_failures)
+        else:
+            self._target_tick_failures = 0
 
     def stop(self) -> None:
         """Signal the thread to stop and wait for termination."""
@@ -284,6 +329,7 @@ class InferWorker(QThread):
         """Unregister a camera slot."""
         with self._lock:
             self._buffers.pop(slot_id, None)
+            self._slot_last_success_mono.pop(slot_id, None)
             self._runtime_state.slot_cache.clear_slot(slot_id)
         logging.info("InferWorker unregistered slot %d", slot_id)
 

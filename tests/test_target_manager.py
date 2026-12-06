@@ -764,6 +764,64 @@ def test_tick_interleaved_with_update_targets():
     assert t.state == TargetState.LOST
 
 
+def test_tick_active_slot_ids_protects_listed_slots():
+    """N1：active_slot_ids 中的 slot 不被 tick 清扫，其余 slot 照常。"""
+    mgr = _make_manager()
+    protected = mgr.create_target(
+        track=_make_track(1), slot_id=0, last_seen=1.0,
+    )
+    swept = mgr.create_target(
+        track=_make_track(2), slot_id=1, last_seen=1.0,
+    )
+    mgr.tick(timestamp=10.0, active_slot_ids={0})
+    assert protected.state == TargetState.ACTIVE   # 活跃 slot：跳过
+    assert protected.last_seen == 1.0              # last_seen 未被回写
+    assert swept.state == TargetState.LOST         # 非活跃 slot：正常清扫
+    assert swept.last_seen == 10.0
+
+
+def test_tick_active_slot_ids_empty_set_sweeps_all():
+    """N1：空集合 = 没有活跃 slot，行为与默认一致（全 slot 清扫）。"""
+    mgr = _make_manager()
+    t0 = mgr.create_target(track=_make_track(1), slot_id=0, last_seen=1.0)
+    t1 = mgr.create_target(track=_make_track(2), slot_id=1, last_seen=1.0)
+    mgr.tick(timestamp=10.0, active_slot_ids=set())
+    assert t0.state == TargetState.LOST
+    assert t1.state == TargetState.LOST
+
+
+def test_tick_active_slot_ids_none_default_sweeps_all():
+    """N1 向后兼容：不传 active_slot_ids（None）保持原有全 slot 行为。"""
+    mgr = _make_manager()
+    t0 = mgr.create_target(track=_make_track(1), slot_id=0, last_seen=1.0)
+    t1 = mgr.create_target(track=_make_track(2), slot_id=1, last_seen=1.0)
+    mgr.tick(timestamp=10.0, active_slot_ids=None)
+    assert t0.state == TargetState.LOST
+    assert t1.state == TargetState.LOST
+
+
+def test_tick_active_slot_ids_accepts_any_collection():
+    """N1：active_slot_ids 接受任意 Collection（list/frozenset 均可）。"""
+    mgr = _make_manager()
+    t = mgr.create_target(track=_make_track(1), slot_id=0, last_seen=1.0)
+    mgr.tick(timestamp=10.0, active_slot_ids=[0])
+    assert t.state == TargetState.ACTIVE
+    mgr.tick(timestamp=10.0, active_slot_ids=frozenset({0}))
+    assert t.state == TargetState.ACTIVE
+
+
+def test_tick_active_slot_ids_protects_lost_from_removal():
+    """N1：活跃 slot 的 LOST 目标同样不被 tick 删除（等恢复）。"""
+    mgr = _make_manager()
+    t = mgr.create_target(track=_make_track(1), slot_id=0, last_seen=1.0)
+    assert mgr.mark_lost(t.target_id, timestamp=2.0) is True
+    mgr.tick(timestamp=1000.0, active_slot_ids={0})
+    assert mgr.get_target(t.target_id) is not None
+    assert t.state == TargetState.LOST
+    mgr.tick(timestamp=1000.0, active_slot_ids=set())
+    assert mgr.get_target(t.target_id) is None
+
+
 # ---------------------------------------------------------------------------
 # 10. 线程安全
 # ---------------------------------------------------------------------------
@@ -1078,17 +1136,53 @@ def test_track_and_target_source_default():
 
 
 def test_create_target_derives_source_from_track():
-    """create_target 未显式给 source 时从 track.source 派生并保存。"""
+    """create_target 未显式给 source 时从 track.source 派生（不改写 track）。"""
     mgr = _make_manager()
-    t = mgr.create_target(track=_make_rect_track(1))
+    rect = _make_rect_track(1)
+    t = mgr.create_target(track=rect)
     assert t.source == "rectangle"
-    # 显式 source 优先于 track 派生
-    t2 = mgr.create_target(track=_make_track(2), source="custom")
-    assert t2.source == "custom"
-    assert t2.track is not None and t2.track.source == "custom"
+    assert rect.source == "rectangle"  # N3：调用方 track 不被就地修改
+    # 显式 source 与 track.source 一致：允许，且 track 保持不变
+    tr2 = _make_track(2)
+    t2 = mgr.create_target(track=tr2, source="tracker")
+    assert t2.source == "tracker"
+    assert tr2.source == "tracker"
     # track=None 时回退 'tracker'
     t3 = mgr.create_target(track=None)
     assert t3.source == "tracker"
+
+
+def test_create_target_inconsistent_source_raises_without_side_effects():
+    """N3：显式 source 与 track.source 不一致 -> ValueError，且零副作用。"""
+    mgr = _make_manager()
+    track = _make_track(1)  # source == "tracker"
+    raised = False
+    try:
+        mgr.create_target(track=track, source="rectangle")
+    except ValueError:
+        raised = True
+    assert raised, "不一致的显式 source 必须抛 ValueError"
+    # 调用方 track 未被就地修改
+    assert track.source == "tracker"
+    # Store 未变：无 Target/Track 不一致残留
+    assert mgr.target_count == 0
+    # id 计数器未被消耗：下一次成功创建仍取 T0001
+    t = mgr.create_target(track=track)
+    assert t.target_id == "S0-T0001"
+    assert t.source == "tracker"
+    assert mgr.target_count == 1
+
+
+def test_create_target_explicit_source_with_none_track():
+    """N3：track=None 时可用显式 source；target 初始 LOST 且不涉及 track。"""
+    mgr = _make_manager()
+    t = mgr.create_target(track=None, source="rectangle")
+    assert t.source == "rectangle"
+    assert t.state == TargetState.LOST
+    assert t.track is None
+    # 默认路径不受影响
+    t2 = mgr.create_target(track=None)
+    assert t2.source == "tracker"
 
 
 def test_same_numeric_id_different_source_coexist():

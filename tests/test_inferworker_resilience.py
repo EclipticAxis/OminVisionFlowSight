@@ -820,3 +820,126 @@ def test_tick_failures_do_not_kill_thread_or_block_frames(qapp, worker, monkeypa
     finally:
         worker.stop()
     assert not worker.isRunning()
+# ---------------------------------------------------------------------------
+# N1 生产接线：tick active_slot_ids（pending + recent-success）
+# ---------------------------------------------------------------------------
+
+def test_snapshot_active_tick_slots_pending_and_recent_success(qapp, worker):
+    """_snapshot_active_tick_slots：pending frame 与 recent-success 均入集，
+    超窗 success 与 unregister 均退出活跃集合（精确行为，非 grep）。"""
+    now = time.monotonic()
+    assert worker._snapshot_active_tick_slots(now) == set()
+
+    # (a) pending frame：未启动线程，提交后 frame 留在 buffer
+    worker.register_slot(1)
+    worker.submit_frame(1, FRAME)
+    assert 1 in worker._snapshot_active_tick_slots(time.monotonic())
+
+    # (b) recent-success：窗口内成功记录 -> 活跃
+    worker._slot_last_success_mono[2] = time.monotonic()
+    active = worker._snapshot_active_tick_slots(time.monotonic())
+    assert active == {1, 2}
+
+    # 窗口外的 success 记录不再活跃（默认窗口 5s）
+    worker._slot_last_success_mono[3] = time.monotonic() - 10.0
+    active = worker._snapshot_active_tick_slots(time.monotonic())
+    assert active == {1, 2}
+    # 显式小窗口：刚记录的成功也可超窗
+    active = worker._snapshot_active_tick_slots(
+        time.monotonic(), active_window=0.0,
+    )
+    assert 2 not in active and 1 in active  # pending 不受窗口影响
+
+    # unregister 清理 success 记录与 pending buffer
+    worker._slot_last_success_mono[1] = time.monotonic()
+    worker.unregister_slot(1)
+    assert 1 not in worker._slot_last_success_mono
+    assert 1 not in worker._buffers
+    assert 1 not in worker._snapshot_active_tick_slots(time.monotonic())
+
+
+def test_tick_old_submitted_ts_successful_frames_no_lost_recovered_churn(
+    qapp, worker, monkeypatch,
+):
+    """N1 生产回归：submitted_ts 比处理时刻旧 100s 的成功帧，在 slot 活跃
+    期间不得引发 lost/recovered 抖动；tick 的 active_slot_ids 确实包含
+    该 slot（pending 与 recent-success 两条来源均验证）。"""
+    from visioncore.core.target import TargetState
+    from visioncore.eventbus.events import TargetLostEvent, TargetRecoveredEvent
+
+    tracked_det = {
+        "track_id": 1, "x1": 0.0, "y1": 0.0, "x2": 0.1, "y2": 0.1,
+        "confidence": 0.9, "class_id": 0, "label": "person",
+    }
+
+    def fake(slot_id, frame_id, submitted_ts, frame):
+        return [dict(tracked_det)]
+
+    _patch_frame_processing(worker, monkeypatch, fake)
+    worker._target_tick_interval = 0.01  # 加速 tick（私有测试旋钮）
+
+    events: list = []
+    worker.event_bus.subscribe("*", events.append)
+    spies = _connect_spies(worker)
+
+    # 捕获每次 tick 收到的 active_slot_ids（None 表示未接线，视为失败）
+    tick_active: list = []
+    mgr_cls = type(worker._target_mgr)
+    real_tick = mgr_cls.tick
+
+    def _spy(self, timestamp, *args, **kwargs):
+        active = kwargs.get("active_slot_ids")
+        tick_active.append(None if active is None else set(active))
+        return real_tick(self, timestamp, *args, **kwargs)
+
+    monkeypatch.setattr(mgr_cls, "tick", _spy)
+
+    # 启动前提交帧并篡改 submitted_ts 为 100s 前（模拟积压帧），
+    # 保证 run 循环取到的就是旧时间戳（无线程竞争）。
+    worker.register_slot(0)
+    worker.submit_frame(0, FRAME)
+    with worker._lock:
+        assert worker._buffers[0].frame is not None
+        worker._buffers[0].submitted_ts = time.monotonic() - 100.0
+    assert 0 in worker._snapshot_active_tick_slots(time.monotonic()), (
+        "pending frame 未进入活跃集合"
+    )
+
+    worker.start()
+    try:
+        assert _wait_until(lambda: spies["detection"].count >= 1), "帧未处理"
+        assert _wait_until(
+            lambda: worker._target_mgr.target_count == 1
+        ), "目标未创建"
+        t = worker._target_mgr.get_all_targets()[0]
+        assert t.last_seen < time.monotonic() - 50.0, (
+            "last_seen 应为旧的 submitted_ts（帧时间戳域）"
+        )
+
+        # 活跃窗口内（recent-success，默认 5s）跑多轮 tick：
+        # 无帧再提交，仅靠 success activity 保持活跃。
+        n = len(tick_active)
+        assert _wait_until(lambda: len(tick_active) > n + 5), "tick 未持续调度"
+        time.sleep(0.05)  # 再覆盖若干 tick 周期
+        QCoreApplication.processEvents()
+
+        churn = [
+            e for e in events
+            if isinstance(e, (TargetLostEvent, TargetRecoveredEvent))
+        ]
+        assert churn == [], f"旧 submitted_ts 引发 lost/recovered 抖动: {churn}"
+        assert t.state == TargetState.ACTIVE
+        assert worker.isRunning()
+
+        # 接线证明：处理成功后的 tick 调用均带 active_slot_ids 且包含 slot 0
+        wired = [c for c in tick_active if c is not None]
+        assert wired, "tick 从未收到 active_slot_ids（仍为 None 接线）"
+        assert any(0 in c for c in wired), (
+            "recent-success 的 slot 0 未进入 tick 的 active_slot_ids"
+        )
+        assert all(c is not None for c in tick_active), (
+            "存在未接线的 tick 调用（active_slot_ids=None）"
+        )
+    finally:
+        worker.stop()
+    assert not worker.isRunning()

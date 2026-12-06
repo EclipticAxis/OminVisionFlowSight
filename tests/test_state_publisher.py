@@ -31,6 +31,7 @@ from visioncore.protocol.base import ProtocolAdapter
 from visioncore.protocol.publisher import StatePublisher
 from visioncore.protocol.publisher.state_publisher import (
     StatePublisher as StatePublisherDirect,
+    _parse_target_id,
 )
 from visioncore.state.target_state import TargetState
 
@@ -641,6 +642,145 @@ def test_global_id_always_none():
 
     state = adapter.published[0]
     assert state.global_id is None
+
+    pub.stop()
+
+
+# ---------------------------------------------------------------------------
+# _parse_target_id helper (N2: source-namespaced IDs)
+# ---------------------------------------------------------------------------
+
+def test_parse_target_id_default_format():
+    """Default format 'S{slot}-T{seq}' parses to (slot, seq)."""
+    assert _parse_target_id("S0-T0001") == (0, 1)
+    assert _parse_target_id("S1-T0002") == (1, 2)
+    assert _parse_target_id("S3-T0099") == (3, 99)
+
+
+def test_parse_target_id_with_source():
+    """Source-namespaced format 'S{slot}-{source}-T{seq}' parses to (slot, seq)."""
+    assert _parse_target_id("S0-rectangle-T0001") == (0, 1)
+    assert _parse_target_id("S2-detector-T0042") == (2, 42)
+
+
+def test_parse_target_id_with_hyphenated_source():
+    """A source containing hyphens is bounded by the trailing '-T<digits>'."""
+    assert _parse_target_id("S0-foo-bar-T0001") == (0, 1)
+    assert _parse_target_id("S1-a-b-c-T0100") == (1, 100)
+
+
+def test_parse_target_id_large_slot_and_id():
+    """Slot and seq are not width-limited (slot > 9, seq > 9999)."""
+    assert _parse_target_id("S12-T10000") == (12, 10000)
+    assert _parse_target_id("S23-rectangle-T99999") == (23, 99999)
+
+
+def test_parse_target_id_invalid_raises_value_error():
+    """Strings matching neither format raise ValueError."""
+    for bad in ("", "T0001", "S0", "S0-", "X0-T0001", "S0-T", "S-T0001",
+                "S0-Tabc", "S0--T0001", "S0-rectangle-", "garbage"):
+        try:
+            _parse_target_id(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"expected ValueError for {bad!r}")
+
+
+# ---------------------------------------------------------------------------
+# EventBus publish with source-namespaced IDs (N2)
+# ---------------------------------------------------------------------------
+
+def test_source_id_uses_seq_when_no_track_id():
+    """Source-format ID with no payload.track_id publishes the parsed seq."""
+    bus = EventBus()
+    adapter = CapturingAdapter()
+    pub = StatePublisher(bus, adapter)
+    pub.start()
+
+    event = _make_event(
+        TargetCreatedEvent,
+        target_id="S0-rectangle-T0007",
+        payload={},  # no track_id
+    )
+    bus.publish(event)
+
+    assert len(adapter.published) == 1
+    state = adapter.published[0]
+    assert state.target_id == 7
+    assert state.local_id == 7
+    assert state.camera_id == 0
+
+    pub.stop()
+
+
+def test_source_id_hyphenated_source_uses_seq():
+    """A hyphenated source segment still parses; seq is published."""
+    bus = EventBus()
+    adapter = CapturingAdapter()
+    pub = StatePublisher(bus, adapter)
+    pub.start()
+
+    event = _make_event(
+        TargetCreatedEvent,
+        target_id="S1-foo-bar-T0010",
+        slot_id=1,
+        payload={},
+    )
+    bus.publish(event)
+
+    assert len(adapter.published) == 1
+    state = adapter.published[0]
+    assert state.target_id == 10
+    assert state.local_id == 10
+    assert state.camera_id == 1
+
+    pub.stop()
+
+
+def test_source_id_payload_track_id_takes_priority():
+    """payload.track_id wins over the seq parsed from a source-format ID."""
+    bus = EventBus()
+    adapter = CapturingAdapter()
+    pub = StatePublisher(bus, adapter)
+    pub.start()
+
+    event = _make_event(
+        TargetCreatedEvent,
+        target_id="S2-rectangle-T0042",
+        slot_id=2,
+        payload={"track_id": 42},
+    )
+    bus.publish(event)
+
+    assert len(adapter.published) == 1
+    state = adapter.published[0]
+    assert state.target_id == 42
+    assert state.local_id == 42
+    assert state.camera_id == 2
+
+    pub.stop()
+
+
+def test_invalid_target_id_does_not_publish_and_does_not_raise():
+    """An unparsable target_id skips the publish and never propagates.
+
+    The conversion error is isolated inside StatePublisher._on_event:
+    bus.publish() must not raise, and the adapter must receive nothing.
+    """
+    bus = EventBus()
+    adapter = CapturingAdapter()
+    pub = StatePublisher(bus, adapter)
+    pub.start()
+
+    event = _make_event(
+        TargetCreatedEvent,
+        target_id="not-a-target-id",
+        payload={"track_id": 1},
+    )
+    bus.publish(event)  # must not raise
+
+    assert adapter.published == []
 
     pub.stop()
 

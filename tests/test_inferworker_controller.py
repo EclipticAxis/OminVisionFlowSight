@@ -208,6 +208,176 @@ def test_no_model_loading_in_source():
 
 
 # ======================================================================
+# 4b. N1/N4: TargetManager tick wiring (runtime + precise behaviour)
+# ======================================================================
+
+def _ensure_qapp():
+    """Create a QApplication if none exists (needed to start QThread)."""
+    from PyQt6.QtWidgets import QApplication
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication([])
+    return app
+
+
+def _wait_until(predicate, timeout_s: float = 5.0) -> bool:
+    import time as _time
+    deadline = _time.monotonic() + timeout_s
+    while _time.monotonic() < deadline:
+        if predicate():
+            return True
+        _time.sleep(0.005)
+    return predicate()
+
+
+def test_controller_active_slot_snapshot_pending_and_recent_success():
+    """Precise behaviour: pending frames and recent successes are active;
+    stale successes and unregistered slots are not."""
+    _ensure_qapp()
+    import time as _time
+    import numpy as np
+    from ai.inference_controller import InferWorker
+
+    w = InferWorker(model_path=None, backend="cpu")
+    assert w._snapshot_active_tick_slots(_time.monotonic()) == set()
+
+    # pending frame -> active
+    w.register_slot(1)
+    w.submit_frame(1, np.zeros((4, 4, 3), dtype=np.uint8))
+    assert 1 in w._snapshot_active_tick_slots(_time.monotonic())
+
+    # recent success -> active; stale success (outside 5s window) -> not
+    w._slot_last_success_mono[2] = _time.monotonic()
+    w._slot_last_success_mono[3] = _time.monotonic() - 60.0
+    active = w._snapshot_active_tick_slots(_time.monotonic())
+    assert active == {1, 2}
+
+    # unregister clears both the buffer and the success record
+    w._slot_last_success_mono[1] = _time.monotonic()
+    w.unregister_slot(1)
+    assert 1 not in w._buffers
+    assert 1 not in w._slot_last_success_mono
+    assert 1 not in w._snapshot_active_tick_slots(_time.monotonic())
+
+
+def test_controller_run_loop_ticks_targets_without_frames():
+    """Runtime: the controller run loop drives TargetManager.tick with
+    active_slot_ids even when no frames ever arrive, and stale targets
+    age out (ACTIVE -> LOST) purely via tick."""
+    _ensure_qapp()
+    import time as _time
+    from ai.inference_controller import InferWorker
+    from visioncore.core.detection import BBox, Detection
+    from visioncore.core.target import TargetState
+    from visioncore.core.track import Track
+
+    w = InferWorker(model_path=None, backend="cpu")
+    tick_kwargs: list = []
+    mgr_cls = type(w._target_mgr)
+    real_tick = mgr_cls.tick
+
+    def _spy(self, timestamp, *args, **kwargs):
+        tick_kwargs.append(kwargs.get("active_slot_ids"))
+        return real_tick(self, timestamp, *args, **kwargs)
+
+    mgr_cls.tick = _spy
+    w._target_tick_interval = 0.01  # speed up scheduling for the test
+    try:
+        track = Track(
+            track_id=1,
+            detection=Detection(BBox(0.5, 0.5, 0.2, 0.4), 0.9, 0, "person"),
+        )
+        stale = w._target_mgr.create_target(track, slot_id=0, last_seen=1.0)
+        assert stale.state == TargetState.ACTIVE
+
+        w.start()
+        assert _wait_until(lambda: len(tick_kwargs) >= 3), (
+            "controller run loop never drove TargetManager.tick"
+        )
+        assert _wait_until(
+            lambda: w._target_mgr.get_target(stale.target_id) is not None
+            and w._target_mgr.get_target(stale.target_id).state
+            == TargetState.LOST
+        ), "stale ACTIVE target was not aged out by controller tick"
+    finally:
+        w.stop()
+        mgr_cls.tick = real_tick
+    assert not w.isRunning()
+
+    # Every tick call was wired with an explicit (empty) active set:
+    # no frames were submitted, so no slot may be gated as active.
+    assert all(k is not None for k in tick_kwargs), (
+        "controller tick called without active_slot_ids wiring"
+    )
+    assert all(len(k) == 0 for k in tick_kwargs), (
+        f"unexpected active slots without frames: {tick_kwargs}"
+    )
+    # The LOST transition refreshed last_seen to the tick timestamp
+    # (monotonic domain), proving real tick semantics ran.
+    assert stale.last_seen > 1.0
+
+
+def test_controller_stride_skipped_frame_refreshes_success_activity():
+    """Runtime: a stride-skipped but normally consumed frame refreshes
+    success activity (no pipeline involved); a real _process_frame
+    exception does not."""
+    _ensure_qapp()
+    import time as _time
+    import numpy as np
+    from ai.inference_controller import InferWorker
+
+    frame = np.zeros((4, 4, 3), dtype=np.uint8)
+
+    # (a) stride miss (frame_id=1, stride=2): consumed without inference,
+    #     activity must still be recorded so tick gating sees the slot.
+    w = InferWorker(model_path=None, infer_stride=2, backend="cpu")
+    process_calls: list = []
+
+    def _boom(slot_id, frame_id, submitted_ts, frame):
+        process_calls.append(frame_id)
+        raise AssertionError("_process_frame must not run for skipped frames")
+
+    w._process_frame = _boom  # instance attr shadows; run() uses self.
+    w.register_slot(0)
+    w.submit_frame(0, frame, frame_id=1)  # 1 % 2 != 0 -> skipped
+    w.start()
+    try:
+        assert _wait_until(lambda: 0 in w._slot_last_success_mono), (
+            "stride-skipped frame did not refresh success activity"
+        )
+        assert 0 in w._snapshot_active_tick_slots(_time.monotonic()), (
+            "skipped-but-consumed slot not gated as active"
+        )
+    finally:
+        w.stop()
+    assert process_calls == [], "skipped frame unexpectedly ran _process_frame"
+    assert not w.isRunning()
+
+    # (b) should_infer hit but _process_frame raises: no activity refresh.
+    w2 = InferWorker(model_path=None, infer_stride=1, backend="cpu")
+
+    def _raise(slot_id, frame_id, submitted_ts, frame):
+        raise RuntimeError("boom")
+
+    w2._process_frame = _raise
+    w2.register_slot(0)
+    w2.submit_frame(0, frame, frame_id=0)  # 0 % 1 == 0 -> should_infer
+    w2.start()
+    try:
+        assert _wait_until(lambda: w2._buffers[0].frame is None), (
+            "frame was not consumed by the run loop"
+        )
+        _time.sleep(0.05)  # let the exception path complete
+        assert 0 not in w2._slot_last_success_mono, (
+            "exception path must not refresh success activity"
+        )
+        assert 0 not in w2._snapshot_active_tick_slots(_time.monotonic())
+    finally:
+        w2.stop()
+    assert not w2.isRunning()
+
+
+# ======================================================================
 # 5. Line count verification
 # ======================================================================
 

@@ -472,6 +472,11 @@ class InferWorker(QThread):
 
         # 单槽位单帧异常防火带：每槽位连续处理失败计数（run() 的 try/except 使用）
         self._slot_failure_counts: dict[int, int] = {}
+        # 每 slot 最近一次“帧处理成功”的 time.monotonic() 时刻，仅供
+        # tick 活跃 slot 判定（_snapshot_active_tick_slots）。绝不写入
+        # Target.last_seen（那里是帧 submitted_ts 域，语义不同）；
+        # register/unregister 时随其他 per-slot 状态一并清理。
+        self._slot_last_success_mono: dict[int, float] = {}
         # 失败上报节流：第 1 次及每第 30 次连续失败才记录 ERROR 并 emit error_occurred
         self._failure_report_interval = 30
 
@@ -2214,6 +2219,7 @@ class InferWorker(QThread):
                 self._rectangle_trackers[slot_id] = RectangleTracker.from_preset(self._rectangle_sensitivity)
                 self._last_submit_ts_by_slot.pop(slot_id, None)
                 self._slot_failure_counts.pop(slot_id, None)
+                self._slot_last_success_mono.pop(slot_id, None)
                 logging.info("InferWorker registered slot %d", slot_id)
 
     def unregister_slot(self, slot_id: int) -> None:
@@ -2231,6 +2237,7 @@ class InferWorker(QThread):
             self._last_detections.pop(slot_id, None)
             self._last_submit_ts_by_slot.pop(slot_id, None)
             self._slot_failure_counts.pop(slot_id, None)
+            self._slot_last_success_mono.pop(slot_id, None)
             if running:
                 self._retired_pipeline_slots.add(slot_id)
             else:
@@ -2504,31 +2511,6 @@ class InferWorker(QThread):
                 if rt is not None:
                     rt.shutdown_once()
 
-            # 生产 tick 调度：无论本批是否有帧都按周期驱动
-            # TargetManager.tick（不能挂在 snapshots 非空分支内，否则
-            # 全部 slot 断流时过期目标永远无法被清理）。时钟与
-            # submit_frame 的 last_seen 同域（time.monotonic）。
-            now_mono = time.monotonic()
-            if now_mono - self._last_target_tick_ts >= self._target_tick_interval:
-                # 先推进 last tick 再调用：tick 抛错时不会每圈重试刷屏，
-                # 下一次到期照常调度。
-                self._last_target_tick_ts = now_mono
-                try:
-                    self._target_mgr.tick(now_mono)
-                except Exception:  # noqa: BLE001 —— tick 异常不得杀死推理线程
-                    self._target_tick_failures += 1
-                    if (
-                        self._target_tick_failures == 1
-                        or self._target_tick_failures % 30 == 0
-                    ):
-                        logging.exception(
-                            "TargetManager.tick failed "
-                            "(suppressed, ts=%.4f, consecutive=%d)",
-                            now_mono, self._target_tick_failures,
-                        )
-                else:
-                    self._target_tick_failures = 0
-
             snapshots: list[tuple[int, int, float, np.ndarray]] = []
 
             with self._lock:
@@ -2548,6 +2530,9 @@ class InferWorker(QThread):
                     self._record_slot_failure(slot_id, frame_id, exc)
                     continue
                 self._clear_slot_failure(slot_id)
+                # 成功处理时刻（monotonic），仅供 tick 活跃判定，
+                # 与写入 Target.last_seen 的 submitted_ts 严格分离。
+                self._slot_last_success_mono[slot_id] = time.monotonic()
 
                 self.detection_ready.emit(slot_id, detections)
                 # VisionCore 旁路：更新 TargetManager（不影响现有输出）。
@@ -2559,6 +2544,37 @@ class InferWorker(QThread):
                     self._pipeline_target_updated = False
                 else:
                     self._bypass_update_targets(slot_id, detections, submitted_ts)
+
+            # 生产 tick 调度：无论本批是否有帧都按周期驱动
+            # TargetManager.tick（不能挂在 snapshots 非空分支内，否则
+            # 全部 slot 断流时过期目标永远无法被清理）。时钟与
+            # submit_frame 的 last_seen 同域（time.monotonic）。
+            # tick 在本批帧处理之后执行，并把“活跃 slot”（仍有
+            # pending frame，或最近成功处理距今 < 活跃窗口）传入
+            # active_slot_ids —— tick 只清扫已断流的 slot，高处理延迟 /
+            # 积压帧（submitted_ts 远旧于处理时刻）不会导致目标被回拨；
+            # 持续处理异常没有 success activity，超窗后 tick 正常接管。
+            now_mono = time.monotonic()
+            if now_mono - self._last_target_tick_ts >= self._target_tick_interval:
+                # 先推进 last tick 再调用：tick 抛错时不会每圈重试刷屏，
+                # 下一次到期照常调度。
+                self._last_target_tick_ts = now_mono
+                active_slots = self._snapshot_active_tick_slots(now_mono)
+                try:
+                    self._target_mgr.tick(now_mono, active_slot_ids=active_slots)
+                except Exception:  # noqa: BLE001 —— tick 异常不得杀死推理线程
+                    self._target_tick_failures += 1
+                    if (
+                        self._target_tick_failures == 1
+                        or self._target_tick_failures % 30 == 0
+                    ):
+                        logging.exception(
+                            "TargetManager.tick failed "
+                            "(suppressed, ts=%.4f, consecutive=%d)",
+                            now_mono, self._target_tick_failures,
+                        )
+                else:
+                    self._target_tick_failures = 0
 
             if not snapshots:
                 time.sleep(0.001)
@@ -2588,6 +2604,44 @@ class InferWorker(QThread):
     # ------------------------------------------------------------------
     # VisionCore 旁路：TargetManager 集成
     # ------------------------------------------------------------------
+
+    def _snapshot_active_tick_slots(
+        self,
+        now: float,
+        active_window: float = 5.0,
+    ) -> set[int]:
+        """锁内快照当前“活跃”slot 集合，供 TargetManager.tick 跳过清扫。
+
+        活跃 = 满足任一条件：
+            a) 快照时该 slot 仍有 pending frame（已提交、尚未被 run 循环
+               取走处理）；
+            b) 该 slot 最近一次成功处理帧的时刻（``_slot_last_success_mono``）
+               距 ``now`` 小于 ``active_window``（默认 5s，与 tick /
+               update_targets 的 stale_threshold 默认值一致）。
+
+        两个条件分别覆盖“帧已到达但尚未处理”（积压）与“刚处理完本批帧”
+        两种活跃形态；持续处理异常的 slot 没有 success activity，超窗后
+        自动退出活跃集合，tick 恢复对其目标的过期清扫。
+
+        Parameters:
+            now: 当前 :func:`time.monotonic` 时刻。
+            active_window: 成功处理记录的活跃窗口（秒）。
+
+        Returns:
+            活跃 slot_id 集合（可为空集）。
+        """
+        with self._lock:
+            pending = {
+                slot_id
+                for slot_id, slot in self._buffers.items()
+                if slot.frame is not None
+            }
+            recent = {
+                slot_id
+                for slot_id, ts in self._slot_last_success_mono.items()
+                if now - ts < active_window
+            }
+        return pending | recent
 
     @property
     def target_manager(self) -> TargetManager:

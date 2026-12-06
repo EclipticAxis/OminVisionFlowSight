@@ -46,6 +46,7 @@ import itertools
 import logging
 import threading
 import time
+from collections.abc import Collection
 from typing import Any
 
 from visioncore.core.target import Target, TargetState
@@ -250,25 +251,45 @@ class TargetManager:
             source: Track-source namespace stored on the Target (see
                 :attr:`Target.source`). When ``None`` (default) it is
                 derived from ``track.source`` if a track is given, else
-                ``"tracker"``.
+                ``"tracker"``. An explicit value must either match
+                ``track.source`` or ``track`` must be ``None``; the
+                caller's Track is **never** mutated by this method.
 
         Returns:
             The newly created :class:`Target`.
+
+        Raises:
+            ValueError: If ``track`` is given and ``source`` is an
+                explicit value different from ``track.source``. The
+                Target and Track must never live in different
+                reconciliation namespaces, and an explicit conflict is
+                rejected instead of silently rewriting the caller's
+                Track. On this error neither the Track, the Store, nor
+                the id counter is modified.
         """
+        if (
+            track is not None
+            and source is not None
+            and source != track.source
+        ):
+            raise ValueError(
+                f"create_target: explicit source {source!r} conflicts with "
+                f"track.source {track.source!r}; pass source=None to derive "
+                "from the track. Track and Store are left unchanged."
+            )
         with self._lock:
             tid: str = self._generate_id(slot_id)
             initial_state: TargetState = (
                 TargetState.ACTIVE if track is not None
                 else TargetState.LOST
             )
+            # No in-place mutation of the caller's Track. An explicit
+            # source that disagrees with track.source was already rejected
+            # above, so target and track always share one namespace.
             resolved_source: str = (
                 source if source is not None
                 else (track.source if track is not None else "tracker")
             )
-            if track is not None:
-                # An explicit override must not leave Target and Track in
-                # different reconciliation namespaces.
-                track.source = resolved_source
             target: Target = Target(
                 target_id=tid,
                 track=track,
@@ -673,6 +694,8 @@ class TargetManager:
         timestamp: float,
         stale_threshold: float = 5.0,
         removal_threshold: float = 30.0,
+        *,
+        active_slot_ids: Collection[int] | None = None,
     ) -> None:
         """Periodic maintenance sweep driven by a monotonic clock.
 
@@ -719,6 +742,18 @@ class TargetManager:
         :meth:`update_targets` calls; being re-entrant, it cannot
         deadlock when invoked from within another locked manager method.
 
+        **Active-slot gating:** ``timestamp`` is the *processing*
+        moment, while :meth:`update_targets` stamps ``Target.last_seen``
+        with the frame's ``submitted_ts``. Under high processing latency
+        or frame backlog the two drift apart even though both come from
+        :func:`time.monotonic`, so a freshly updated target can look
+        "stale" to this sweep. Callers that know which slots are still
+        producing frames pass them as ``active_slot_ids``: targets in
+        those slots are skipped entirely (no lost, no removed). Only
+        slots that have genuinely stopped flowing (no pending frames and
+        no recent successful processing) are swept. This never rewrites
+        ``last_seen`` and never compares across clock domains.
+
         Parameters:
             timestamp: Current time in seconds. **Clock-domain contract:**
                 this value is compared directly against
@@ -738,6 +773,12 @@ class TargetManager:
             removal_threshold: Seconds since ``last_seen`` after which a
                 LOST target is removed (inclusive, ``>=``). Defaults to
                 the same value as :meth:`update_targets`.
+            active_slot_ids: Keyword-only, optional collection of slot
+                ids currently considered active (frames pending or
+                recently processed). Targets whose ``slot_id`` is in
+                this collection are skipped by the sweep. ``None``
+                (default) preserves the original behaviour: every slot
+                is swept. An empty collection also sweeps everything.
         """
         if timestamp <= 0.0:
             self._logger.debug(
@@ -752,6 +793,11 @@ class TargetManager:
             # Iterate over a snapshot list: mark_removed deletes from the
             # store while we walk it.
             for target in self._store.get_all_targets():
+                if (
+                    active_slot_ids is not None
+                    and target.slot_id in active_slot_ids
+                ):
+                    continue  # slot still producing frames -- never swept
                 age: float = timestamp - target.last_seen
                 if (
                     target.state == TargetState.ACTIVE
