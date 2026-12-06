@@ -22,7 +22,7 @@ class TargetState(Enum):
         LOST   --(re-detected)------> RECOVERED --> ACTIVE
         ACTIVE --(locked)-----------> LOCKED
         LOCKED --(released)---------> ACTIVE
-        any    --(removed)----------> REMOVED  (terminal)
+        LOST   --(removed)----------> REMOVED  (terminal)
 
     Members:
         ACTIVE: The target is currently being tracked and has a recent
@@ -34,8 +34,9 @@ class TargetState(Enum):
             for exclusive attention (e.g. operator lock, region guard).
             Locked targets receive priority processing.
         RECOVERED: The target was lost and has just been re-associated
-            with a new detection. A transient state that transitions back
-            to ACTIVE on the next successful update.
+            with a new detection. The same recovery call immediately
+            continues to ACTIVE; this transient state has no dedicated
+            second event.
         REMOVED: The target has been permanently removed from the system.
             This is a terminal state -- no further transitions occur.
     """
@@ -80,6 +81,15 @@ class Target:
         last_seen: Timestamp (seconds) of the most recent frame in which
             this target had a successful detection association. Used for
             stale-target detection and recovery windowing.
+        source: Identifier of the subsystem that produced the target's
+            track (e.g. ``"tracker"`` for the main multi-object tracker,
+            ``"rectangle"`` for the rectangle tracker). Together with
+            ``slot_id`` and the track id it forms the reconciliation key
+            ``(slot_id, source, track_id)`` used by
+            :meth:`TargetManager.update_targets`, so targets from
+            different sources never collide even when they share the
+            same numeric track id. Defaults to ``"tracker"`` for
+            backward compatibility.
 
     Example:
         >>> from visioncore.core.detection import BBox, Detection
@@ -105,6 +115,7 @@ class Target:
     state: TargetState = TargetState.ACTIVE
     attributes: dict[str, Any] = field(default_factory=dict)
     last_seen: float = 0.0
+    source: str = "tracker"
 
     def __repr__(self) -> str:
         """Return a concise representation.
@@ -135,5 +146,6 @@ class Target:
             f"priority={self.priority!r}, "
             f"state={self.state.name}, "
             f"attributes={attr_keys}, "
-            f"last_seen={self.last_seen:.4f})"
+            f"last_seen={self.last_seen:.4f}, "
+            f"source={self.source!r})"
         )

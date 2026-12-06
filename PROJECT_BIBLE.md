@@ -933,6 +933,7 @@ MainWindow.closeEvent()
 | 2026-12-03 | MOT17 行人域微调管线 #1（[设计](docs/detector-upgrade-eval.md) 0.3.0 §7：`benchmark/prepare_mot17_yolo.py`——GT class==1 且 conf==1 筛选 → YOLO 单类数据集（序列级 5 train/2 val 互斥划分，5316 帧/112297 框，硬链接零拷贝+空帧空标签+manifest 审计）；`benchmark/train_mot17.py`——yolo26s 微调（epochs 40/imgsz 640/batch AutoBatch/cos_lr/早停 15，--smoke 1 epoch+2% 数据冒烟，train_manifest.json 落盘）；`benchmark/compare_mot17_ft.py`——跨 det_cache_version 显式 A/B（归一该键、其余对齐键与 HOTA/AssA 0.002+IDSW 零容忍门槛不变，复用 check_regression）；冒烟端到端跑通：smoke 模型 HOTA 0.3215 vs yolo26s 基线 0.3352（FAIL 属预期，正式训练待 GPU 启动），评估链路/对齐/退出码全部验证；新增 25 项测试，全套件 1669 项通过） | ✅ 已合入 main（PR #32 → `e623967`）；**微调暂搁置**（MOT17 公开 FRCNN 检测已最优、微调假设未验证、训练退化未解决；管线保留，freeze/lr0 参数已补齐） |
 | 2026-12-03 | 跟踪增强六开关 GUI 化（NSA-KF/OCM/HMIoU/ORU/OCR/TCM 从评测 runner 专属暴露到设置面板 AI 区“跟踪增强（高级）”子区，默认全部关闭 opt-in；QSettings `ai/nsa_enabled` `ai/ocm_enabled` `ai/hmiou_enabled` `ai/oru_enabled` `ai/ocr_enabled` `ai/tcm_enabled` 六键默认 False；配置链 SettingsDialog → MainWindow._apply_ai_settings → InferWorker.set_tracker_params（新增六开关透传，register_slot 构造携带，启动时恢复持久化状态）→ DetectionTracker Python/Rust 双端；“恢复推荐参数”同步复位为全关；新增 23 项 GUI/配置链测试（`tests/test_settings_dialog_tracker_toggles.py`），全套件 1692 项通过、1 项跳过） | ✅ 已合入 main（PR #33 → `43a2265`） |
 | 2026-12-03 | 高级 AI 参数持久化修复（Issue #34）：`_on_confirm` 调用 `_save_ai_settings` 补上 matching_strategy/iou_threshold/velocity_clip/high_conf_thresh/redetect_budget/reid_min_tracks/reid_stride 七形参（此前漏传被存成默认值，GUI 控件修改不保留）；新增 test_confirm_persists_advanced_params 持久化用例（修复前失败、修复后通过） | ✅ 已合入 main（PR #35 → `d524e62`） |
+| 2026-12-06 | VisionCore 真实图像帧双模式对拍 + 最终检测单写 + 目标生命周期加固（[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.5.2、[tick 契约](docs/targetmanager-tick.md) 1.2.0、[source 契约](docs/target-track-source.md) 1.1.0、[StatePublisher](docs/state-publisher.md) B6.1）：真实合成图像经 QThread / InferWorker / RectangleDetector / RectangleTracker / Qt 信号 / TargetManager 对拍；共享后处理移至 Target/Event 前，最终检测的 tracked 子集双模式同源且每帧单写；TargetManager 以 `(slot_id, source, track_id)` 消除人轨/矩形轨碰撞与 zombie；tick 以 monotonic 处理时刻只清扫断流 slot，活跃帧仍由 submitted_ts 维护，避免高延迟 lost/recovered 抖动；StatePublisher 接受默认与带 source 的 Target ID；无 track_id 的手部手势仅 GUI 输出。本轮扩展专项 409 项及全套件 1751 项通过、1 项跳过） | 🚧 草稿 PR #36（未合并） |
 
 ### 11.3 已知问题
 
@@ -962,7 +963,7 @@ MainWindow.closeEvent()
 
 | 问题 | 说明 |
 |------|------|
-| **无集成测试** | 无端到端测试验证采集→推理→显示的完整链路；生产 InferWorker 帧处理契约已有 Legacy 基线 + Legacy↔Pipeline 双模式对拍锁定（[parity](docs/inferworker-pipeline-parity.md) 0.3.0：共享后处理 `_postprocess_slot_detections` 单点实现、TargetManager 单写、双槽位 slot_id 信号 run 级证明），但采集→推理→显示端到端测试仍缺失；Pipeline 实例复用与生命周期已收口（[parity](docs/inferworker-pipeline-parity.md) 0.4.0：每 slot 复用 `_SlotPipelineRuntime`）；全套件 1341 项通过（2026-11-22） |
+| **采集/显示端到端测试仍缺失** | 已有真实合成图像经 `submit_frame`→真实 QThread/InferWorker→RectangleDetector/RectangleTracker→Qt 信号→TargetManager 的 Legacy/Pipeline 对拍（[parity](docs/inferworker-pipeline-parity.md) 0.5.2），但真实摄像头采集、真实 YOLO 模型、多 slot 并发与 MainWindow 显示仍未组成端到端测试；不得把 run 级集成覆盖等同于完整采集→显示验证。全套件 1751 项通过、1 项跳过（2026-12-06）。 |
 | **无性能回归测试** | A/B 测试协议已设计（`docs/performance-degradation-analysis.md` 4.2 节）但未自动化；跟踪器已有基准脚本（`benchmark/benchmark_tracker_rust.py`） |
 
 ### 12.3 文档层面
@@ -1103,6 +1104,9 @@ if _is_mynew_model(path):
 |------|------|------|
 | `main.py` | ✅ | 入口与启动流程 |
 | `ai/inference.py` | ✅ | **核心**：InferWorker 推理线程 |
+| `visioncore/target_manager/manager.py` | 推荐 | 目标生命周期协调、EventBus 事件、跨 source 复合键与全 slot 周期清理（[source](docs/target-track-source.md) / [tick](docs/targetmanager-tick.md) 契约） |
+| `visioncore/core/track.py` + `visioncore/core/target.py` | 推荐 | Track/Target 数据模型与 `source` 命名空间字段 |
+| `visioncore/protocol/publisher/state_publisher.py` | 推荐 | Event→TargetState 桥接；解析默认与带 source 的 Target ID（[契约](docs/state-publisher.md) B6.1） |
 | `ai/tracker.py` | ✅ | **核心**：DetectionTracker + UKF 族（Python 参考实现） |
 | `ai/tracker_backend.py` | ✅ | **核心**：Rust/Python 双后端适配层 |
 | `rust/omintrack/src/tracker.rs` | ✅ | **核心**：Rust 跟踪核心（等价契约见 [rust-tracker-core](docs/rust-tracker-core.md)） |
@@ -1114,6 +1118,7 @@ if _is_mynew_model(path):
 | `ai/depth_worker.py` | 按需 | 深度视频工作线程（懒加载 yolo26s-depth，契约见 [depth-video](docs/depth-video.md) §3） |
 | `gui/main_window.py` | ✅ | 主窗口 + 信号槽调度 |
 | `gui/camera_cell.py` | 推荐 | 画面显示 + 叠加绘制 |
+| `tests/test_inferworker_real_frame_integration.py` | 推荐 | 真实图像内容的 Legacy/Pipeline run 级对拍、Qt 信号与最终检测单写证明 |
 | `gui/settings_dialog.py` | 推荐 | 配置对话框 + QSettings 键 |
 | `camera/capture.py` | 按需 | 摄像头采集 |
 | `camera/recorder.py` | 按需 | 录像功能 |
@@ -1154,6 +1159,10 @@ if _is_mynew_model(path):
 | 运行时帧统一 RGB | 采集、GUI、矩形检测与外观特征保持一致；仅 Ultralytics 等 BGR 模型边界显式转换 | ✅（新增后端必须锁定输入色彩契约，见 [设计](docs/obb-onnx-backend.md) §2.5） |
 | QSettings 持久化 | 跨会话配置记忆 | ✅ |
 | 信号槽解耦 | 线程安全，独立生命周期 | ✅ |
+| Pipeline 共享后处理位于 Target/Event 前 | TargetManager 与 `detection_ready` 共享最终检测的带 track_id 子集；矩形轨进入 TargetManager，手部手势无 track_id 仅 GUI 输出；每帧单写 | ✅（见 [契约](docs/inferworker-pipeline-parity.md) 0.5.1） |
+| Target 跨来源身份键 | 使用 `(slot_id, source, track_id)`，不同跟踪子系统的同数值 ID 不覆盖，消失来源可独立 LOST/REMOVED | ✅（禁止仅靠 ID 偏移，见 [契约](docs/target-track-source.md)） |
+| TargetManager 帧清扫与周期清扫分离 | `update_targets` 用 submitted_ts 清扫活跃帧 slot；InferWorker.run 每秒以 monotonic 处理时刻清扫无 pending 且无近期成功活动的断流 slot，避免高延迟回拨/抖动；异常隔离并限频 | ✅（见 [契约](docs/targetmanager-tick.md) 1.2.0） |
+| Target ID 生成与协议解析一致 | 默认 `S{slot}-T{NNNN}` 不变；无状态非默认 source 为 `S{slot}-{source}-T{NNNN}`，StatePublisher 同步支持两种格式 | ✅（见 [source](docs/target-track-source.md) 与 [StatePublisher](docs/state-publisher.md)） |
 | Detection dict 兼容层 | 旧模块（手势/矩形/头部属性）仍使用 dict | 可逐步迁移为 Detection 对象 |
 
 ### 16.5 模型文件命名约定

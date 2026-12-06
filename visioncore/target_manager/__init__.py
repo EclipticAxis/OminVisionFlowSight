@@ -20,10 +20,10 @@ Integration status (Milestone 2):
     This keeps the TargetManager in sync with the tracker without
     affecting the existing detection output.
 
-    Multi-slot isolation is enforced by the ``(slot_id, track_id)``
-    tuple key used inside :meth:`update_targets`, so targets from
-    different cameras never collide even when they share the same
-    ``track_id``.
+    Multi-slot / multi-source isolation is enforced by the
+    ``(slot_id, source, track_id)`` tuple key used inside
+    :meth:`update_targets`, so targets from different cameras or tracker
+    subsystems never collide even when they share the same ``track_id``.
 
     The bypass is **read-only** from the GUI's perspective: the
     :attr:`InferWorker.target_manager` property exposes the manager for

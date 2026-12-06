@@ -299,7 +299,8 @@ class _SlotPipelineRuntime:
     """每 slot 复用的已 initialize Pipeline runtime（0.4.0 生命周期收口）。
 
     打包一个 :class:`~visioncore.pipeline.Pipeline`（DetectorStage →
-    TrackerStage → TargetStage → EventStage）与 4 个适配器。相对 0.3.0
+    TrackerStage → 共享后处理 Stage → TargetStage → EventStage）与
+    4 个适配器 + 1 个 InferWorker 专用后处理 Stage。相对 0.3.0
     "每帧新建 Pipeline + 4 adapters 并 initialize/shutdown" 的行为，
     本类让同一 slot 的连续帧复用同一 runtime：
 
@@ -316,8 +317,8 @@ class _SlotPipelineRuntime:
     """
 
     __slots__ = (
-        "pipeline", "det_adapter", "trk_adapter", "tgt_adapter",
-        "evt_adapter", "_shutdown_done",
+        "pipeline", "det_adapter", "trk_adapter", "post_stage",
+        "tgt_adapter", "evt_adapter", "_shutdown_done",
     )
 
     def __init__(
@@ -325,12 +326,14 @@ class _SlotPipelineRuntime:
         pipeline,
         det_adapter,
         trk_adapter,
+        post_stage,
         tgt_adapter,
         evt_adapter,
     ) -> None:
         self.pipeline = pipeline
         self.det_adapter = det_adapter
         self.trk_adapter = trk_adapter
+        self.post_stage = post_stage
         self.tgt_adapter = tgt_adapter
         self.evt_adapter = evt_adapter
         self._shutdown_done = False
@@ -351,20 +354,28 @@ class _SlotPipelineRuntime:
         )
         from visioncore.pipeline.stages import (
             DetectorStage, TrackerStage, TargetStage, EventStage,
+            InferWorkerSharedPostprocessStage,
         )
 
         det_adapter = InferWorkerDetectorAdapter(worker)
         trk_adapter = InferWorkerTrackerAdapter(worker, slot_id)
+        post_stage = InferWorkerSharedPostprocessStage(worker, slot_id, trk_adapter)
         tgt_adapter = InferWorkerTargetManagerAdapter(worker, slot_id)
         evt_adapter = InferWorkerEventBusAdapter(worker)
 
+        # 接缝对齐：共享后处理 Stage 位于 Tracker 与 Target 之间，使
+        # TargetManager 与 Legacy bypass 一样只消费最终检测中带 track_id
+        # 的子集（矩形轨进入；hand_gesture 无 track_id，仅 GUI /
+        # detection_ready 可见，不写 TargetManager 生命周期），且每帧
+        # update_targets 仍恰好一次（单写契约）。
         pipeline = Pipeline()
         pipeline.add_stage(DetectorStage(det_adapter, name="detect"))
         pipeline.add_stage(TrackerStage(trk_adapter, name="track"))
+        pipeline.add_stage(post_stage)
         pipeline.add_stage(TargetStage(tgt_adapter, name="targets"))
         pipeline.add_stage(EventStage(evt_adapter, name="events"))
 
-        runtime = cls(pipeline, det_adapter, trk_adapter, tgt_adapter, evt_adapter)
+        runtime = cls(pipeline, det_adapter, trk_adapter, post_stage, tgt_adapter, evt_adapter)
         try:
             pipeline.initialize()
         except Exception:
@@ -461,6 +472,11 @@ class InferWorker(QThread):
 
         # 单槽位单帧异常防火带：每槽位连续处理失败计数（run() 的 try/except 使用）
         self._slot_failure_counts: dict[int, int] = {}
+        # 每 slot 最近一次“帧处理成功”的 time.monotonic() 时刻，仅供
+        # tick 活跃 slot 判定（_snapshot_active_tick_slots）。绝不写入
+        # Target.last_seen（那里是帧 submitted_ts 域，语义不同）；
+        # register/unregister 时随其他 per-slot 状态一并清理。
+        self._slot_last_success_mono: dict[int, float] = {}
         # 失败上报节流：第 1 次及每第 30 次连续失败才记录 ERROR 并 emit error_occurred
         self._failure_report_interval = 30
 
@@ -518,9 +534,17 @@ class InferWorker(QThread):
         self._event_bus: EventBus = EventBus()
         self._target_mgr: TargetManager = TargetManager(event_bus=self._event_bus)
 
+        # 生产 tick 调度：run() 主循环按固定周期驱动 TargetManager.tick，
+        # 使过期 ACTIVE -> LOST、超时 LOST -> 删除的维护扫描不依赖新帧到达
+        # （slot 断流时仍会推进生命周期）。时钟域与 submit_frame 写入的
+        # last_seen 严格一致（均为 time.monotonic()），严禁混用 time.time()。
+        self._target_tick_interval: float = 1.0
+        self._last_target_tick_ts: float = 0.0
+        self._target_tick_failures: int = 0
+
         # Milestone C8 — Pipeline 模式开关（默认 False = Legacy Mode）。
         # 当 True 时，推理帧经 Pipeline（DetectorStage → TrackerStage →
-        # TargetStage → EventStage）处理，使用 visioncore.pipeline.adapters
+        # 共享后处理 Stage → TargetStage → EventStage）处理，使用 visioncore.pipeline.adapters
         # 中的适配器包装现有后端。Legacy 代码路径完全不变。
         self._pipeline_enabled: bool = False
         # 跟踪后端模式（"auto" / "python" / "rust"），默认 "auto"：
@@ -543,7 +567,7 @@ class InferWorker(QThread):
         """切换 Pipeline 模式（C8）。
 
         当 ``enabled=True`` 时，推理帧经 VisionCore Pipeline（DetectorStage →
-        TrackerStage → TargetStage → EventStage）处理，使用
+        TrackerStage → 共享后处理 Stage → TargetStage → EventStage）处理，使用
         ``visioncore.pipeline.adapters`` 中的适配器包装现有 YOLO/Tracker/
         TargetManager 后端。当 ``False``（默认）时，现有 Legacy 代码路径
         原样运行，业务行为完全不变。
@@ -628,9 +652,14 @@ class InferWorker(QThread):
 
         复用每 slot 懒创建、已 initialize 的
         :class:`_SlotPipelineRuntime`（DetectorStage → TrackerStage →
-        TargetStage → EventStage + 4 适配器），运行后提取跟踪检测结果
-        并应用与 Legacy 命中帧共享的同一后处理实现
-        （``_postprocess_slot_detections``，见契约文档第 4 步）。
+        共享后处理 Stage → TargetStage → EventStage + 4 适配器）。
+        共享后处理 Stage（``InferWorkerSharedPostprocessStage``）在
+        Pipeline 内调用与 Legacy 命中帧共享的同一
+        ``_postprocess_slot_detections`` 实现，使 TargetStage 与 Legacy
+        bypass 一样只消费最终检测中带 ``track_id`` 的子集（矩形轨进入；
+        hand_gesture 无 ``track_id``，仅 GUI / ``detection_ready`` 可见，
+        不写 TargetManager 生命周期），``detection_ready`` 输出与
+        TargetManager 写入同源（接缝对齐）。
 
         每帧契约（0.4.0）：
 
@@ -639,11 +668,13 @@ class InferWorker(QThread):
           （与 Legacy 共用 ``_make_redetect_callback`` 工厂），
           disabled 时必须清 ``None``（旧回调不得残留到下一帧）；
         - 清零 tgt adapter 的 ``updated`` 标志（单写契约的帧内语义）与
-          各 adapter 的帧输出缓存，并新建 ``PipelineContext``；
-        - 成功帧不得 shutdown；initialize/run 异常保持既有行为
-          （记 warning、返回 []、``_pipeline_target_updated`` 记录
-          adapter 的 updated 值），同时该异常 runtime 被 shutdown 并
-          从 cache 淘汰，下一帧可重建。
+          各 adapter 的帧输出缓存，重置共享后处理 Stage 的帧上下文 /
+          输出 / 异常标记，并新建 ``PipelineContext``；
+        - 成功帧不得 shutdown；Detector/Tracker/Target/Event 的
+          initialize/run 异常保持既有行为（记 warning、返回 []、
+          ``_pipeline_target_updated`` 记录 adapter 的 updated 值），
+          同时该异常 runtime 被 shutdown 并从 cache 淘汰。共享后处理
+          异常则原样上抛给 run() 防火带，runtime 保留供下一帧复用。
 
         返回 ``list[dict]``（与 Legacy 路径格式完全一致），供
         ``detection_ready.emit`` 和 ``_bypass_update_targets`` 使用。
@@ -681,10 +712,19 @@ class InferWorker(QThread):
         else:
             trk_adapter.set_redetect_callback(None)
 
-        # 每帧重置 adapter 帧输出与单写标志（上一帧的 updated 不得泄漏）。
+        # 每帧重置 adapter 帧输出与单写标志（上一帧的 updated 不得泄漏），
+        # 并同步共享后处理 Stage 的帧上下文 / 输出缓存 / 异常标记。
         tgt_adapter.updated = False
         trk_adapter.last_tracked_dicts = []
         det_adapter.last_raw_detections = []
+        post_stage = runtime.post_stage
+        post_stage.reset_frame_state()
+        post_stage.set_frame_context(
+            frame_id=frame_id,
+            submitted_ts=submitted_ts,
+            infer_frame=infer_frame,
+            original_frame=original_frame,
+        )
 
         # 每帧新建 Context 并运行
         ctx = PipelineContext.empty(timestamp=submitted_ts)
@@ -698,6 +738,11 @@ class InferWorker(QThread):
         try:
             runtime.pipeline.run(ctx)
         except Exception as e:
+            if e is post_stage.last_error:
+                # 共享后处理异常：与接缝对齐前"pipeline.run 之后再做后处理"
+                # 的行为一致——原样上抛，由 run() 的单槽位单帧防火带兜底；
+                # runtime 保持存活、不淘汰，下一帧继续复用。
+                raise
             logging.warning("Pipeline mode error (falling back to empty): %s", e)
             # TargetStage 前失败时 adapter.updated 为 False -> run() 尾部
             # 仍会执行一次 bypass（过期清理语义，单写契约）。
@@ -711,17 +756,14 @@ class InferWorker(QThread):
         # run() 尾部据此跳过 _bypass_update_targets，避免同帧二次写入。
         self._pipeline_target_updated = tgt_adapter.updated
 
-        # 从 Tracker 适配器恢复跟踪后的检测 dicts（含 track_id 等）
-        detections = trk_adapter.last_tracked_dicts
-
-        # 后处理链（架构第 4 步抽取）：与 Legacy 命中帧共用同一实现
-        # _postprocess_slot_detections，保证两侧逐事件一致。后处理异常
-        # 仍由 run() 的单槽位单帧防火带兜底（不改变 shutdown 语义：
-        # runtime 保持存活，下一帧继续复用）。
-        return self._postprocess_slot_detections(
-            slot_id, frame_id, submitted_ts, detections,
-            infer_frame, original_frame, mode="pipeline",
-        )
+        # 共享后处理 Stage（Detector->Tracker->后处理->Target->Event 中的
+        # 第三环）已在 Pipeline 内完成与 Legacy 命中帧共用的同一
+        # _postprocess_slot_detections 实现：最终 dicts（含矩形/手部等
+        # 后处理追加项）即本帧返回值；TargetStage 只消费其中带 track_id
+        # 的子集（矩形轨进入，hand_gesture 无 track_id 仅 GUI /
+        # detection_ready 可见，不写生命周期）——不再于 pipeline.run
+        # 之后做第二次外部后处理。
+        return post_stage.last_final_dicts
 
     def set_head_classifier(self, enabled: bool, model_path: str | None = None, stride: int = 2) -> None:
         """运行时启停或切换头部属性分类模型。"""
@@ -2177,6 +2219,7 @@ class InferWorker(QThread):
                 self._rectangle_trackers[slot_id] = RectangleTracker.from_preset(self._rectangle_sensitivity)
                 self._last_submit_ts_by_slot.pop(slot_id, None)
                 self._slot_failure_counts.pop(slot_id, None)
+                self._slot_last_success_mono.pop(slot_id, None)
                 logging.info("InferWorker registered slot %d", slot_id)
 
     def unregister_slot(self, slot_id: int) -> None:
@@ -2194,6 +2237,7 @@ class InferWorker(QThread):
             self._last_detections.pop(slot_id, None)
             self._last_submit_ts_by_slot.pop(slot_id, None)
             self._slot_failure_counts.pop(slot_id, None)
+            self._slot_last_success_mono.pop(slot_id, None)
             if running:
                 self._retired_pipeline_slots.add(slot_id)
             else:
@@ -2486,6 +2530,9 @@ class InferWorker(QThread):
                     self._record_slot_failure(slot_id, frame_id, exc)
                     continue
                 self._clear_slot_failure(slot_id)
+                # 成功处理时刻（monotonic），仅供 tick 活跃判定，
+                # 与写入 Target.last_seen 的 submitted_ts 严格分离。
+                self._slot_last_success_mono[slot_id] = time.monotonic()
 
                 self.detection_ready.emit(slot_id, detections)
                 # VisionCore 旁路：更新 TargetManager（不影响现有输出）。
@@ -2497,6 +2544,37 @@ class InferWorker(QThread):
                     self._pipeline_target_updated = False
                 else:
                     self._bypass_update_targets(slot_id, detections, submitted_ts)
+
+            # 生产 tick 调度：无论本批是否有帧都按周期驱动
+            # TargetManager.tick（不能挂在 snapshots 非空分支内，否则
+            # 全部 slot 断流时过期目标永远无法被清理）。时钟与
+            # submit_frame 的 last_seen 同域（time.monotonic）。
+            # tick 在本批帧处理之后执行，并把“活跃 slot”（仍有
+            # pending frame，或最近成功处理距今 < 活跃窗口）传入
+            # active_slot_ids —— tick 只清扫已断流的 slot，高处理延迟 /
+            # 积压帧（submitted_ts 远旧于处理时刻）不会导致目标被回拨；
+            # 持续处理异常没有 success activity，超窗后 tick 正常接管。
+            now_mono = time.monotonic()
+            if now_mono - self._last_target_tick_ts >= self._target_tick_interval:
+                # 先推进 last tick 再调用：tick 抛错时不会每圈重试刷屏，
+                # 下一次到期照常调度。
+                self._last_target_tick_ts = now_mono
+                active_slots = self._snapshot_active_tick_slots(now_mono)
+                try:
+                    self._target_mgr.tick(now_mono, active_slot_ids=active_slots)
+                except Exception:  # noqa: BLE001 —— tick 异常不得杀死推理线程
+                    self._target_tick_failures += 1
+                    if (
+                        self._target_tick_failures == 1
+                        or self._target_tick_failures % 30 == 0
+                    ):
+                        logging.exception(
+                            "TargetManager.tick failed "
+                            "(suppressed, ts=%.4f, consecutive=%d)",
+                            now_mono, self._target_tick_failures,
+                        )
+                else:
+                    self._target_tick_failures = 0
 
             if not snapshots:
                 time.sleep(0.001)
@@ -2527,6 +2605,44 @@ class InferWorker(QThread):
     # VisionCore 旁路：TargetManager 集成
     # ------------------------------------------------------------------
 
+    def _snapshot_active_tick_slots(
+        self,
+        now: float,
+        active_window: float = 5.0,
+    ) -> set[int]:
+        """锁内快照当前“活跃”slot 集合，供 TargetManager.tick 跳过清扫。
+
+        活跃 = 满足任一条件：
+            a) 快照时该 slot 仍有 pending frame（已提交、尚未被 run 循环
+               取走处理）；
+            b) 该 slot 最近一次成功处理帧的时刻（``_slot_last_success_mono``）
+               距 ``now`` 小于 ``active_window``（默认 5s，与 tick /
+               update_targets 的 stale_threshold 默认值一致）。
+
+        两个条件分别覆盖“帧已到达但尚未处理”（积压）与“刚处理完本批帧”
+        两种活跃形态；持续处理异常的 slot 没有 success activity，超窗后
+        自动退出活跃集合，tick 恢复对其目标的过期清扫。
+
+        Parameters:
+            now: 当前 :func:`time.monotonic` 时刻。
+            active_window: 成功处理记录的活跃窗口（秒）。
+
+        Returns:
+            活跃 slot_id 集合（可为空集）。
+        """
+        with self._lock:
+            pending = {
+                slot_id
+                for slot_id, slot in self._buffers.items()
+                if slot.frame is not None
+            }
+            recent = {
+                slot_id
+                for slot_id, ts in self._slot_last_success_mono.items()
+                if now - ts < active_window
+            }
+        return pending | recent
+
     @property
     def target_manager(self) -> TargetManager:
         """VisionCore TargetManager 实例（只读），供外部检查目标状态。"""
@@ -2550,12 +2666,13 @@ class InferWorker(QThread):
         """将检测结果旁路同步到 TargetManager。
 
         在 ``detection_ready.emit`` 之后调用，不影响现有检测输出。
-        仅更新 TargetManager 内部状态。任何异常被静默捕获，不影响推理流程。
+        仅更新 TargetManager 内部状态。任何异常被捕获并以 debug 级日志
+        记录（含槽位与异常信息），不影响推理流程。
 
         多 Slot 隔离：``slot_id`` 作为目标身份的一部分参与匹配。
-        TargetManager 内部以 ``(slot_id, track_id)`` 二元组建立索引，
-        因此 slot0 的 track_id=1 与 slot1 的 track_id=1 不会冲突，
-        生成的 target_id 形如 ``S0-T0001`` / ``S1-T0002``。
+        TargetManager 内部以 ``(slot_id, source, track_id)`` 三元键建立索引，
+        因此不同摄像头或不同跟踪子系统的同数值 track_id 不会冲突，
+        生成的默认 target_id 形如 ``S0-T0001`` / ``S1-T0002``。
 
         即使当前帧该 slot 无任何检测结果（``detections`` 为空），
         仍会调用 ``update_targets`` 以便将过期的 ACTIVE 目标标记为 LOST、
@@ -2565,8 +2682,9 @@ class InferWorker(QThread):
         检测 dict → Track 的转换复用
         :func:`~visioncore.target_manager.detections_to_tracks`，避免在此
         处手工构造 ``CoreTrack`` / ``CoreDetection`` / ``CoreBBox``。Target
-        ID 的生成统一由 :func:`create_target_id` 工厂负责（``track_to_target``
-        与 ``TargetManager.create_target`` 共用同一格式 ``S{slot}-T{NNNN}``）。
+        ID 的生成统一由 :func:`create_target_id` 工厂负责：默认 source
+        保留 ``S{slot}-T{NNNN}``；无状态转换的非默认 source 使用独立
+        命名空间，Manager 内部 ID 则由单调计数器保证唯一。
 
         Parameters:
             slot_id: 摄像头槽位 id，用于多摄像头目标隔离。
@@ -2578,5 +2696,9 @@ class InferWorker(QThread):
             tracks = detections_to_tracks(detections)
             # 即使 tracks 为空也调用 update_targets，触发该 slot 的过期清理
             self._target_mgr.update_targets(tracks, slot_id=slot_id, timestamp=timestamp)
-        except Exception:
-            pass  # 旁路失败不影响推理流程
+        except Exception:  # noqa: BLE001 —— 旁路失败不影响推理流程
+            detection_count = len(detections) if isinstance(detections, list) else -1
+            logging.debug(
+                "VisionCore bypass update_targets failed (slot=%d, dets=%d), suppressed",
+                slot_id, detection_count, exc_info=True,
+            )

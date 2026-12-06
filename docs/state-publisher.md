@@ -1,8 +1,8 @@
 # StatePublisher 设计文档 (Milestone B6)
 
-> **版本**：B6 — 2026-07-20
-> **范围**：新增 `visioncore/protocol/publisher/state_publisher.py`，实现 StatePublisher
-> **状态**：已实现，28 项单元测试全部通过，410 项回归零破坏
+> **版本**：B6.1 — 2026-12-06
+> **范围**：`visioncore/protocol/publisher/state_publisher.py`、`tests/test_state_publisher.py`、`tests/test_shadow_publisher.py`、`docs/state-publisher.md`
+> **状态**：草稿 PR #36，未合并；带 source 的 Target ID 解析完成；StatePublisher/ShadowPublisher 专项 73 项、本轮扩展专项 409 项、全套件 1751 项通过、1 项跳过（2026-12-06）
 
 ---
 
@@ -127,7 +127,7 @@ self._bus.subscribe(TargetRemovedEvent, self._on_event)
 | `camera_id` | `event.slot_id` |
 | `metadata` | `{"event_type": ..., "event_id": ..., **payload}`（排除 `detection` 键） |
 
-**target_id 解析**：事件中的 `target_id` 是字符串格式 `"S{slot}-T{seq:04d}"`（如 `"S0-T0001"`），由 `target_id_factory` 生成。StatePublisher 用正则 `_TARGET_ID_RE` 解析出 `(slot, seq)` 元组，`seq` 作为 `TargetState.target_id`（int）。
+**target_id 解析**：StatePublisher 同时接受默认格式 `"S{slot}-T{seq:04d}"`（如 `"S0-T0001"`）和带 source 的 `"S{slot}-{source}-T{seq:04d}"`（如 `"S0-rectangle-T0001"`）。`_TARGET_ID_RE` 以末尾的 `-T<digits>` 为序号边界，source 可包含连字符。解析结果仍为 `(slot, seq)`；`payload.track_id` 优先于 seq，`camera_id` 继续取 `event.slot_id`，不改变既有协议字段语义。
 
 **detection 提取**：如果 `payload` 包含 `detection` 字典（典型为 TargetCreatedEvent 的 payload），从中提取 bbox/score/class_name 填充位置字段。detection 键本身从 metadata 中排除（已提取到位置字段，不重复存储）。
 

@@ -38,11 +38,16 @@ changes made on the core side still map back to the output corners.
 
 Scope (Milestone C8)
 --------------------
-C8 delivers adapters for the **core** flow (detect → track → target →
-event). Advanced features (ROI re-detection, appearance histograms, UHD
-parallel detection, CHC head classification) remain in the legacy inline
-path and are applied as post-processing around the Pipeline call. They
-will be migrated to dedicated Pipeline stages in subsequent milestones.
+C8 delivers adapters for the **core** flow (detect → track → shared
+postprocess → target → event). Advanced features (ROI re-detection,
+appearance histograms, UHD parallel detection, CHC head classification)
+remain implemented by InferWorker's shared postprocess method rather than
+dedicated plugin stages. The shared postprocess stage invokes that method
+inside the Pipeline before Target/Event, so those final detections reach
+TargetManager with the same tracked subset as the Legacy bypass. Entries
+without ``track_id`` (notably hand-gesture outputs) remain visible to the
+GUI but do not create TargetManager lifecycle state. Advanced features can
+be split into dedicated Pipeline stages in subsequent milestones.
 """
 
 from __future__ import annotations

@@ -1132,3 +1132,150 @@ def test_pipeline_postprocess_exception_retains_runtime_for_next_frame(monkeypat
     assert worker._pipeline_runtimes[env.slot_id] is runtime
     assert inits == [runtime.pipeline]
     assert shutdowns == []
+# ======================================================================
+# 接缝对齐：共享后处理 Stage —— 矩形进入 TargetManager 且每帧单写
+# ======================================================================
+
+
+def _spy_mgr_updates(worker, monkeypatch) -> list:
+    """类级包装 TargetManager.update_targets（slotted 类），记录每次写入的 tracks。"""
+    calls: list = []
+    mgr_cls = type(worker._target_mgr)
+    real_update = mgr_cls.update_targets
+
+    def _spy(self, tracks, **kwargs):
+        calls.append(list(tracks))
+        return real_update(self, tracks, **kwargs)
+
+    monkeypatch.setattr(mgr_cls, "update_targets", _spy)
+    return calls
+
+
+@pytest.mark.parametrize("pipeline_enabled", [False, True], ids=["legacy", "pipeline"])
+def test_postprocess_rectangle_reaches_target_manager_single_write(monkeypatch, pipeline_enabled):
+    """共享后处理追加的矩形检测必须进入 TargetManager，且每帧恰好写一次。
+
+    双模式同断言：Legacy 在 ``_process_slot_frame`` 之后模拟 run() 尾部
+    bypass（与生产 run 的单写路径一致）；Pipeline 经 TargetStage（共享
+    后处理 Stage 之后）。两侧写入的 tracks 由同一
+    ``detections_to_tracks`` 转换产出，内容必须一致。
+    """
+    scenario = LegacyScenario(rectangle_raw=[rectangle_raw_det()])
+    env = build_worker(
+        monkeypatch, scenario, rectangle=True, pipeline_enabled=pipeline_enabled,
+    )
+    worker = env.worker
+    calls = _spy_mgr_updates(worker, monkeypatch)
+
+    ts = time.monotonic()
+    result = worker._process_slot_frame(env.slot_id, 0, ts, FRAME)
+    if not pipeline_enabled:
+        # run() 尾部语义：Legacy 命中帧由 bypass 恰好写一次（单写契约 #8）
+        worker._bypass_update_targets(env.slot_id, result, ts)
+    else:
+        # Pipeline：TargetStage 在共享后处理 Stage 之后完成唯一一次写入，
+        # run() 尾部按 _pipeline_target_updated 跳过 bypass。
+        assert worker._pipeline_target_updated is True
+
+    # 每帧 update_targets 恰好一次
+    assert len(calls) == 1, f"update_targets 应恰好一次: {len(calls)}"
+
+    # 写入内容含矩形 track（FakeRectangleTracker 直通 track_id=1），
+    # 即后处理追加项确实到达 TargetManager；矩形 track 携带独立 source
+    rect_tracks = [tr for tr in calls[0] if tr.detection.class_name == "rectangle"]
+    assert len(rect_tracks) == 1, f"写入缺少矩形 track: {calls[0]}"
+    assert rect_tracks[0].track_id == 1
+    assert rect_tracks[0].source == "rectangle"
+
+    # TargetManager 终态：恰好 1 个 ACTIVE 矩形目标（source 一等字段保存）
+    targets = worker._target_mgr.get_all_targets()
+    assert len(targets) == 1
+    assert targets[0].state.name == "ACTIVE"
+    assert targets[0].track.detection.class_name == "rectangle"
+    assert targets[0].track.track_id == 1
+    assert targets[0].source == "rectangle"
+
+    # detection_ready 输出契约不变：矩形检测带 track 字段与 source 标记
+    rects = [d for d in result if d.get("label") == "rectangle"]
+    assert len(rects) == 1
+    assert rects[0]["track_id"] == 1
+    assert rects[0]["source_frame_id"] == 0
+
+
+def test_pipeline_target_manager_write_matches_legacy_bypass_content(monkeypatch):
+    """同一 scenario 下 Pipeline TargetStage 与 Legacy bypass 的写入内容一致。"""
+    scenario = LegacyScenario(
+        raw_detections=[person_det()],
+        tracker_output=[person_det()],
+        rectangle_raw=[rectangle_raw_det()],
+    )
+
+    # 单一类级 spy 按 manager 实例区分两 worker（重复 patch 会链式叠加）
+    calls: list = []
+    env_legacy = build_worker(monkeypatch, scenario, rectangle=True, pipeline_enabled=False)
+    mgr_cls = type(env_legacy.worker._target_mgr)
+    real_update = mgr_cls.update_targets
+
+    def _spy(self, tracks, **kwargs):
+        calls.append((self, list(tracks)))
+        return real_update(self, tracks, **kwargs)
+
+    monkeypatch.setattr(mgr_cls, "update_targets", _spy)
+
+    ts = time.monotonic()
+    result = env_legacy.worker._process_slot_frame(env_legacy.slot_id, 0, ts, FRAME)
+    env_legacy.worker._bypass_update_targets(env_legacy.slot_id, result, ts)
+
+    env_pipe = build_worker(monkeypatch, scenario, rectangle=True, pipeline_enabled=True)
+    result_pipe = env_pipe.worker._process_slot_frame(env_pipe.slot_id, 0, ts, FRAME)
+
+    calls_legacy = [tr for m, tr in calls if m is env_legacy.worker._target_mgr]
+    calls_pipe = [tr for m, tr in calls if m is env_pipe.worker._target_mgr]
+    assert len(calls_legacy) == 1 and len(calls_pipe) == 1
+
+    def _sig(tracks):
+        return sorted(
+            (tr.track_id, tr.detection.class_name, round(tr.detection.score, 6))
+            for tr in tracks
+        )
+
+    assert _sig(calls_pipe[0]) == _sig(calls_legacy[0]), (
+        f"写入内容跨模式不一致: legacy={_sig(calls_legacy[0])} "
+        f"pipeline={_sig(calls_pipe[0])}"
+    )
+    # person + rectangle 均到达 TargetManager
+    assert {sig[1] for sig in _sig(calls_pipe[0])} == {"person", "rectangle"}
+
+    # F1 终态断言：Fake person track_id=1 与 Fake rectangle track_id=1
+    # 数值相同但 source 不同，两模式下都必须落为两个独立 ACTIVE 目标，
+    # target_id 互不相同的、source 正确（修复前键碰撞塌缩为 1 个目标）。
+    for mode, env in (("legacy", env_legacy), ("pipeline", env_pipe)):
+        targets = env.worker._target_mgr.get_all_targets()
+        assert len(targets) == 2, (
+            f"{mode} 模式应持有 person+rectangle 两个独立目标: {targets}"
+        )
+        assert all(t.state.name == "ACTIVE" for t in targets), (
+            f"{mode} 模式存在非 ACTIVE 目标: "
+            f"{[(t.target_id, t.state.name) for t in targets]}"
+        )
+        by_label = {t.track.detection.class_name: t for t in targets}
+        assert set(by_label) == {"person", "rectangle"}
+        assert by_label["person"].source == "tracker"
+        assert by_label["rectangle"].source == "rectangle"
+        assert by_label["person"].target_id != by_label["rectangle"].target_id, (
+            f"{mode} 模式两目标 target_id 冲突: "
+            f"{by_label['person'].target_id}"
+        )
+        # track 不互相串写：各目标的 back-reference 保持各自类别
+        assert by_label["person"].track.detection.class_name == "person"
+        assert by_label["rectangle"].track.detection.class_name == "rectangle"
+
+    # detection_ready 输出跨模式一致（剥离时序字段后逐字段相等）
+    def _strip(dets):
+        return [
+            {k: v for k, v in d.items()
+             if k not in ("source_frame_id", "source_ts", "latency_ms")}
+            for d in dets
+        ]
+
+    assert _strip(result_pipe) == _strip(result)

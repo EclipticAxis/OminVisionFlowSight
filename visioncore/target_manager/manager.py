@@ -46,6 +46,7 @@ import itertools
 import logging
 import threading
 import time
+from collections.abc import Collection
 from typing import Any
 
 from visioncore.core.target import Target, TargetState
@@ -235,6 +236,7 @@ class TargetManager:
         priority: int = 0,
         attributes: dict[str, Any] | None = None,
         last_seen: float = 0.0,
+        source: str | None = None,
     ) -> Target:
         """Create a new Target, register it in the store, and return it.
 
@@ -246,15 +248,47 @@ class TargetManager:
             priority: Processing priority [0, 255].
             attributes: Optional metadata dict (shallow-copied).
             last_seen: Timestamp (seconds) of most recent observation.
+            source: Track-source namespace stored on the Target (see
+                :attr:`Target.source`). When ``None`` (default) it is
+                derived from ``track.source`` if a track is given, else
+                ``"tracker"``. An explicit value must either match
+                ``track.source`` or ``track`` must be ``None``; the
+                caller's Track is **never** mutated by this method.
 
         Returns:
             The newly created :class:`Target`.
+
+        Raises:
+            ValueError: If ``track`` is given and ``source`` is an
+                explicit value different from ``track.source``. The
+                Target and Track must never live in different
+                reconciliation namespaces, and an explicit conflict is
+                rejected instead of silently rewriting the caller's
+                Track. On this error neither the Track, the Store, nor
+                the id counter is modified.
         """
+        if (
+            track is not None
+            and source is not None
+            and source != track.source
+        ):
+            raise ValueError(
+                f"create_target: explicit source {source!r} conflicts with "
+                f"track.source {track.source!r}; pass source=None to derive "
+                "from the track. Track and Store are left unchanged."
+            )
         with self._lock:
             tid: str = self._generate_id(slot_id)
             initial_state: TargetState = (
                 TargetState.ACTIVE if track is not None
                 else TargetState.LOST
+            )
+            # No in-place mutation of the caller's Track. An explicit
+            # source that disagrees with track.source was already rejected
+            # above, so target and track always share one namespace.
+            resolved_source: str = (
+                source if source is not None
+                else (track.source if track is not None else "tracker")
             )
             target: Target = Target(
                 target_id=tid,
@@ -264,6 +298,7 @@ class TargetManager:
                 state=initial_state,
                 attributes=dict(attributes) if attributes else {},
                 last_seen=last_seen,
+                source=resolved_source,
             )
             self._store.add_target(target)
             self._logger.info(
@@ -277,6 +312,7 @@ class TargetManager:
                     "initial_state": initial_state.name,
                     "track_id": track.track_id if track is not None else None,
                     "priority": priority,
+                    "source": resolved_source,
                 },
             )
             return target
@@ -464,7 +500,11 @@ class TargetManager:
 
         This is the **per-frame reconciliation** method. It:
 
-        1. Builds an index of existing targets by ``(slot_id, track_id)``.
+        1. Builds an index of existing targets by
+           ``(slot_id, source, track_id)`` -- the source segment keeps
+           same-numbered tracks from different subsystems (e.g. a person
+           track ``1`` and a rectangle track ``1``) from aliasing onto a
+           single target.
         2. For each input track:
            * If a matching target exists and is **ACTIVE** → update its
              track and ``last_seen``.
@@ -504,18 +544,18 @@ class TargetManager:
         }
 
         with self._lock:
-            # --- Build index: (slot_id, track_id) -> Target ---
-            target_by_key: dict[tuple[int, int], Target] = {}
+            # --- Build index: (slot_id, source, track_id) -> Target ---
+            target_by_key: dict[tuple[int, str, int], Target] = {}
             for t in self._store.get_all_targets():
                 if t.track is not None and t.state != TargetState.REMOVED:
-                    target_by_key[(t.slot_id, t.track.track_id)] = t
+                    target_by_key[(t.slot_id, t.source, t.track.track_id)] = t
 
             # --- Process input tracks ---
             matched_ids: set[str] = set()
-            current_keys: set[tuple[int, int]] = set()
+            current_keys: set[tuple[int, str, int]] = set()
 
             for track in tracks:
-                key: tuple[int, int] = (slot_id, track.track_id)
+                key: tuple[int, str, int] = (slot_id, track.source, track.track_id)
                 current_keys.add(key)
                 existing: Target | None = target_by_key.get(key)
 
@@ -525,6 +565,7 @@ class TargetManager:
                         track=track,
                         slot_id=slot_id,
                         last_seen=timestamp,
+                        source=track.source,
                     )
                     counts["created"] += 1
                 elif existing.state == TargetState.ACTIVE:
@@ -554,8 +595,11 @@ class TargetManager:
                     continue
                 if target.slot_id != slot_id:
                     continue  # different slot — not our concern
-                if target.track is not None and (slot_id, target.track.track_id) in current_keys:
-                    continue  # already handled above
+                if (
+                    target.track is not None
+                    and (slot_id, target.source, target.track.track_id) in current_keys
+                ):
+                    continue  # already handled above (same source + id seen this frame)
 
                 if target.state == TargetState.ACTIVE:
                     age: float = timestamp - target.last_seen if timestamp > 0 else 0.0
@@ -645,43 +689,132 @@ class TargetManager:
     # Maintenance
     # ------------------------------------------------------------------
 
-    def tick(self, timestamp: float) -> None:
-        """Periodic maintenance hook.
+    def tick(
+        self,
+        timestamp: float,
+        stale_threshold: float = 5.0,
+        removal_threshold: float = 30.0,
+        *,
+        active_slot_ids: Collection[int] | None = None,
+    ) -> None:
+        """Periodic maintenance sweep driven by a monotonic clock.
 
-        Called at a fixed cadence (e.g. once per second) by an external
-        driver -- typically the main window's QTimer or a dedicated
-        maintenance thread. Unlike :meth:`update_targets`, which is
-        driven by per-frame detection results, :meth:`tick` operates on
-        **wall-clock time** and is responsible for housekeeping that does
-        not depend on having fresh detections.
+        Called once per second by :class:`~ai.inference.InferWorker` while
+        its run loop is active, including when no frames arrive. Unlike
+        :meth:`update_targets`, which is
+        driven by per-frame detection results and sweeps only the slot
+        that produced the current frame, :meth:`tick` sweeps **all**
+        slots based purely on ``last_seen`` age:
 
-        Current behaviour (Milestone 2):
-            * Logs a debug trace with the current timestamp and target
-              count. This is intentionally a **no-op** -- no targets are
-              created, transitioned, or removed.
+        * An **ACTIVE** target whose age (``timestamp - last_seen``) is
+          at least ``stale_threshold`` seconds transitions to LOST via
+          :meth:`mark_lost`.
+        * A **LOST** target whose age is at least ``removal_threshold``
+          seconds transitions to REMOVED via :meth:`mark_removed` and is
+          deleted from the store.
+        * **LOCKED** and **RECOVERED** targets are never touched.
 
-        .. todo:: (Milestone 3 -- EventBus)
+        When an :class:`EventBus` is attached, each transition emits the
+        corresponding lifecycle event (``target.lost`` /
+        ``target.removed``) through the existing
+        :meth:`_emit_lifecycle_event` path -- tick adds no new event
+        types of its own.
 
-            * **Stale sweep**: iterate all targets whose ``last_seen``
-              exceeds the stale / removal thresholds and transition them
-              via :meth:`mark_lost` / :meth:`mark_removed`. This
-              complements :meth:`update_targets` which only sweeps the
-              slot that produced the current frame -- :meth:`tick` can
-              sweep *all* slots including those that have gone dark.
-            * **EventBus emission**: emit lifecycle events
-              (``target.lost``, ``target.removed``, ``target.recovered``)
-              via the future :class:`EventBus` so that downstream
-              subscribers (GUI, logging, gimbal controller) react to
-              state changes without polling the store.
-            * **Metrics snapshot**: aggregate per-slot target counts and
-              state distributions for the health-monitor dashboard.
+        Properties:
+
+        * **Idempotent** -- :meth:`mark_lost` refreshes ``last_seen`` to
+          ``timestamp`` on the ACTIVE -> LOST transition, so repeated
+          ticks at (or near) the same timestamp neither re-fire
+          transitions nor duplicate events. A LOST target is only
+          removed once its *new* ``last_seen`` has aged past
+          ``removal_threshold``.
+        * **No-op without a clock** -- ``timestamp <= 0`` performs no
+          transitions: there is no meaningful age to compare against.
+        * **Event-safe** -- event publication failures are logged and
+          swallowed by :meth:`_emit_lifecycle_event`, so a broken bus
+          never interrupts the sweep or rolls back a transition.
+          EventBus delivery is synchronous while the Manager lock is
+          held; subscribers must not block or wait for another thread
+          that may be calling this Manager.
+
+        The sweep runs under ``self._lock`` (a
+        :class:`threading.RLock`), coordinating with concurrent
+        :meth:`update_targets` calls; being re-entrant, it cannot
+        deadlock when invoked from within another locked manager method.
+
+        **Active-slot gating:** ``timestamp`` is the *processing*
+        moment, while :meth:`update_targets` stamps ``Target.last_seen``
+        with the frame's ``submitted_ts``. Under high processing latency
+        or frame backlog the two drift apart even though both come from
+        :func:`time.monotonic`, so a freshly updated target can look
+        "stale" to this sweep. Callers that know which slots are still
+        producing frames pass them as ``active_slot_ids``: targets in
+        those slots are skipped entirely (no lost, no removed). Only
+        slots that have genuinely stopped flowing (no pending frames and
+        no recent successful processing) are swept. This never rewrites
+        ``last_seen`` and never compares across clock domains.
 
         Parameters:
-            timestamp: Current wall-clock or monotonic time (seconds).
+            timestamp: Current time in seconds. **Clock-domain contract:**
+                this value is compared directly against
+                ``Target.last_seen``, which is written from
+                :meth:`update_targets` / :meth:`mark_lost` timestamps.
+                ``timestamp`` therefore MUST come from the same clock
+                domain as those writes. In this application
+                :class:`~ai.inference.InferWorker` stamps frames with
+                :func:`time.monotonic`, so callers must pass
+                ``time.monotonic()`` here as well; passing
+                :func:`time.time` (wall-clock) mixes epochs and would
+                instantly age every target past both thresholds. Values
+                ``<= 0`` are ignored (no transitions).
+            stale_threshold: Seconds since ``last_seen`` after which an
+                ACTIVE target is marked lost (inclusive, ``>=``).
+                Defaults to the same value as :meth:`update_targets`.
+            removal_threshold: Seconds since ``last_seen`` after which a
+                LOST target is removed (inclusive, ``>=``). Defaults to
+                the same value as :meth:`update_targets`.
+            active_slot_ids: Keyword-only, optional collection of slot
+                ids currently considered active (frames pending or
+                recently processed). Targets whose ``slot_id`` is in
+                this collection are skipped by the sweep. ``None``
+                (default) preserves the original behaviour: every slot
+                is swept. An empty collection also sweeps everything.
         """
+        if timestamp <= 0.0:
+            self._logger.debug(
+                "tick: ts=%.4f ignored (no positive clock) target_count=%d",
+                timestamp, len(self._store),
+            )
+            return
+
+        lost_count: int = 0
+        removed_count: int = 0
+        with self._lock:
+            # Iterate over a snapshot list: mark_removed deletes from the
+            # store while we walk it.
+            for target in self._store.get_all_targets():
+                if (
+                    active_slot_ids is not None
+                    and target.slot_id in active_slot_ids
+                ):
+                    continue  # slot still producing frames -- never swept
+                age: float = timestamp - target.last_seen
+                if (
+                    target.state == TargetState.ACTIVE
+                    and age >= stale_threshold
+                ):
+                    if self.mark_lost(target.target_id, timestamp=timestamp):
+                        lost_count += 1
+                elif (
+                    target.state == TargetState.LOST
+                    and age >= removal_threshold
+                ):
+                    if self.mark_removed(target.target_id, timestamp=timestamp):
+                        removed_count += 1
+
         self._logger.debug(
-            "tick: ts=%.4f target_count=%d (event_bus=%s)",
-            timestamp, len(self._store),
+            "tick: ts=%.4f lost=%d removed=%d remaining=%d (event_bus=%s)",
+            timestamp, lost_count, removed_count, len(self._store),
             "on" if self._event_bus is not None else "off",
         )
 

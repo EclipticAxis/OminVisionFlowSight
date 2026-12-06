@@ -202,7 +202,7 @@ __all__ = [
 |------|------|------|
 | converter 与 manager 的 local_id 来源不同 | 低 | converter 用 `track_id`，manager 用单调计数器。两者通过 `(slot_id, track_id)` 元组键隔离，不依赖 target_id 字符串匹配，故无运行时风险。仅文档层面需注意区分。 |
 | `detections_to_tracks` 未验证 dict 字段完整性 | 低 | 缺失字段用默认值（0.0/0/""），不抛异常。bypass 的 try/except 兜底。M3 可加 schema 校验。 |
-| `tick()` 仍为 no-op | 低 | 按设计——M3 接入 EventBus 后实现。docstring 已明确 TODO。 |
+| `tick()` 仍为 no-op | 低 | 历史结论；2026-12-06 已实现全 slot 周期清理并复用 EventBus，见 [TargetManager tick 契约](targetmanager-tick.md)。 |
 
 ---
 

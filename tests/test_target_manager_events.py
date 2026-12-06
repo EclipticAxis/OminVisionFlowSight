@@ -471,6 +471,153 @@ def test_mark_removed_accepts_timestamp():
 
 
 # ---------------------------------------------------------------------------
+# 9. tick 事件 (periodic sweep emission)
+# ---------------------------------------------------------------------------
+
+def test_tick_emits_lost_and_removed_events_with_fields():
+    """tick publishes target.lost / target.removed with correct fields."""
+    mgr, _bus, received = _make_manager_with_bus()
+    t_active = mgr.create_target(track=_make_track(1), slot_id=0, last_seen=1.0)
+    t_lost = mgr.create_target(track=_make_track(2), slot_id=1, last_seen=1.0)
+    assert mgr.mark_lost(t_lost.target_id, timestamp=2.0) is True  # last_seen=2.0
+    received.clear()
+
+    mgr.tick(timestamp=40.0)  # t_active: age=39 -> LOST; t_lost: age=38 -> REMOVED
+
+    assert _event_types(received) == ["target.lost", "target.removed"]
+
+    lost_ev, removed_ev = received
+    assert isinstance(lost_ev, TargetLostEvent)
+    assert lost_ev.target_id == t_active.target_id
+    assert lost_ev.slot_id == 0
+    assert lost_ev.timestamp == 40.0
+    assert lost_ev.payload["last_seen"] == 40.0
+
+    assert isinstance(removed_ev, TargetRemovedEvent)
+    assert removed_ev.target_id == t_lost.target_id
+    assert removed_ev.slot_id == 1
+    assert removed_ev.timestamp == 40.0
+    assert removed_ev.payload["final_state"] == "LOST"
+
+
+def test_tick_events_emitted_exactly_once():
+    """Repeated ticks at the same timestamp never duplicate events."""
+    mgr, _bus, received = _make_manager_with_bus()
+    mgr.create_target(track=_make_track(1), last_seen=1.0)
+    received.clear()
+    mgr.tick(timestamp=10.0)
+    mgr.tick(timestamp=10.0)
+    mgr.tick(timestamp=10.0)
+    assert _event_types(received) == ["target.lost"]
+
+
+def test_tick_without_bus_still_transitions():
+    """Without an EventBus, tick performs transitions silently."""
+    mgr = TargetManager()  # no bus attached
+    t = mgr.create_target(track=_make_track(1), last_seen=1.0)
+    mgr.tick(timestamp=10.0)
+    assert t.state == TargetState.LOST
+    assert mgr.target_count == 1
+
+
+def test_tick_bus_failure_does_not_break_sweep():
+    """A raising bus must not interrupt tick transitions or deletion.
+
+    The sweep is authoritative; events are best-effort. Even with a
+    broken dispatcher, ACTIVE -> LOST and LOST -> REMOVED (+ store
+    deletion) still take effect.
+    """
+    mgr, bus, _received = _make_manager_with_bus()
+    t_active = mgr.create_target(track=_make_track(1), last_seen=1.0)
+    t_lost = mgr.create_target(track=_make_track(2), last_seen=1.0)
+    assert mgr.mark_lost(t_lost.target_id, timestamp=2.0) is True
+
+    # Sabotage the dispatcher so publish() raises inside _emit.
+    original_dispatcher = bus._dispatcher
+
+    class _BoomDispatcher:
+        def dispatch(self, subscribers, event):
+            raise RuntimeError("simulated publish failure")
+
+    bus._dispatcher = _BoomDispatcher()  # type: ignore[assignment]
+    try:
+        mgr.tick(timestamp=40.0)  # must not raise
+        assert t_active.state == TargetState.LOST
+        assert mgr.get_target(t_lost.target_id) is None  # removed + deleted
+    finally:
+        bus._dispatcher = original_dispatcher  # type: ignore[assignment]
+
+    # After restoring the dispatcher, events flow again on later ticks.
+    received: list = []
+    bus.subscribe("*", received.append)
+    t3 = mgr.create_target(track=_make_track(3), last_seen=50.0)
+    received.clear()
+    mgr.tick(timestamp=60.0)
+    assert _event_types(received) == ["target.lost"]
+    assert received[0].target_id == t3.target_id
+
+
+# ---------------------------------------------------------------------------
+# N1 回归：tick active_slot_ids 与滞后帧时间戳
+# ---------------------------------------------------------------------------
+
+def test_tick_active_slot_no_lost_recovered_churn_with_lagging_frame_ts():
+    """N1 回归（真实 TargetManager + EventBus）：
+
+    update_targets 的 timestamp 是帧 submitted_ts；当处理管线滞后
+    （submitted_ts 比 tick 的处理时刻 now 旧 >5s，高延迟/积压）时，
+    只要 slot 仍在活跃集合内，tick 就不得对这些目标产生
+    lost/recovered 抖动。slot 变为非活跃后 tick 才接管老化。
+    """
+    mgr, _bus, received = _make_manager_with_bus()
+    slot = 0
+    lag = 100.0  # 帧时间戳落后处理时刻 100s（远超 stale_threshold=5s）
+    track = _make_track(1)
+    now = 1000.0
+
+    for i in range(3):
+        frame_ts = now + i - lag
+        counts = mgr.update_targets([track], slot_id=slot, timestamp=frame_ts)
+        assert counts["lost"] == 0
+        # 生产时序：先处理本批帧（update_targets），再 tick
+        mgr.tick(now + i, active_slot_ids={slot})
+
+    targets = mgr.get_all_targets()
+    assert len(targets) == 1
+    t = targets[0]
+    assert t.state == TargetState.ACTIVE
+    assert t.last_seen == now + 2 - lag  # last_seen 保持帧时间戳域
+    churn = [
+        e for e in received
+        if isinstance(e, (TargetLostEvent, TargetRecoveredEvent))
+    ]
+    assert churn == [], f"活跃 slot 出现 lost/recovered 抖动: {churn}"
+
+    # slot 断流（不再活跃）：tick 接管，以最后帧时间戳计龄 -> LOST
+    last_frame_ts = now + 2 - lag
+    mgr.tick(last_frame_ts + 5.0, active_slot_ids=set())
+    assert t.state == TargetState.LOST
+    lost_events = [e for e in received if isinstance(e, TargetLostEvent)]
+    assert len(lost_events) == 1
+
+    # 持续非活跃：超时 -> REMOVED（从 store 删除）
+    mgr.tick(last_frame_ts + 5.0 + 30.0, active_slot_ids=set())
+    assert mgr.get_target(t.target_id) is None
+    removed_events = [e for e in received if isinstance(e, TargetRemovedEvent)]
+    assert len(removed_events) == 1
+
+
+def test_tick_default_none_still_emits_for_all_slots():
+    """N1 兼容：不传 active_slot_ids 时行为与旧版一致（全 slot 清扫）。"""
+    mgr, _bus, received = _make_manager_with_bus()
+    t = mgr.create_target(track=_make_track(1), slot_id=0, last_seen=1.0)
+    received.clear()
+    mgr.tick(timestamp=10.0)  # 无 active_slot_ids 参数
+    assert t.state == TargetState.LOST
+    assert _event_types(received) == ["target.lost"]
+
+
+# ---------------------------------------------------------------------------
 # Module entry point
 # ---------------------------------------------------------------------------
 

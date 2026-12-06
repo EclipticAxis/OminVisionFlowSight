@@ -35,6 +35,12 @@ class Track:
         lost_frames: Consecutive frames since the last successful detection
             association. Reset to 0 on a successful match; the track is
             removed when lost_frames exceeds the configured max_misses.
+        source: Identifier of the subsystem that produced this track
+            (e.g. ``"tracker"`` for the main multi-object tracker,
+            ``"rectangle"`` for the rectangle tracker). First-class
+            namespace discriminator: tracks with the same ``track_id``
+            but different ``source`` are distinct entities. Defaults to
+            ``"tracker"`` for backward compatibility.
 
     Example:
         >>> from visioncore.core.detection import BBox, Detection
@@ -51,6 +57,7 @@ class Track:
     velocity: tuple[float, float] = (0.0, 0.0)
     age: int = 0
     lost_frames: int = 0
+    source: str = "tracker"
 
     def __repr__(self) -> str:
         """Return a concise representation summarising key state.
@@ -68,5 +75,6 @@ class Track:
             f"class_name={self.detection.class_name!r}, "
             f"velocity=({vx:.4f}, {vy:.4f}), "
             f"age={self.age!r}, "
-            f"lost_frames={self.lost_frames!r})"
+            f"lost_frames={self.lost_frames!r}, "
+            f"source={self.source!r})"
         )

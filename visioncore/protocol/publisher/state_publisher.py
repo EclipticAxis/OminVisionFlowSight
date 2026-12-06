@@ -88,9 +88,16 @@ __all__ = ["StatePublisher"]
 logger = logging.getLogger(__name__)
 
 
-# Pattern for parsing target_id strings like "S0-T0001" -> (slot=0, seq=1).
-# The format is defined by visioncore.target_manager.target_id_factory.
-_TARGET_ID_RE = re.compile(r"^S(\d+)-T(\d+)$")
+# Pattern for parsing target_id strings into (slot, seq). Supports both
+# the default form "S{slot}-T{seq}" (e.g. "S0-T0001") and the
+# source-namespaced form "S{slot}-{source}-T{seq}" (e.g.
+# "S0-rectangle-T0001"). The source segment is non-empty and may itself
+# contain hyphens (e.g. "foo-bar"): the trailing "-T<digits>" anchors the
+# boundary. The format is defined by
+# visioncore.target_manager.target_id_factory.
+_TARGET_ID_RE = re.compile(
+    r"^S(?P<slot>\d+)(?:-(?P<source>.+))?-T(?P<seq>\d+)$"
+)
 
 
 class StatePublisher:
@@ -288,8 +295,9 @@ class StatePublisher:
         context.
 
         Field mapping:
-            target_id  <- parsed from event.target_id ("S0-T0001" -> 1)
-                          or payload.get("track_id") if available
+            target_id  <- parsed from event.target_id ("S0-T0001" or
+                          "S0-rectangle-T0001" -> 1) or
+                          payload.get("track_id") if available
             local_id   <- payload.get("track_id") or parsed seq
             global_id  <- None (no cross-camera fusion in B6)
             label      <- payload.detection.class_name or "unknown"
@@ -378,11 +386,19 @@ class StatePublisher:
 # ---------------------------------------------------------------------------
 
 def _parse_target_id(target_id: str) -> tuple[int, int]:
-    """Parse a target_id string ``"S{slot}-T{seq}"`` into ``(slot, seq)``.
+    """Parse a target_id string into a ``(slot, seq)`` tuple.
 
     The format is defined by
-    :func:`visioncore.target_manager.target_id_factory.create_target_id`
-    as ``"S{slot_id}-T{seq:04d}"`` (e.g. ``"S0-T0001"``).
+    :func:`visioncore.target_manager.target_id_factory.create_target_id`:
+
+    * ``"S{slot_id}-T{seq:04d}"`` -- default source (e.g. ``"S0-T0001"``);
+    * ``"S{slot_id}-{source}-T{seq:04d}"`` -- non-default source (e.g.
+      ``"S0-rectangle-T0001"``). The source segment is non-empty and may
+      itself contain hyphens (e.g. ``"S0-foo-bar-T0001"``); the trailing
+      ``-T<digits>`` anchors the boundary.
+
+    Only ``slot`` and ``seq`` are returned; the source segment (if any)
+    is ignored for snapshot purposes.
 
     Args:
         target_id: The target_id string from an event.
@@ -391,14 +407,15 @@ def _parse_target_id(target_id: str) -> tuple[int, int]:
         A ``(slot, seq)`` tuple of ints.
 
     Raises:
-        ValueError: If the string does not match the expected format.
+        ValueError: If the string does not match either expected format.
     """
     match = _TARGET_ID_RE.match(target_id)
     if match is None:
         raise ValueError(
             f"Cannot parse target_id {target_id!r}: expected format "
-            f"'S{{slot}}-T{{seq}}' (e.g. 'S0-T0001')"
+            f"'S{{slot}}-T{{seq}}' or 'S{{slot}}-{{source}}-T{{seq}}' "
+            f"(e.g. 'S0-T0001' or 'S0-rectangle-T0001')"
         )
-    slot = int(match.group(1))
-    seq = int(match.group(2))
+    slot = int(match.group("slot"))
+    seq = int(match.group("seq"))
     return slot, seq

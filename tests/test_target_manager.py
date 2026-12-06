@@ -1,7 +1,8 @@
 """Unit tests for visioncore.target_manager.TargetManager.
 
 Verifies Target creation, deletion, state transitions (lock/unlock/recover),
-and batch reconciliation (update_targets).
+batch reconciliation (update_targets), and the periodic maintenance
+sweep (tick).
 
 Run::
 
@@ -27,12 +28,24 @@ from visioncore.target_manager.lifecycle import TargetLifecycleManager
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _make_track(track_id: int = 1, score: float = 0.9) -> Track:
+def _make_track(
+    track_id: int = 1,
+    score: float = 0.9,
+    source: str = "tracker",
+    label: str = "person",
+) -> Track:
     """Create a minimal Track for testing."""
     return Track(
         track_id=track_id,
-        detection=Detection(BBox(0.5, 0.5, 0.2, 0.4), score, 0, "person"),
+        detection=Detection(BBox(0.5, 0.5, 0.2, 0.4), score, 0, label),
+        source=source,
     )
+
+
+def _make_rect_track(track_id: int = 1, score: float = 0.8) -> Track:
+    """Create a rectangle-source Track (own numeric id sequence)."""
+    return _make_track(track_id, score=score, source="rectangle",
+                       label="rectangle")
 
 
 def _make_manager() -> TargetManager:
@@ -613,12 +626,200 @@ def test_repr():
     assert "target_count=1" in r
 
 
-def test_tick_noop():
-    """tick does not raise and does not change state."""
+# ---------------------------------------------------------------------------
+# 9b. tick -- 周期性 stale/lost 清扫
+# ---------------------------------------------------------------------------
+
+def test_tick_returns_none_and_marks_stale_active_lost():
+    """tick returns None and transitions a stale ACTIVE target to LOST."""
     mgr = _make_manager()
-    mgr.create_target(track=_make_track(1))
-    mgr.tick(timestamp=1.0)  # should not raise
+    t = mgr.create_target(track=_make_track(1), last_seen=1.0)
+    assert mgr.tick(timestamp=10.0) is None  # age=9 >= stale 5
+    assert t.state == TargetState.LOST
+    # mark_lost refreshes last_seen to the tick timestamp.
+    assert t.last_seen == 10.0
+
+
+def test_tick_below_stale_threshold_keeps_active():
+    """An ACTIVE target younger than stale_threshold is untouched."""
+    mgr = _make_manager()
+    t = mgr.create_target(track=_make_track(1), last_seen=1.0)
+    mgr.tick(timestamp=5.9)  # age=4.9 < 5.0
+    assert t.state == TargetState.ACTIVE
+
+
+def test_tick_boundary_age_equal_stale_threshold_marks_lost():
+    """age == stale_threshold transitions (inclusive >=)."""
+    mgr = _make_manager()
+    t = mgr.create_target(track=_make_track(1), last_seen=1.0)
+    mgr.tick(timestamp=6.0)  # age=5.0 == stale 5.0
+    assert t.state == TargetState.LOST
+
+
+def test_tick_removes_old_lost_and_deletes_from_store():
+    """A LOST target older than removal_threshold is removed + deleted."""
+    mgr = _make_manager()
+    t = mgr.create_target(track=_make_track(1), last_seen=1.0)
+    assert mgr.mark_lost(t.target_id, timestamp=2.0) is True  # last_seen=2.0
+    mgr.tick(timestamp=32.0)  # age=30 >= removal 30
+    assert mgr.target_count == 0
+    assert mgr.get_target(t.target_id) is None
+
+
+def test_tick_boundary_age_equal_removal_threshold_removes():
+    """LOST age == removal_threshold transitions (inclusive >=)."""
+    mgr = _make_manager()
+    t = mgr.create_target(track=_make_track(1), last_seen=1.0)
+    mgr.mark_lost(t.target_id, timestamp=2.0)
+    mgr.tick(timestamp=31.9)  # age=29.9 < 30 -> kept
+    assert t.state == TargetState.LOST
     assert mgr.target_count == 1
+    mgr.tick(timestamp=32.0)  # age=30.0 == 30 -> removed
+    assert mgr.target_count == 0
+
+
+def test_tick_multislot_sweeps_all_slots():
+    """tick sweeps every slot, unlike update_targets (single slot)."""
+    mgr = _make_manager()
+    stale: list[Target] = []
+    for slot in range(4):
+        stale.append(
+            mgr.create_target(
+                track=_make_track(slot + 1), slot_id=slot, last_seen=1.0,
+            )
+        )
+    fresh = mgr.create_target(track=_make_track(9), slot_id=2, last_seen=9.5)
+    mgr.tick(timestamp=10.0)
+    for t in stale:
+        assert t.state == TargetState.LOST
+    assert fresh.state == TargetState.ACTIVE  # age=0.5 < 5
+
+
+def test_tick_ignores_non_positive_timestamp():
+    """timestamp <= 0 performs no transitions."""
+    mgr = _make_manager()
+    t = mgr.create_target(track=_make_track(1), last_seen=1.0)
+    mgr.tick(timestamp=0.0)
+    assert t.state == TargetState.ACTIVE
+    mgr.tick(timestamp=-3.0)
+    assert t.state == TargetState.ACTIVE
+    assert mgr.target_count == 1
+
+
+def test_tick_does_not_touch_locked():
+    """LOCKED targets are never swept, however old."""
+    mgr = _make_manager()
+    t = mgr.create_target(track=_make_track(1), last_seen=1.0)
+    assert mgr.lock_target(t.target_id) is True
+    mgr.tick(timestamp=1000.0)
+    assert t.state == TargetState.LOCKED
+    assert mgr.target_count == 1
+
+
+def test_tick_repeated_calls_are_idempotent():
+    """Repeated ticks do not re-fire transitions or remove too early."""
+    mgr = _make_manager()
+    t = mgr.create_target(track=_make_track(1), last_seen=1.0)
+    mgr.tick(timestamp=10.0)   # -> LOST, last_seen refreshed to 10.0
+    assert t.state == TargetState.LOST
+    mgr.tick(timestamp=10.0)   # same ts: age=0, nothing happens
+    mgr.tick(timestamp=39.9)   # age=29.9 < 30: still LOST
+    assert t.state == TargetState.LOST
+    assert mgr.target_count == 1
+    mgr.tick(timestamp=40.0)   # age=30 >= 30: removed
+    assert mgr.target_count == 0
+    mgr.tick(timestamp=40.0)   # store empty: no-op, no raise
+    assert mgr.target_count == 0
+
+
+def test_tick_custom_thresholds():
+    """tick honours caller-supplied stale/removal thresholds."""
+    mgr = _make_manager()
+    t = mgr.create_target(track=_make_track(1), last_seen=1.0)
+    mgr.tick(timestamp=2.0, stale_threshold=1.0)  # age=1 >= 1 -> LOST
+    assert t.state == TargetState.LOST
+    # mark_lost refreshed last_seen to 2.0, so age is measured from there.
+    mgr.tick(timestamp=5.0, removal_threshold=3.0)  # age=3 >= 3 -> removed
+    assert mgr.target_count == 0
+
+
+def test_tick_interleaved_with_update_targets():
+    """tick and update_targets compose: sweep, recover, sweep again."""
+    mgr = _make_manager()
+    counts = mgr.update_targets([_make_track(1)], timestamp=1.0)
+    assert counts["created"] == 1
+    t = mgr.get_all_targets()[0]
+
+    mgr.tick(timestamp=10.0)  # age=9 -> LOST
+    assert t.state == TargetState.LOST
+
+    counts = mgr.update_targets([_make_track(1)], timestamp=11.0)
+    assert counts["recovered"] == 1
+    assert t.state == TargetState.ACTIVE
+    assert t.last_seen == 11.0
+
+    mgr.tick(timestamp=12.0)  # age=1 < 5: stays ACTIVE
+    assert t.state == TargetState.ACTIVE
+    mgr.tick(timestamp=16.0)  # age=5 >= 5: LOST again
+    assert t.state == TargetState.LOST
+
+
+def test_tick_active_slot_ids_protects_listed_slots():
+    """N1：active_slot_ids 中的 slot 不被 tick 清扫，其余 slot 照常。"""
+    mgr = _make_manager()
+    protected = mgr.create_target(
+        track=_make_track(1), slot_id=0, last_seen=1.0,
+    )
+    swept = mgr.create_target(
+        track=_make_track(2), slot_id=1, last_seen=1.0,
+    )
+    mgr.tick(timestamp=10.0, active_slot_ids={0})
+    assert protected.state == TargetState.ACTIVE   # 活跃 slot：跳过
+    assert protected.last_seen == 1.0              # last_seen 未被回写
+    assert swept.state == TargetState.LOST         # 非活跃 slot：正常清扫
+    assert swept.last_seen == 10.0
+
+
+def test_tick_active_slot_ids_empty_set_sweeps_all():
+    """N1：空集合 = 没有活跃 slot，行为与默认一致（全 slot 清扫）。"""
+    mgr = _make_manager()
+    t0 = mgr.create_target(track=_make_track(1), slot_id=0, last_seen=1.0)
+    t1 = mgr.create_target(track=_make_track(2), slot_id=1, last_seen=1.0)
+    mgr.tick(timestamp=10.0, active_slot_ids=set())
+    assert t0.state == TargetState.LOST
+    assert t1.state == TargetState.LOST
+
+
+def test_tick_active_slot_ids_none_default_sweeps_all():
+    """N1 向后兼容：不传 active_slot_ids（None）保持原有全 slot 行为。"""
+    mgr = _make_manager()
+    t0 = mgr.create_target(track=_make_track(1), slot_id=0, last_seen=1.0)
+    t1 = mgr.create_target(track=_make_track(2), slot_id=1, last_seen=1.0)
+    mgr.tick(timestamp=10.0, active_slot_ids=None)
+    assert t0.state == TargetState.LOST
+    assert t1.state == TargetState.LOST
+
+
+def test_tick_active_slot_ids_accepts_any_collection():
+    """N1：active_slot_ids 接受任意 Collection（list/frozenset 均可）。"""
+    mgr = _make_manager()
+    t = mgr.create_target(track=_make_track(1), slot_id=0, last_seen=1.0)
+    mgr.tick(timestamp=10.0, active_slot_ids=[0])
+    assert t.state == TargetState.ACTIVE
+    mgr.tick(timestamp=10.0, active_slot_ids=frozenset({0}))
+    assert t.state == TargetState.ACTIVE
+
+
+def test_tick_active_slot_ids_protects_lost_from_removal():
+    """N1：活跃 slot 的 LOST 目标同样不被 tick 删除（等恢复）。"""
+    mgr = _make_manager()
+    t = mgr.create_target(track=_make_track(1), slot_id=0, last_seen=1.0)
+    assert mgr.mark_lost(t.target_id, timestamp=2.0) is True
+    mgr.tick(timestamp=1000.0, active_slot_ids={0})
+    assert mgr.get_target(t.target_id) is not None
+    assert t.state == TargetState.LOST
+    mgr.tick(timestamp=1000.0, active_slot_ids=set())
+    assert mgr.get_target(t.target_id) is None
 
 
 # ---------------------------------------------------------------------------
@@ -917,6 +1118,249 @@ def test_detections_to_tracks_empty():
     """detections_to_tracks 对空列表返回空列表。"""
     from visioncore.target_manager import detections_to_tracks
     assert detections_to_tracks([]) == []
+
+
+# ---------------------------------------------------------------------------
+# 14. source 命名空间隔离（F1 结构修复）
+# ---------------------------------------------------------------------------
+
+def test_track_and_target_source_default():
+    """Track / Target 的 source 默认 'tracker'，且可显式指定。"""
+    tr = _make_track(1)
+    assert tr.source == "tracker"
+    tr2 = _make_track(1, source="rectangle")
+    assert tr2.source == "rectangle"
+    mgr = _make_manager()
+    t = mgr.create_target(track=tr)
+    assert t.source == "tracker"
+
+
+def test_create_target_derives_source_from_track():
+    """create_target 未显式给 source 时从 track.source 派生（不改写 track）。"""
+    mgr = _make_manager()
+    rect = _make_rect_track(1)
+    t = mgr.create_target(track=rect)
+    assert t.source == "rectangle"
+    assert rect.source == "rectangle"  # N3：调用方 track 不被就地修改
+    # 显式 source 与 track.source 一致：允许，且 track 保持不变
+    tr2 = _make_track(2)
+    t2 = mgr.create_target(track=tr2, source="tracker")
+    assert t2.source == "tracker"
+    assert tr2.source == "tracker"
+    # track=None 时回退 'tracker'
+    t3 = mgr.create_target(track=None)
+    assert t3.source == "tracker"
+
+
+def test_create_target_inconsistent_source_raises_without_side_effects():
+    """N3：显式 source 与 track.source 不一致 -> ValueError，且零副作用。"""
+    mgr = _make_manager()
+    track = _make_track(1)  # source == "tracker"
+    raised = False
+    try:
+        mgr.create_target(track=track, source="rectangle")
+    except ValueError:
+        raised = True
+    assert raised, "不一致的显式 source 必须抛 ValueError"
+    # 调用方 track 未被就地修改
+    assert track.source == "tracker"
+    # Store 未变：无 Target/Track 不一致残留
+    assert mgr.target_count == 0
+    # id 计数器未被消耗：下一次成功创建仍取 T0001
+    t = mgr.create_target(track=track)
+    assert t.target_id == "S0-T0001"
+    assert t.source == "tracker"
+    assert mgr.target_count == 1
+
+
+def test_create_target_explicit_source_with_none_track():
+    """N3：track=None 时可用显式 source；target 初始 LOST 且不涉及 track。"""
+    mgr = _make_manager()
+    t = mgr.create_target(track=None, source="rectangle")
+    assert t.source == "rectangle"
+    assert t.state == TargetState.LOST
+    assert t.track is None
+    # 默认路径不受影响
+    t2 = mgr.create_target(track=None)
+    assert t2.source == "tracker"
+
+
+def test_same_numeric_id_different_source_coexist():
+    """同 slot 同数值 ID 不同 source：两目标共存且不互相改 track。"""
+    mgr = _make_manager()
+    counts = mgr.update_targets(
+        [_make_track(1), _make_rect_track(1)],
+        timestamp=1.0,
+    )
+    assert counts["created"] == 2
+    assert mgr.target_count == 2
+    by_source = {t.source: t for t in mgr.get_all_targets()}
+    assert set(by_source) == {"tracker", "rectangle"}
+    assert by_source["tracker"].target_id != by_source["rectangle"].target_id
+    assert by_source["tracker"].track.detection.class_name == "person"
+    assert by_source["rectangle"].track.detection.class_name == "rectangle"
+    assert by_source["tracker"].track is not by_source["rectangle"].track
+
+    # 第二帧：两来源各自更新自己的 track（分数变化可区分），互不串写
+    counts2 = mgr.update_targets(
+        [_make_track(1, score=0.7), _make_rect_track(1, score=0.6)],
+        timestamp=2.0,
+    )
+    assert counts2["updated"] == 2
+    assert counts2["created"] == 0
+    assert mgr.target_count == 2
+    by_source = {t.source: t for t in mgr.get_all_targets()}
+    assert by_source["tracker"].track.detection.class_name == "person"
+    assert by_source["tracker"].track.detection.score == 0.7
+    assert by_source["rectangle"].track.detection.class_name == "rectangle"
+    assert by_source["rectangle"].track.detection.score == 0.6
+
+
+def test_same_source_same_id_remains_single_target():
+    """同 source 同 ID 跨帧仍收敛为单一目标（更新而非新建）。"""
+    mgr = _make_manager()
+    mgr.update_targets([_make_track(1)], timestamp=1.0)
+    counts = mgr.update_targets([_make_track(1, score=0.5)], timestamp=2.0)
+    assert counts["updated"] == 1
+    assert counts["created"] == 0
+    assert mgr.target_count == 1
+    # rectangle 源同理
+    mgr2 = _make_manager()
+    mgr2.update_targets([_make_rect_track(1)], timestamp=1.0)
+    counts2 = mgr2.update_targets([_make_rect_track(1, score=0.5)],
+                                  timestamp=2.0)
+    assert counts2["updated"] == 1
+    assert counts2["created"] == 0
+    assert mgr2.target_count == 1
+
+
+def test_rectangle_lost_then_removed_when_only_person_fed():
+    """只有 person 输入时 rectangle 目标按阈值 LOST -> REMOVED。
+
+    F1 回归：修复前 (slot_id, track_id) 键碰撞会让 rectangle 目标被
+    person track "冒名更新"——永远 ACTIVE、last_seen 被持续刷新（冻结）。
+    修复后 rectangle 目标不再被匹配，正常老化：stale 后 LOST（mark_lost
+    将 last_seen 推进到当前帧时间戳，而非冻结在创建时刻），超龄后
+    REMOVED。
+    """
+    mgr = _make_manager()
+    mgr.update_targets([_make_track(1), _make_rect_track(1)], timestamp=1.0)
+    rect = next(t for t in mgr.get_all_targets() if t.source == "rectangle")
+    person = next(t for t in mgr.get_all_targets() if t.source == "tracker")
+    assert rect.last_seen == 1.0
+
+    # t=10：仅 person 输入；rectangle 未匹配且 age=9 >= stale 5 -> LOST
+    counts = mgr.update_targets([_make_track(1)], timestamp=10.0,
+                                stale_threshold=5.0)
+    assert counts["lost"] == 1
+    assert rect.state == TargetState.LOST
+    # last_seen 不冻结：随 LOST 转移推进到当前帧时间戳
+    assert rect.last_seen == 10.0
+    # person 目标不受影响，仍 ACTIVE 且持续更新
+    assert person.state == TargetState.ACTIVE
+    assert person.last_seen == 10.0
+
+    # t=20：rectangle 仍 LOST（age=10 < removal 30），person 不受影响
+    counts2 = mgr.update_targets([_make_track(1)], timestamp=20.0,
+                                 stale_threshold=5.0,
+                                 removal_threshold=30.0)
+    assert counts2["removed"] == 0
+    assert rect.state == TargetState.LOST
+
+    # t=45：rectangle age=35 >= removal 30 -> REMOVED 并删除
+    counts3 = mgr.update_targets([_make_track(1)], timestamp=45.0,
+                                 stale_threshold=5.0,
+                                 removal_threshold=30.0)
+    assert counts3["removed"] == 1
+    assert mgr.get_target(rect.target_id) is None
+    assert person.state == TargetState.ACTIVE
+    assert mgr.target_count == 1
+
+
+def test_create_target_id_default_output_unchanged():
+    """create_target_id 默认输出与历史格式逐字节一致（向后兼容）。"""
+    from visioncore.target_manager import create_target_id
+    assert create_target_id(0, 1) == "S0-T0001"
+    assert create_target_id(0, 1, source="tracker") == "S0-T0001"
+    assert create_target_id(3, 99) == "S3-T0099"
+
+
+def test_create_target_id_namespaced_for_non_default_source():
+    """非默认 source 获得清晰稳定的独立命名空间，绝不与默认输出同名。"""
+    from visioncore.target_manager import create_target_id
+    rid = create_target_id(0, 1, source="rectangle")
+    assert rid == "S0-rectangle-T0001"
+    assert rid != create_target_id(0, 1)
+    assert create_target_id(2, 7, source="rectangle") == "S2-rectangle-T0007"
+    # 稳定：同样输入永远同样输出
+    assert create_target_id(0, 1, source="rectangle") == rid
+
+
+def test_track_to_target_source_and_default_id_compat():
+    """track_to_target：默认 source 的 ID 兼容历史；非默认 source 不撞名。"""
+    from visioncore.target_manager import track_to_target
+    person = track_to_target(_make_track(7), slot_id=0)
+    assert person.target_id == "S0-T0007"  # 历史格式不变
+    assert person.source == "tracker"
+
+    rect = track_to_target(_make_rect_track(7), slot_id=0)
+    assert rect.target_id == "S0-rectangle-T0007"
+    assert rect.source == "rectangle"
+    # Fake person track_id=7 + Fake rectangle track_id=7 也无状态隔离
+    assert rect.target_id != person.target_id
+
+    # 显式 target_id 覆盖仍优先
+    override = track_to_target(_make_rect_track(7), slot_id=0,
+                               target_id="custom-id")
+    assert override.target_id == "custom-id"
+    assert override.source == "rectangle"
+
+
+def test_detection_to_track_source_resolution():
+    """detection_to_track：显式 track_source/source 与 label 回退推导。"""
+    from visioncore.target_manager import detection_to_track
+
+    base = {"track_id": 1, "x1": 0.1, "y1": 0.1, "x2": 0.2, "y2": 0.2,
+            "confidence": 0.9, "class_id": 0}
+
+    # label 回退：rectangle -> "rectangle"
+    rect = detection_to_track({**base, "label": "rectangle"})
+    assert rect is not None and rect.source == "rectangle"
+
+    # 其余 label 默认 tracker
+    person = detection_to_track({**base, "label": "person"})
+    assert person is not None and person.source == "tracker"
+    obb = detection_to_track({**base, "label": "obb"})
+    assert obb is not None and obb.source == "tracker"
+
+    # 显式 track_source 最高优先（可覆盖 label 回退）
+    explicit = detection_to_track(
+        {**base, "label": "rectangle", "track_source": "tracker"})
+    assert explicit is not None and explicit.source == "tracker"
+
+    # 显式 source 次优先（生产 dict 无 bare "source" 键，无冲突）
+    explicit2 = detection_to_track({**base, "label": "person",
+                                    "source": "hand_roi"})
+    assert explicit2 is not None and explicit2.source == "hand_roi"
+
+    # track_source 优先于 source
+    both = detection_to_track({**base, "track_source": "a", "source": "b"})
+    assert both is not None and both.source == "a"
+
+
+def test_detections_to_tracks_propagates_source():
+    """detections_to_tracks 批量转换保留每个 track 的 source。"""
+    from visioncore.target_manager import detections_to_tracks
+    dets = [
+        {"track_id": 1, "x1": 0, "y1": 0, "x2": 0.1, "y2": 0.1,
+         "confidence": 0.9, "class_id": 0, "label": "person"},
+        {"track_id": 1, "x1": 0.5, "y1": 0.5, "x2": 0.6, "y2": 0.6,
+         "confidence": 0.8, "class_id": 80, "label": "rectangle"},
+    ]
+    tracks = detections_to_tracks(dets)
+    assert len(tracks) == 2
+    assert [t.track_id for t in tracks] == [1, 1]  # 数值相同
+    assert [t.source for t in tracks] == ["tracker", "rectangle"]
 
 
 # ---------------------------------------------------------------------------
