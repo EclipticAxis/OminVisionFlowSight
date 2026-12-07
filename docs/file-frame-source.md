@@ -1,8 +1,8 @@
 # FileFrameSource 与录像回放契约
 
-> **版本**：1.2.1（2026-12-07）<br>
+> **版本**：1.2.2（2026-12-07）<br>
 > **范围**：`visioncore/source/file_source.py`、`visioncore/source/__init__.py`、`tests/test_file_frame_source.py`、`tests/test_file_source_replay_integration.py`、`docs/inferworker-pipeline-parity.md`、`PROJECT_BIBLE.md`<br>
-> **状态**：1.1.0 已合入 main（PR #37 → `c57f17b`）；1.2.x 位于草稿 PR #38，已验证；源时间仅作元数据、Worker 拥有调度相位，全套件 1823 项通过、1 项跳过（2026-12-07）
+> **状态**：1.1.0 已合入 main（PR #37 → `c57f17b`）；1.2.x 位于草稿 PR #38，已验证；submitted_ts 单时间基准与兼容实现已收敛，全套件 1832 项通过、1 项跳过（2026-12-07）
 
 ## 目标与背景
 
@@ -67,6 +67,7 @@ VisionCore 的 FrameSource 已有统一生命周期和 Dummy 实现，但缺少�
   阶段速度估计；未来使用帧间 dt 时必须单独定义物理时间语义。
 - 源 timestamp 仅作元数据；TargetManager.last_seen 始终使用 Worker 到达时的
   monotonic。FileFrameSource 重开会重置源编号，但 Worker 调度相位连续。
+  submitted_ts 同时负责 latency，不再保留 arrival_ts 冗余副本。
 - 真实视频仅在小 MJPG 用例中验证 BGR→RGB 与回绕；编码器不可用时明确跳过，
   不影响确定性 NPZ 主路径。
 

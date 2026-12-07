@@ -7,8 +7,9 @@ RectangleTracker / TargetManager），验证 CoreFrame 入口与裸 submit_frame
     - source_frame_id / source_ts / source_id 精确传播（Legacy 与
       Pipeline 双模式同断言）；
     - Pipeline 内部源身份（ctx.frame.source_id / timestamp）；
-    - latency_ms 以到达时刻（arrival_ts, time.monotonic 域）为基准，
-      与源时间 frame.timestamp 无关；
+    - latency_ms 以到达时刻（submitted_ts, time.monotonic 域）为基准，
+      与源时间 frame.timestamp 无关（NEW-1：arrival_ts 已整体移除，
+      submitted_ts 是两条入口统一的到达 monotonic）；
     - stride=2 跳帧复用上一命中帧的旧 dict（行为不变）；
     - 同 slot 混用 CoreFrame / 裸数组后，裸帧检测无 source_id 残留；
     - throttle 只看到达时刻，极老 / 未来 frame.timestamp 不影响节流；
@@ -150,8 +151,9 @@ def test_core_frame_source_marks_propagate(qapp, monkeypatch, pipeline_enabled):
         assert det["source_frame_id"] == 7
         assert det["source_ts"] == ts_src
         assert det["source_id"] == "camA"
-        # latency 用到达时刻：arrival ~= ts_src + 10s，故远小于 10s；
-        # 若误用 submitted_ts，latency 将 >= 10000ms。
+        # latency 以 submitted_ts（到达 monotonic）为基准：到达时刻距
+        # 处理完成仅毫秒级，故远小于 10s；若误用源时间 ts_src（now-10s），
+        # latency 将 >= 10000ms。
         assert 0.0 <= det["latency_ms"] < 5000.0, det["latency_ms"]
 
 
@@ -296,6 +298,11 @@ def test_mixed_core_then_bare_array_leaves_no_source_id(qapp, monkeypatch):
             assert "source_id" not in det
             # 旧 schema 标记不变
             assert det["source_frame_id"] == 2  # Worker 拥有调度序号（1 -> 2）
+            # 裸数组帧没有独立源时间戳：det["source_ts"] 回退为 submitted_ts
+            # （Worker 到达 monotonic），即采集侧的源时间语义（到达即源时
+            # 间），与 CoreFrame 入口保留 frame.timestamp 的分工不同——这是
+            # 定义行为而非 bug；latency 与 TargetManager.last_seen 共用同一
+            # 到达基准。
             assert "source_ts" in det and "latency_ms" in det
     finally:
         w.stop()
@@ -418,6 +425,131 @@ def test_source_reopen_does_not_reset_worker_phase(qapp, monkeypatch):
         w.wait(3000)
 
 
+# ======================================================================
+# 8. S1：invoke_with_frame_context 兼容矩阵（NEW-2 单一实现）
+# ======================================================================
+
+
+def test_frame_context_single_implementation_alias():
+    """NEW-2：ai.inference 的别名与 stage 使用的实现是同一函数对象。"""
+    import ai.inference as inference_mod
+    from visioncore.pipeline.frame_context import invoke_with_frame_context
+    from visioncore.pipeline.stages.inferworker_postprocess_stage import (
+        InferWorkerSharedPostprocessStage,
+    )
+    import inspect as _inspect
+
+    assert inference_mod._invoke_with_frame_context is invoke_with_frame_context
+    src = _inspect.getsource(InferWorkerSharedPostprocessStage.process)
+    assert "_invoke_postprocess" not in src
+
+
+def _make_subset_stub(declared):
+    """构造显式声明 ``declared`` 上下文字段（KEYWORD_ONLY）、无 **kwargs 的 stub。
+
+    运行时本身接受 **kwargs（记录实际收到的一切），但
+    ``__signature__`` 只暴露声明的子集——兼容层仅通过
+    ``inspect.signature`` 预选 kwarg，这精确模拟"只接受某子集"的旧签名
+    替身；若兼容层多传任何未声明的上下文字段，记录会暴露它。
+    """
+    import inspect as _inspect
+
+    parameters = [
+        _inspect.Parameter("a", _inspect.Parameter.POSITIONAL_OR_KEYWORD),
+        _inspect.Parameter("b", _inspect.Parameter.POSITIONAL_OR_KEYWORD),
+    ] + [
+        _inspect.Parameter(name, _inspect.Parameter.KEYWORD_ONLY, default=None)
+        for name in declared
+    ]
+    calls = []
+
+    def _stub(a, b, **kwargs):
+        calls.append((a, b, dict(kwargs)))
+        return "stub-result"
+
+    _stub.__signature__ = _inspect.Signature(parameters)
+    _stub.calls = calls
+    return _stub
+
+
+@pytest.mark.parametrize("declared", [
+    ("source_ts",),
+    ("source_frame_id",),
+    ("source_id",),
+    ("source_ts", "source_frame_id"),
+    ("source_ts", "source_id"),
+    ("source_frame_id", "source_id"),
+])
+def test_frame_context_passes_only_declared_subset(declared):
+    """S1：stub 只收到它声明的上下文字段；无 unexpected keyword；单次执行。"""
+    from visioncore.pipeline.frame_context import (
+        FRAME_CONTEXT_KWARGS,
+        invoke_with_frame_context,
+    )
+
+    stub = _make_subset_stub(declared)
+    context_values = {"source_ts": 10.5, "source_frame_id": 42, "source_id": "camS"}
+    result = invoke_with_frame_context(
+        stub, 1, 2,
+        source_ts=context_values["source_ts"],
+        source_frame_id=context_values["source_frame_id"],
+        source_id=context_values["source_id"],
+        extra="kept",
+    )
+    assert result == "stub-result"
+    assert len(stub.calls) == 1, "函数体必须恰好执行一次（无 TypeError 重试）"
+    a, b, kw = stub.calls[0]
+    assert (a, b) == (1, 2)
+    expected = {name: context_values[name] for name in declared}
+    assert kw == {**expected, "extra": "kept"}, kw
+    # 未声明的上下文字段一个都不许多传（否则旧签名替身会
+    # unexpected keyword argument）。
+    for name in FRAME_CONTEXT_KWARGS:
+        if name not in declared:
+            assert name not in kw, f"未声明的 {name} 不应下发"
+
+
+def test_frame_context_full_kwargs_stub_receives_all_context():
+    """S1：声明 **kwargs 的 stub 接收全部三个上下文字段，且恰好执行一次。"""
+    from visioncore.pipeline.frame_context import invoke_with_frame_context
+
+    calls = []
+
+    def _stub(a, b, **kwargs):
+        calls.append((a, b, dict(kwargs)))
+        return "full-result"
+
+    result = invoke_with_frame_context(
+        _stub, 1, 2, source_ts=1.5, source_frame_id=9, source_id="camK",
+    )
+    assert result == "full-result"
+    assert len(calls) == 1
+    a, b, kw = calls[0]
+    assert (a, b) == (1, 2)
+    assert kw == {"source_ts": 1.5, "source_frame_id": 9, "source_id": "camK"}
+
+
+def test_frame_context_zero_field_stub_uses_legacy_call():
+    """S1：一个上下文字段都不声明的 stub 走旧调用，上下文字键全部不下发。
+
+    该 stub 无 **kwargs：兼容层若误传任何上下文字段，这里会立刻
+    TypeError（unexpected keyword argument）。
+    """
+    from visioncore.pipeline.frame_context import invoke_with_frame_context
+
+    calls = []
+
+    def _stub(a, b):  # 无 **kwargs
+        calls.append((a, b))
+        return "legacy-result"
+
+    result = invoke_with_frame_context(
+        _stub, 1, 2, source_ts=1.5, source_frame_id=9, source_id="camZ",
+    )
+    assert result == "legacy-result"
+    assert calls == [(1, 2)]
+
+
 def test_invoke_frame_context_internal_type_error_runs_once():
     """内部 TypeError 不得被兼容层吞掉或引发第二次函数体执行。"""
     from ai.inference import _invoke_with_frame_context
@@ -425,14 +557,12 @@ def test_invoke_frame_context_internal_type_error_runs_once():
     calls = []
 
     def _nested_failure(*args, **kwargs):
-        calls.append(args)
+        calls.append((args, kwargs))
         raise TypeError("helper() got an unexpected keyword argument 'source_id'")
 
     with pytest.raises(TypeError, match="unexpected keyword argument"):
-        _invoke_with_frame_context(
-            _nested_failure, 1, 2, arrival_ts=3.0, source_id="camX",
-        )
-    assert len(calls) == 1
+        _invoke_with_frame_context(_nested_failure, 1, 2, source_id="camX")
+    assert len(calls) == 1, "内部 TypeError 原样传播且函数体只执行一次"
 
 
 def test_mixed_core_skip_then_bare_hit_source_id_semantics(qapp, monkeypatch):

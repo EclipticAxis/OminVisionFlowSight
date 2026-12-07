@@ -1,8 +1,8 @@
 # InferWorker Legacy 行为基线与 Pipeline 对拍契约
 
-> **版本**：0.7.1（2026-12-07）
+> **版本**：0.7.2（2026-12-07）
 > **范围**：0.5.x 既有文件 + `visioncore/source/file_source.py`、`tests/test_file_frame_source.py`、`tests/test_file_source_replay_integration.py`、`docs/file-frame-source.md`、`docs/inferworker-pipeline-parity.md`（本文件）、`PROJECT_BIBLE.md`；不改 `ai/tracker.py`、`rust/`
-> **状态**：0.6.x 已合入 main（PR #37 → `c57f17b`）；0.7.x 位于草稿 PR #38，已验证；0.7.1 生命周期时钟与调度相位 review 收口完成，联合相关 210 项通过，全套件 1823 项通过、1 项跳过（2026-12-07）
+> **状态**：0.6.x 已合入 main（PR #37 → `c57f17b`）；0.7.x 位于草稿 PR #38，已验证；0.7.2 冗余时间与兼容层收敛完成，联合相关 219 项通过，全套件 1832 项通过、1 项跳过（2026-12-07）
 
 ## 目标与背景
 
@@ -376,14 +376,19 @@ CaptureStage 把 FrameSource 的 CoreFrame 放入 PipelineContext，同时写入
 `capture.source_id` 与 `capture.eof`。EOF 是正常断流信号，不关闭源、不抛
 异常，也不让 health_check 失效。
 
-`submit_core_frame` 分离三类时钟/编号语义：
+`submit_core_frame` 分离三类时钟/编号语义（0.7.2 收敛后）：
 
-- 到达时的 `time.monotonic()` → `submitted_ts/arrival_ts`，用于
-  PipelineContext、TargetManager.last_seen、throttle 和 latency；
+- 到达时的 `time.monotonic()` → `submitted_ts`，用于 PipelineContext、
+  TargetManager.last_seen、throttle 和 latency；不再保留 arrival_ts 副本；
 - `frame.timestamp` → `source_ts`，只作检测/Pipeline 内部元数据，禁止进入
   last_seen 或 stale/removal；
 - Worker 自增 `frame_id` 决定 stride；源 `frame_id` 仅作 source_frame_id
   溯源，源重开不得重置 Worker 相位。
+
+裸数组没有外部源时间戳，其 `det.source_ts` 就是采集到达 monotonic；
+CoreFrame 则使用调用方提供的源域，这是明确的入口差异。旧插桩统一由
+`visioncore.pipeline.frame_context.invoke_with_frame_context` 按实际签名
+逐字段传参，零/单/多字段 stub 均不得收到未声明 kwarg。
 
 因此回放源时间与处理延迟不再混用。CoreFrame 入口还保留源 frame_id 和
 source_id；裸数组入口继续自增 frame_id、使用到达时刻且不新增 source_id 键。
