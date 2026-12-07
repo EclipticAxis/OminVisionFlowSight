@@ -20,7 +20,7 @@ FrameSource
   → CaptureStage.process
       context.frame / context.timestamp / capture.* metadata
   → InferWorker.submit_core_frame
-      frame_id + submitted_ts + source_id + arrival_ts
+      Worker frame_id + submitted_ts + source_ts/source_frame_id/source_id
   → Legacy / Pipeline
       detection.source_frame_id / source_ts / source_id
 ```
@@ -42,7 +42,7 @@ FrameSource
 | 裸数组 source_ts | 裸数组没有外部源时间戳，采集源时间就是到达 monotonic；与 CoreFrame 的自定义源域是明确的入口差异 |
 | 时钟域 | 生命周期只使用 arrival monotonic；源时间允许 monotonic、wall-clock 或会话相对值，但只能作为元数据，不得参与生命周期 |
 | source_id | Pipeline 使用传入值；表示**检测来源**而非最近 submit 渠道，只有 CoreFrame 来源的检测才写该键 |
-| 裸数组入口 | `submitted_ts=arrival_ts=now`、`source_id=None`；输出结构与 Legacy/Pipeline 旧行为不变 |
+| 裸数组入口 | `submitted_ts=now`，`source_ts/source_frame_id/source_id=None` 并回退到 Worker 值；输出结构与 Legacy/Pipeline 旧行为不变 |
 | 跳帧 | 继续复用上一命中帧检测，predicted/source_frame_id 语义不变 |
 
 ## 测试契约
