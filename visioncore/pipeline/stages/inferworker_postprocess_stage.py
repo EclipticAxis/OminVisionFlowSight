@@ -22,6 +22,7 @@ context types are imported under ``TYPE_CHECKING`` only.
 from __future__ import annotations
 
 import logging
+import inspect
 from typing import TYPE_CHECKING, Any
 
 from visioncore.pipeline.base import PipelineStage
@@ -38,6 +39,29 @@ __all__ = [
 
 
 logger = logging.getLogger(__name__)
+
+
+def _invoke_postprocess(func, /, *args, arrival_ts=None, source_id=None, **kwargs):
+    """Call the worker's shared postprocess with CoreFrame context kwargs.
+
+    Tolerates legacy-signature stand-ins (tests replace the method on the
+    worker instance without the keyword-only ``arrival_ts`` / ``source_id``).
+    ``inspect.signature`` selects the compatible call up front. The function
+    is invoked exactly once; no TypeError-based retry can mask internal
+    failures or repeat side effects.
+    """
+    try:
+        parameters = inspect.signature(func).parameters.values()
+    except (TypeError, ValueError):
+        parameters = ()
+    accepts = any(
+        parameter.kind == inspect.Parameter.VAR_KEYWORD
+        or parameter.name in {"arrival_ts", "source_id"}
+        for parameter in parameters
+    )
+    if accepts:
+        return func(*args, arrival_ts=arrival_ts, source_id=source_id, **kwargs)
+    return func(*args, **kwargs)
 
 
 class InferWorkerSharedPostprocessStage(PipelineStage):
@@ -88,6 +112,7 @@ class InferWorkerSharedPostprocessStage(PipelineStage):
     __slots__ = (
         "_worker", "_slot_id", "_trk_adapter",
         "_frame_id", "_submitted_ts", "_infer_frame", "_original_frame",
+        "_arrival_ts", "_source_id",
         "last_final_dicts", "last_error",
     )
 
@@ -106,6 +131,10 @@ class InferWorkerSharedPostprocessStage(PipelineStage):
         self._submitted_ts: float = 0.0
         self._infer_frame: Any = None
         self._original_frame: Any = None
+        # CoreFrame 入口语义：到达时刻（latency 基准）与源身份。
+        # None 保持旧行为：用 submitted_ts 算 latency、不打 source_id 键。
+        self._arrival_ts: float | None = None
+        self._source_id: str | None = None
         self.last_final_dicts: list[dict] = []
         self.last_error: BaseException | None = None
 
@@ -120,17 +149,29 @@ class InferWorkerSharedPostprocessStage(PipelineStage):
         submitted_ts: float,
         infer_frame: Any,
         original_frame: Any,
+        arrival_ts: float | None = None,
+        source_id: str | None = None,
     ) -> None:
-        """Set the current frame's identifiers and images before a run."""
+        """Set the current frame's identifiers and images before a run.
+
+        ``arrival_ts`` (frame arrival on the ``time.monotonic`` domain) is
+        the latency baseline; ``None`` keeps the legacy behaviour of using
+        ``submitted_ts``. ``source_id`` is the CoreFrame source identity;
+        ``None`` keeps the legacy schema (no ``source_id`` key on detections).
+        """
         self._frame_id = frame_id
         self._submitted_ts = submitted_ts
         self._infer_frame = infer_frame
         self._original_frame = original_frame
+        self._arrival_ts = arrival_ts
+        self._source_id = source_id
 
     def reset_frame_state(self) -> None:
         """Clear per-frame outputs / error marker (runtime reuse contract)."""
         self.last_final_dicts = []
         self.last_error = None
+        self._arrival_ts = None
+        self._source_id = None
 
     # ------------------------------------------------------------------
     # PipelineStage lifecycle
@@ -153,7 +194,8 @@ class InferWorkerSharedPostprocessStage(PipelineStage):
         """
         tracked: list[dict] = self._trk_adapter.last_tracked_dicts
         try:
-            final: list[dict] = self._worker._postprocess_slot_detections(
+            final: list[dict] = _invoke_postprocess(
+                self._worker._postprocess_slot_detections,
                 self._slot_id,
                 self._frame_id,
                 self._submitted_ts,
@@ -161,6 +203,8 @@ class InferWorkerSharedPostprocessStage(PipelineStage):
                 self._infer_frame,
                 self._original_frame,
                 mode="pipeline",
+                arrival_ts=self._arrival_ts,
+                source_id=self._source_id,
             )
         except Exception as exc:
             # Mark the failure origin: _run_pipeline_mode re-raises it

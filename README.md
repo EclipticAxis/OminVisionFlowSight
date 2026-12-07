@@ -60,7 +60,7 @@
 - 🔌 **可扩展流水线（VisionCore）**：模块化 Pipeline / Stage 体系，内置去噪、检测、跟踪、目标状态、重检、事件等阶段，支持插件注册（Plugin Registry）、影子（Shadow）旁路验证与 NPZ/视频文件回放，可在不影响主链路的情况下逐步重构。
 - 📡 **事件总线与协议发布**：Qt 信号槽解耦的 EventBus 贯通采集 / 推理 / GUI / 录制线程；支持 JSON / CBOR 序列化，提供 UDP、Console 等适配器将目标状态对外发布。
 - 🖥️ **专业暗色 GUI**：Fusion 风格 + 动画系统的深色主题界面，支持多相机网格布局、启动画面、设置对话框与大量功能开关。
-- 🧪 **完善的测试**：`tests/` 下 1787 个 pytest 通过用例（另 1 项跳过），覆盖流水线各阶段、真实图像与文件回放双模式集成、序列化、事件总线、跟踪器行为快照与 Python/Rust 等价性。
+- 🧪 **完善的测试**：`tests/` 下 1816 个 pytest 通过用例（另 1 项跳过），覆盖流水线各阶段、真实图像与文件回放双模式集成、序列化、事件总线、跟踪器行为快照与 Python/Rust 等价性。
 
 > 提示：手部手势代码使用 MediaPipe 旧式 Solutions API，依赖版本限定为 `mediapipe>=0.10.14,<0.10.15`；当前验证的 0.10.35 与 1.0.1 已移除该 API，升级前需先迁移至 Tasks API。
 
@@ -211,7 +211,10 @@ OminVisionFlowSight/
 先安装开发依赖（含 pytest 与 Rust 扩展构建用 maturin）：`pip install -r requirements-dev.txt`。
 
 ```bash
-pytest tests/                                          # 全部用例（1787 通过，1 跳过）
+pytest tests/                                          # 全部用例（1816 通过，1 跳过）
+pytest tests/test_capture_stage.py                     # CaptureStage 生命周期与 EOF（13 例）
+pytest tests/test_core_frame_submission.py             # CoreFrame 入口与兼容契约（14 例）
+pytest tests/test_core_frame_replay_integration.py     # 文件信封双模式回放（2 例）
 pytest tests/test_file_frame_source.py                 # FileFrameSource NPZ/视频/生命周期（33 例）
 pytest tests/test_file_source_replay_integration.py    # 文件回放双 slot / 跳帧 / 断流（3 例）
 pytest tests/test_hand_gesture_recognizer.py           # MediaPipe Hands API / 数组布局兼容性（8 例）
@@ -225,14 +228,14 @@ python benchmark/benchmark_tracker_rust.py             # 跟踪器性能基准�
 python tools/check_markdown_fences.py                 # Markdown 围栏配对检查（CI markdown-fences 同源）
 ```
 
-> 说明：全套件 1787 项通过、1 项跳过（2026-12-07）。架构守护用例通过 `tests/_runtime_checks.py` 在子进程中检查 import 副作用，并使用 UTF-8 避免 Windows 中文区域编码影响。
+> 说明：全套件 1816 项通过、1 项跳过（2026-12-07）。架构守护用例通过 `tests/_runtime_checks.py` 在子进程中检查 import 副作用，并使用 UTF-8 避免 Windows 中文区域编码影响。
 
 ## 文档
 
 `docs/` 与 `architecture/` 收录了完整的演进文档，精选入口：
 
 - **架构与规划**：[战略路线图](./docs/strategic-roadmap.md)、[VisionCore 流水线基础](./docs/pipeline-foundation.md)、[SentinelTrack 2.0 架构蓝图](./docs/sentineltrack-2.0-architecture-blueprint.md)
-- **VisionCore 当前契约**：[Legacy/Pipeline 对拍](./docs/inferworker-pipeline-parity.md)、[FileFrameSource 与录像回放](./docs/file-frame-source.md)、[Target 跨来源命名空间](./docs/target-track-source.md)、[TargetManager 周期清理](./docs/targetmanager-tick.md)、[StatePublisher](./docs/state-publisher.md)
+- **VisionCore 当前契约**：[Legacy/Pipeline 对拍](./docs/inferworker-pipeline-parity.md)、[CaptureStage 与 CoreFrame](./docs/capture-stage.md)、[FileFrameSource 与录像回放](./docs/file-frame-source.md)、[Target 跨来源命名空间](./docs/target-track-source.md)、[TargetManager 周期清理](./docs/targetmanager-tick.md)、[StatePublisher](./docs/state-publisher.md)
 - **跟踪与滤波**：[预测输出门控与轨迹生命周期](./docs/prediction-output-gating.md)、[MCUKF IRLS 修复契约](./docs/mcukf-irls-correction.md)、[MCUKF / Manifold UKF 方案](./docs/mcukf-manifold-ukf-plan.md)、[AUTO 自适应滤波](./docs/auto-filter-adaptive-plan.md)、[跟踪阶段](./docs/tracker-stage.md)、[Rust 内核设计契约](./docs/rust-tracker-core.md)、[Rust 构建说明](./rust/omintrack/README.md)
 - **识别运行时**：[MediaPipe Hands 兼容性约束](./docs/mediapipe-hands-compatibility.md)
 - **运行与维护**：[运行时元数据与启动脚本维护](./docs/runtime-maintenance.md)、[Markdown 围栏配对检查](./docs/markdown-fence-check.md)
