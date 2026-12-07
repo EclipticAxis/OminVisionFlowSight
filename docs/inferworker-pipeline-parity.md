@@ -1,8 +1,8 @@
 # InferWorker Legacy 行为基线与 Pipeline 对拍契约
 
-> **版本**：0.5.2（2026-12-06）
-> **范围**：`tests/test_inferworker_pipeline_contract.py`、`tests/test_inferworker_real_frame_integration.py`、`visioncore/pipeline/adapters.py`、`visioncore/pipeline/stages/inferworker_postprocess_stage.py`、`ai/inference.py`（InferWorker）、`tests/test_inferworker_migration.py`、`tests/test_inferworker_resilience.py`、`docs/inferworker-pipeline-parity.md`（本文件）、`docs/target-track-source.md`、`PROJECT_BIBLE.md`（§11.2 / §12.2 / §16 同步）；不改 `ai/tracker.py`、`rust/`
-> **状态**：0.4.0 已合入 main（PR #4 → `b4286d3`）；0.5.x 已合入 main（PR #36 → `8e9a0a4`）；0.5.2 断流调度与协议 ID review 收口完成，本轮扩展专项 409 项、全套件 1751 项通过、1 项跳过（2026-12-06）
+> **版本**：0.6.1（2026-12-07）
+> **范围**：0.5.x 既有文件 + `visioncore/source/file_source.py`、`tests/test_file_frame_source.py`、`tests/test_file_source_replay_integration.py`、`docs/file-frame-source.md`、`docs/inferworker-pipeline-parity.md`（本文件）、`PROJECT_BIBLE.md`；不改 `ai/tracker.py`、`rust/`
+> **状态**：0.5.x 已合入 main（PR #36 → `8e9a0a4`）；0.6.x 位于草稿 PR #37，已验证；0.6.1 NPZ review 收口完成，相关 91 项通过，全套件 1787 项通过、1 项跳过（2026-12-07）
 
 ## 目标与背景
 
@@ -42,6 +42,14 @@ VisionCore Pipeline（C8）正在逐里程碑迁移 Legacy 推理路径。迁移
 - **0.5.2 review 收口**：周期 tick 只接管已断流 slot，活跃 slot 继续由
   帧 submitted_ts 驱动，消除高处理延迟下的 lost/recovered 抖动；
   协议 StatePublisher 同步接受带 source 的 Target ID。
+
+- **0.6.0 文件回放**：新增 FileFrameSource（NPZ RGB 序列与常见视频），
+  用磁盘文件驱动双 slot、stride=2 的 Legacy/Pipeline 对拍，并覆盖单路
+  EOF 不影响另一路、跳帧和真实 tick 断流。
+
+- **0.6.1 NPZ 加固**：非 NpzFile 负载统一 FrameSourceError，清理不再掩盖
+  原始错误；数组物化后立即关闭句柄。回放仍只验证 CoreFrame.image 进入
+  Worker，源 frame_id/timestamp/source_id 的 Pipeline 传播不在本阶段。
 
 **明确边界**：0.1.0–0.4.0 是 `_process_slot_frame` 级单元契约 + run 级
 单写契约；0.5.0 扩展到真实图像内容驱动的 run 级集成，但仍**不是**
@@ -327,8 +335,32 @@ track_id，仍只供 GUI / detection_ready 使用。
 - ROI redetect 回调、TargetStage `updated` 单写标志、retirement 与
   shutdown 语义保持原契约。
 
-本版仍未覆盖真实 YOLO 模型、真实摄像头、多 slot 并发、跳帧预测或
-MainWindow 绘制；这些不能被上述 5 项真实图像集成测试替代。
+0.5.0 未覆盖真实 YOLO、真实摄像头或 MainWindow；多 slot 与跳帧由
+0.6.0 文件回放扩展，但仍不等同于真实并发采集或 MainWindow 绘制。
+
+## 文件回放与多 slot 跳帧（0.6.0）
+
+`tests/test_file_source_replay_integration.py` 使用 `tmp_path` 生成两个
+NPZ 文件，每个文件含 8 帧移动矩形。真实 FileFrameSource 逐帧读取后，
+交错提交到两个 slot；Legacy 与 Pipeline 使用独立 Worker 跑同一对文件。
+
+新增证明：
+
+- 每模式每 slot 各 8 个 `detection_ready`，两 slot 几何与 track 独立；
+- `infer_stride=2` 时首帧无历史可预测，后续命中帧与 predicted 帧符合
+  `source_frame_id`、track_hits 和 predicted_only 契约；
+- 跨模式逐帧检测、TargetManager 终态和生命周期事件一致；
+- slot0 EOF 后 slot1 最后一帧仍正常处理；
+- EOF 后通过真实 tick 将目标推进到 LOST；使用拨后私有活动/观测时钟避免
+  固定等待 5 秒，生命周期实现不做替换；
+- 磁盘 [空白→矩形→空白] 对照中，末帧允许合法的 predicted_only 轨迹，
+  不把预测误判为新的轮廓误检。
+
+视频容器另有小 MJPG 用例验证 BGR→RGB、EOF 与 loop 重开；NPZ 是 CI 的
+确定性主路径。此阶段仍不覆盖 CameraFrameSource、真实 YOLO 或 MainWindow。
+回放 harness 仅将 `CoreFrame.image` 传给 `submit_frame(np.ndarray)`，Worker
+自行生成 frame_id 和 submitted_ts；因此本层验证的是“文件读取 + Worker
+双模式行为”，不是源 Frame 信封进入 Pipeline 的身份/时序传播。
 
 ## 维护指南
 
@@ -380,6 +412,7 @@ MainWindow 绘制；这些不能被上述 5 项真实图像集成测试替代。
 | 边界 | 现状 |
 |------|------|
 | 真实图像 run 级对拍 | 0.5.0 已覆盖：单 slot、矩形链路、Qt 信号、TargetManager 终态与单写 |
+| 文件回放对拍 | 0.6.0 已覆盖：FileFrameSource、双 slot、stride=2、单路 EOF 隔离、真实 tick 断流 |
 | 端到端（采集→推理→显示） | 真实摄像头 / MainWindow 不在本契约范围，缺口仍在 §12.2 |
 | Pipeline 对拍 | 11 scenario × 2 模式全部转绿（契约 #1–#7 + 共享后处理 3 项，#9 slot 信号为 run 级） |
 | TargetManager 单写 | run 级 5 项证明通过（契约 #8） |

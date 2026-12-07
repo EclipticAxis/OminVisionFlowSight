@@ -7,20 +7,21 @@ where :class:`~visioncore.core.frame.Frame` instances come from. A
 (C3) will wrap a source and call ``read()`` to populate
 ``context.frame``.
 
-Scope (Milestone C2 -- FrameSource Abstraction)
------------------------------------------------
-C2 delivers the **contract + one test double + a factory**:
+Scope (C2 abstraction + C2.1 file replay)
+-----------------------------------------
+C2 delivers the **contract + one test double + a factory**; C2.1 adds
+``FileFrameSource`` for deterministic NPZ and video replay:
 
     FrameSource        -- abstract base class (the five-method lifecycle).
     FrameSourceError   -- structured exception for recoverable failures.
     DummyFrameSource   -- configurable test source that emits fixed Frames.
     create_frame_source / register_frame_source -- config-driven factory.
 
-It deliberately does **not** contain:
+The base abstraction deliberately does **not** contain:
 
-* any camera, file, or network I/O (that is C3+, as sibling modules);
+* any camera or network I/O (those remain sibling modules);
 * any numpy or OpenCV capture code in the base class -- concrete sources
-  implement capture, the base only defines the contract;
+  implement capture, and the video backend is lazy-imported;
 * any modification to ``ai/``, ``camera/``, or ``gui/`` -- the existing
   VisionDataPlatform capture stack continues to run unchanged.
 
@@ -61,17 +62,21 @@ Quick start::
 
 Future milestones (C3+)
 -----------------------
-C3 adds real sources (``CameraFrameSource``, ``FileFrameSource``) as
-sibling modules, plus a ``CaptureStage`` that wraps a source and feeds a
+C3 adds real sources as sibling modules. ``FileFrameSource`` (file
+replay, kind ``"file"``) is included below; ``CameraFrameSource`` follows.
+A future ``CaptureStage`` will wrap a source and feed a
 :class:`~visioncore.pipeline.context.PipelineContext`. Each real source
-is the only module that imports its transport library; the factory keeps
-that coupling confined.
+is the only module that imports its transport library -- cv2 is
+lazy-imported inside :meth:`FileFrameSource.open`, never at package import
+-- and the factory keeps that coupling confined.
 """
 
 from __future__ import annotations
 
 from visioncore.source.base import FrameSource, FrameSourceError
 from visioncore.source.dummy_source import DummyFrameSource
+# Importing file_source registers kind "file" with the factory below.
+from visioncore.source.file_source import FileFrameSource
 from visioncore.source.frame_source import (
     available_frame_sources,
     create_frame_source,
@@ -85,6 +90,7 @@ __all__ = [
     "FrameSourceError",
     # ---- Built-in sources ----
     "DummyFrameSource",
+    "FileFrameSource",
     # ---- Factory / registry ----
     "create_frame_source",
     "register_frame_source",
