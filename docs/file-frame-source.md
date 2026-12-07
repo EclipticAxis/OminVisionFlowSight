@@ -1,8 +1,8 @@
 # FileFrameSource 与录像回放契约
 
-> **版本**：1.1.0（2026-12-07）<br>
+> **版本**：1.2.2（2026-12-07）<br>
 > **范围**：`visioncore/source/file_source.py`、`visioncore/source/__init__.py`、`tests/test_file_frame_source.py`、`tests/test_file_source_replay_integration.py`、`docs/inferworker-pipeline-parity.md`、`PROJECT_BIBLE.md`<br>
-> **状态**：已合入 main（PR #37 → `c57f17b`）；1.1.0 NPZ 类型错误与句柄生命周期收口完成，FileFrameSource/回放相关 91 项通过，全套件 1787 项通过、1 项跳过（2026-12-07）
+> **状态**：1.1.0 已合入 main（PR #37 → `c57f17b`）；1.2.x 位于草稿 PR #38，已验证；submitted_ts 单时间基准与兼容实现已收敛，全套件 1832 项通过、1 项跳过（2026-12-07）
 
 ## 目标与背景
 
@@ -58,12 +58,16 @@ VisionCore 的 FrameSource 已有统一生命周期和 Dummy 实现，但缺少�
 - 一个 slot EOF 后另一个 slot 必须继续处理；EOF 断流后由真实 tick 推进
   目标生命周期，不用 fake TargetManager。
 - 时序字段 `source_ts` / `latency_ms` 不参与跨模式逐值比较；观察值必须深拷贝。
-- 回放驱动只把 `CoreFrame.image` 交给 `submit_frame(np.ndarray)`；Worker 另起
-  frame_id/submitted_ts，FileFrameSource 的 frame_id/timestamp/source_id 尚未
-  进入 Pipeline。本阶段不宣称源身份/时序传播已验证，CaptureStage 留待后续。
+- 旧回放驱动只把 `CoreFrame.image` 交给 `submit_frame(np.ndarray)`；Worker
+  另起 frame_id/submitted_ts。CaptureStage/CoreFrame 新路径（见
+  [capture-stage.md](capture-stage.md) 与 parity 0.7.0）用于验证完整信封传播，
+  两种入口的测试边界分别记录，不再把图像回放等同于信封传播。
 - “确定性回放”指文件内容、帧顺序和跨模式输出可比较，不代表两次运行的
   monotonic 时间轴相同。排序兜底 epsilon 只保证 timestamp 递增，不用于本
   阶段速度估计；未来使用帧间 dt 时必须单独定义物理时间语义。
+- 源 timestamp 仅作元数据；TargetManager.last_seen 始终使用 Worker 到达时的
+  monotonic。FileFrameSource 重开会重置源编号，但 Worker 调度相位连续。
+  submitted_ts 同时负责 latency，不再保留 arrival_ts 冗余副本。
 - 真实视频仅在小 MJPG 用例中验证 BGR→RGB 与回绕；编码器不可用时明确跳过，
   不影响确定性 NPZ 主路径。
 

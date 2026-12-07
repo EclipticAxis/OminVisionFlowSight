@@ -25,6 +25,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from visioncore.pipeline.base import PipelineStage
+from visioncore.pipeline.frame_context import invoke_with_frame_context
 from visioncore.target_manager.converters import detections_to_tracks
 
 if TYPE_CHECKING:
@@ -88,6 +89,7 @@ class InferWorkerSharedPostprocessStage(PipelineStage):
     __slots__ = (
         "_worker", "_slot_id", "_trk_adapter",
         "_frame_id", "_submitted_ts", "_infer_frame", "_original_frame",
+        "_source_ts", "_source_frame_id", "_source_id",
         "last_final_dicts", "last_error",
     )
 
@@ -106,6 +108,11 @@ class InferWorkerSharedPostprocessStage(PipelineStage):
         self._submitted_ts: float = 0.0
         self._infer_frame: Any = None
         self._original_frame: Any = None
+        # CoreFrame 源元数据（NEW-1）：submitted_ts 是两条入口统一的到达
+        # monotonic（latency 基准），不再有到达别名；source_* 仅溯源。
+        self._source_ts: float | None = None
+        self._source_frame_id: int | None = None
+        self._source_id: str | None = None
         self.last_final_dicts: list[dict] = []
         self.last_error: BaseException | None = None
 
@@ -120,17 +127,34 @@ class InferWorkerSharedPostprocessStage(PipelineStage):
         submitted_ts: float,
         infer_frame: Any,
         original_frame: Any,
+        source_ts: float | None = None,
+        source_frame_id: int | None = None,
+        source_id: str | None = None,
     ) -> None:
-        """Set the current frame's identifiers and images before a run."""
+        """Set the current frame's identifiers and images before a run.
+
+        ``submitted_ts`` is the single unified ``time.monotonic`` timestamp
+        for both entry paths (latency baseline; NEW-1 removed the redundant
+        second timestamp field). ``source_id`` is the CoreFrame source
+        identity; ``source_ts`` and ``source_frame_id`` are source metadata
+        only and never enter TargetManager lifecycle or inference scheduling.
+        ``None`` keeps the legacy schema (no ``source_id`` key on detections).
+        """
         self._frame_id = frame_id
         self._submitted_ts = submitted_ts
         self._infer_frame = infer_frame
         self._original_frame = original_frame
+        self._source_ts = source_ts
+        self._source_frame_id = source_frame_id
+        self._source_id = source_id
 
     def reset_frame_state(self) -> None:
         """Clear per-frame outputs / error marker (runtime reuse contract)."""
         self.last_final_dicts = []
         self.last_error = None
+        self._source_ts = None
+        self._source_frame_id = None
+        self._source_id = None
 
     # ------------------------------------------------------------------
     # PipelineStage lifecycle
@@ -153,7 +177,8 @@ class InferWorkerSharedPostprocessStage(PipelineStage):
         """
         tracked: list[dict] = self._trk_adapter.last_tracked_dicts
         try:
-            final: list[dict] = self._worker._postprocess_slot_detections(
+            final: list[dict] = invoke_with_frame_context(
+                self._worker._postprocess_slot_detections,
                 self._slot_id,
                 self._frame_id,
                 self._submitted_ts,
@@ -161,6 +186,9 @@ class InferWorkerSharedPostprocessStage(PipelineStage):
                 self._infer_frame,
                 self._original_frame,
                 mode="pipeline",
+                source_ts=self._source_ts,
+                source_frame_id=self._source_frame_id,
+                source_id=self._source_id,
             )
         except Exception as exc:
             # Mark the failure origin: _run_pipeline_mode re-raises it

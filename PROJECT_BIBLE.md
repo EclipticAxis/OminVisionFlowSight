@@ -937,6 +937,8 @@ MainWindow.closeEvent()
 
 | 2026-12-07 | FileFrameSource 与双模式录像回放（[设计](docs/file-frame-source.md) 1.1.0、[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.6.1）：新增 NPZ RGB 序列与常见视频源，统一 RGB、monotonic 时间戳、会话 frame_id、EOF/loop/close/reopen 与工厂注册；NPZ 非 NpzFile 统一 FrameSourceError、数组物化即关句柄；磁盘文件驱动双 slot、stride=2 的 Legacy/Pipeline 对拍，覆盖单路 EOF 隔离、predicted_only、TargetManager 终态与真实 tick 断流；源/回放相关 91 项及全套件 1787 项通过、1 项跳过） | ✅ 已合入 main（PR #37 → `c57f17b`） |
 
+| 2026-12-07 | CaptureStage 与 CoreFrame 信封接缝（[设计](docs/capture-stage.md) 1.2.0、[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.7.2）：CaptureStage 将 FrameSource 的 CoreFrame 写入 PipelineContext 并标记 EOF；新增 `submit_core_frame`，源 frame_id/timestamp/source_id 仅作元数据，Worker 自增 frame_id 决定推理相位，submitted_ts 统一负责 last_seen/throttle/latency，不再保留 arrival_ts 副本；裸数组入口 schema 与行为不变，兼容实现按 stub 实际签名逐字段传参；联合相关测试 219 项及全套件 1832 项通过、1 项跳过） | 🚧 草稿 PR #38（已验证） |
+
 ### 11.3 已知问题
 
 | 问题 | 严重程度 | 状态 |
@@ -965,7 +967,7 @@ MainWindow.closeEvent()
 
 | 问题 | 说明 |
 |------|------|
-| **真实采集/显示端到端测试仍缺失** | FileFrameSource 已支持磁盘文件驱动双 slot、stride=2 的 Legacy/Pipeline 对拍，覆盖单路 EOF 隔离与真实 tick 断流（[parity](docs/inferworker-pipeline-parity.md) 0.6.1、[file source](docs/file-frame-source.md)）；但 CameraFrameSource、真实摄像头、真实 YOLO 模型、真实并发采集与 MainWindow 显示仍未组成端到端测试，不得把文件回放等同于完整采集→显示验证。全套件 1787 项通过、1 项跳过（2026-12-07）。 |
+| **真实采集/显示端到端测试仍缺失** | FileFrameSource 已支持经 CaptureStage→submit_core_frame 传播完整 Frame 信封，双 slot、stride=2 的 Legacy/Pipeline 对拍覆盖源 frame_id/timestamp/source_id、单路 EOF 与真实 tick 断流（[capture stage](docs/capture-stage.md)、[parity](docs/inferworker-pipeline-parity.md) 0.7.2）；但 CameraFrameSource、真实摄像头、真实 YOLO、真实并发采集与 MainWindow 显示仍未组成端到端测试，不得把文件回放等同于完整采集→显示验证。全套件 1832 项通过、1 项跳过（2026-12-07）。 |
 | **无性能回归测试** | A/B 测试协议已设计（`docs/performance-degradation-analysis.md` 4.2 节）但未自动化；跟踪器已有基准脚本（`benchmark/benchmark_tracker_rust.py`） |
 
 ### 12.3 文档层面
@@ -1110,6 +1112,8 @@ if _is_mynew_model(path):
 | `visioncore/core/track.py` + `visioncore/core/target.py` | 推荐 | Track/Target 数据模型与 `source` 命名空间字段 |
 | `visioncore/protocol/publisher/state_publisher.py` | 推荐 | Event→TargetState 桥接；解析默认与带 source 的 Target ID（[契约](docs/state-publisher.md) B6.1） |
 | `visioncore/source/file_source.py` | 推荐 | NPZ/视频 FileFrameSource：RGB、monotonic、会话 frame_id、EOF/loop/资源生命周期（[契约](docs/file-frame-source.md)） |
+| `visioncore/pipeline/stages/capture_stage.py` | 推荐 | FrameSource→PipelineContext 捕获阶段，CoreFrame 与 EOF metadata（[契约](docs/capture-stage.md)） |
+| `tests/test_core_frame_replay_integration.py` | 推荐 | CaptureStage→submit_core_frame 的源 frame_id/timestamp/source_id 精确传播与双模式回放对拍 |
 | `tests/test_file_source_replay_integration.py` | 推荐 | 文件驱动的双 slot、跳帧、Legacy/Pipeline 与断流回放对拍 |
 | `ai/tracker.py` | ✅ | **核心**：DetectionTracker + UKF 族（Python 参考实现） |
 | `ai/tracker_backend.py` | ✅ | **核心**：Rust/Python 双后端适配层 |
@@ -1143,6 +1147,7 @@ if _is_mynew_model(path):
 |------|----------|----------|
 | 添加新检测模型 | `ai/inference.py::_initialize_backend` + `_run_inference` | 模仿 `_is_uhd_model` 模式 |
 | 添加文件采集源 | `visioncore/source/file_source.py` + `visioncore/source/base.py` | 保持 FrameSource 五方法、RGB 与 monotonic 时间戳；用小型 NPZ 做无硬件回放测试 |
+| 接通采集源到 Pipeline | `visioncore/pipeline/stages/capture_stage.py` + `ai/inference.py::submit_core_frame` | submitted_ts 统一为到达 monotonic，负责 last_seen/throttle/latency；source_ts 仅作元数据；裸数组入口不得新增 source_id 键 |
 | 修改跟踪算法 | `rust/omintrack/src/tracker.rs` + `ai/tracker.py`（**两侧同步**） | 契约见 [rust-tracker-core](docs/rust-tracker-core.md) §3；改完跑等价性对拍，行为变更用 `--update-golden` 再生成快照 |
 | 切换跟踪后端 | `ai/tracker_backend.py` + `DetectionTracker(backend=...)` | 默认 python；`OMINTRACK_BACKEND=rust` 全局切换 |
 | 调整 GUI 布局 | `gui/main_window.py::_build_control_panel` | QVBoxLayout 结构；圆角为 squircle 贴图体系 |
@@ -1163,6 +1168,7 @@ if _is_mynew_model(path):
 | 归一化坐标 | 分辨率无关，跨摄像头一致 | ✅ |
 | 运行时帧统一 RGB | 采集、GUI、矩形检测与外观特征保持一致；仅 Ultralytics 等 BGR 模型边界显式转换 | ✅（新增后端必须锁定输入色彩契约，见 [设计](docs/obb-onnx-backend.md) §2.5） |
 | 文件回放与实时采集共用 Frame 契约 | FileFrameSource 统一 RGB、monotonic 时间戳和会话内递增 frame_id；录制时间不得进入 last_seen，EOF 不得伪装成设备异常 | ✅（见 [契约](docs/file-frame-source.md)） |
+| 源时间与生命周期/调度分离 | CoreFrame.timestamp/frame_id 仅作元数据；TargetManager.last_seen、stride 与 latency 统一使用 Worker submitted_ts 和自增序号，禁止源时间/源编号控制生命周期 | ✅（录制时间不得进入 last_seen，见 [契约](docs/capture-stage.md) 1.2.0） |
 | QSettings 持久化 | 跨会话配置记忆 | ✅ |
 | 信号槽解耦 | 线程安全，独立生命周期 | ✅ |
 | Pipeline 共享后处理位于 Target/Event 前 | TargetManager 与 `detection_ready` 共享最终检测的带 track_id 子集；矩形轨进入 TargetManager，手部手势无 track_id 仅 GUI 输出；每帧单写 | ✅（见 [契约](docs/inferworker-pipeline-parity.md) 0.5.1） |

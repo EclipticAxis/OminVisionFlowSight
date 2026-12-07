@@ -1,8 +1,8 @@
 # InferWorker Legacy 行为基线与 Pipeline 对拍契约
 
-> **版本**：0.6.1（2026-12-07）
+> **版本**：0.7.2（2026-12-07）
 > **范围**：0.5.x 既有文件 + `visioncore/source/file_source.py`、`tests/test_file_frame_source.py`、`tests/test_file_source_replay_integration.py`、`docs/file-frame-source.md`、`docs/inferworker-pipeline-parity.md`（本文件）、`PROJECT_BIBLE.md`；不改 `ai/tracker.py`、`rust/`
-> **状态**：0.5.x 已合入 main（PR #36 → `8e9a0a4`）；0.6.x 已合入 main（PR #37 → `c57f17b`）；0.6.1 NPZ review 收口完成，相关 91 项通过，全套件 1787 项通过、1 项跳过（2026-12-07）
+> **状态**：0.6.x 已合入 main（PR #37 → `c57f17b`）；0.7.x 位于草稿 PR #38，已验证；0.7.2 冗余时间与兼容层收敛完成，联合相关 219 项通过，全套件 1832 项通过、1 项跳过（2026-12-07）
 
 ## 目标与背景
 
@@ -50,6 +50,10 @@ VisionCore Pipeline（C8）正在逐里程碑迁移 Legacy 推理路径。迁移
 - **0.6.1 NPZ 加固**：非 NpzFile 负载统一 FrameSourceError，清理不再掩盖
   原始错误；数组物化后立即关闭句柄。回放仍只验证 CoreFrame.image 进入
   Worker，源 frame_id/timestamp/source_id 的 Pipeline 传播不在本阶段。
+
+- **0.7.0 Frame 信封接缝**：CaptureStage 将 FrameSource 的 CoreFrame 写入
+  PipelineContext；submit_core_frame 保留 frame_id/timestamp/source_id，
+  另用 arrival_ts 计算 throttle/latency，裸数组入口保持旧 schema。
 
 **明确边界**：0.1.0–0.4.0 是 `_process_slot_frame` 级单元契约 + run 级
 单写契约；0.5.0 扩展到真实图像内容驱动的 run 级集成，但仍**不是**
@@ -361,6 +365,40 @@ NPZ 文件，每个文件含 8 帧移动矩形。真实 FileFrameSource 逐帧�
 回放 harness 仅将 `CoreFrame.image` 传给 `submit_frame(np.ndarray)`，Worker
 自行生成 frame_id 和 submitted_ts；因此本层验证的是“文件读取 + Worker
 双模式行为”，不是源 Frame 信封进入 Pipeline 的身份/时序传播。
+
+0.7.0 起，新的 CaptureStage/CoreFrame 回放路径补足上述缺口：旧 harness
+保留作兼容性证明，新 harness 改为 `CaptureStage → submit_core_frame`，
+对源 frame_id/timestamp/source_id 做精确断言。
+
+## CaptureStage 与 CoreFrame 信封（0.7.0）
+
+CaptureStage 把 FrameSource 的 CoreFrame 放入 PipelineContext，同时写入
+`capture.source_id` 与 `capture.eof`。EOF 是正常断流信号，不关闭源、不抛
+异常，也不让 health_check 失效。
+
+`submit_core_frame` 分离三类时钟/编号语义（0.7.2 收敛后）：
+
+- 到达时的 `time.monotonic()` → `submitted_ts`，用于 PipelineContext、
+  TargetManager.last_seen、throttle 和 latency；不再保留 arrival_ts 副本；
+- `frame.timestamp` → `source_ts`，只作检测/Pipeline 内部元数据，禁止进入
+  last_seen 或 stale/removal；
+- Worker 自增 `frame_id` 决定 stride；源 `frame_id` 仅作 source_frame_id
+  溯源，源重开不得重置 Worker 相位。
+
+裸数组没有外部源时间戳，其 `det.source_ts` 就是采集到达 monotonic；
+CoreFrame 则使用调用方提供的源域，这是明确的入口差异。旧插桩统一由
+`visioncore.pipeline.frame_context.invoke_with_frame_context` 按实际签名
+逐字段传参，零/单/多字段 stub 均不得收到未声明 kwarg。
+
+因此回放源时间与处理延迟不再混用。CoreFrame 入口还保留源 frame_id 和
+source_id；裸数组入口继续自增 frame_id、使用到达时刻且不新增 source_id 键。
+`source_id` 表示检测来源：裸数组触发跳帧时，复用 CoreFrame 命中检测会
+保留其来源；裸数组命中帧则不得携带该键。旧插桩通过 `inspect.signature`
+选择新/旧调用，函数体只执行一次，内部 TypeError 不得触发回退重试。
+
+新的联合回放用 `FileFrameSource → CaptureStage → submit_core_frame`，对
+双 slot、stride=2 的每个信号精确断言 frame_id/timestamp/source_id，而不是
+只比较像素。EOF 后另一 slot 继续，断流仍由真实 tick 接管。
 
 ## 维护指南
 

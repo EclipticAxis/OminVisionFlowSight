@@ -6,8 +6,8 @@ vision-processing chain. Each stage wraps one of the VisionCore input /
 processing abstractions and adapts it to the pipeline's
 ``initialize / process / shutdown / health_check`` contract.
 
-Scope (Milestones C3 + C4 + C5)
--------------------------------
+Scope (Milestones C3 + C4 + C5 + C6)
+-----------------------------------
 C3 delivered the detector stage:
 
     DetectorStage   -- wraps a Detector, reads ``context.frame``,
@@ -34,21 +34,22 @@ C5 adds the target stage:
     DummyTargetManager -- a test double returning fixed targets + snapshots.
     TargetError     -- structured exception for recoverable manager failures.
 
+C6 adds the capture stage:
+
+    CaptureStage    -- wraps a FrameSource, reads frames via ``source.read()``,
+                       writes ``context.frame`` + ``context.timestamp`` and the
+                       ``capture.source_id`` / ``capture.eof`` metadata keys.
+
 All stages depend on their respective **interfaces** only, never on a
 concrete backend. The detector bans YOLO / RT-DETR / GroundingDINO / SAM;
 the tracker bans ByteTrack / BoTSORT / OSTrack; the target stage bans
 GUI / InferWorker. Real backends arrive in C6+ as interface subclasses;
 the stages never change.
-
-Future milestones will add sibling stages here:
-
-    CaptureStage      (C6) -- wraps a FrameSource, fills context.frame
-
-Each will be a sibling module in this package.
 """
 
 from __future__ import annotations
 
+from visioncore.pipeline.stages.capture_stage import CaptureStage
 from visioncore.pipeline.stages.detector_stage import (
     Detector,
     DetectorError,
@@ -78,6 +79,8 @@ from visioncore.pipeline.stages.tracker_stage import (
 )
 
 __all__ = [
+    # ---- Capture (C6) ----
+    "CaptureStage",
     # ---- Detector (C3) ----
     "Detector",
     "DetectorError",
