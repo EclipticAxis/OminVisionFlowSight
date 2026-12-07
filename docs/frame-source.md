@@ -1,8 +1,8 @@
 # FrameSource 设计文档 (Milestone C2)
 
-> **版本**：C2 — 2026-07-25
-> **范围**：新增 `visioncore/source/` 包，定义 VisionCore 输入源统一抽象
-> **状态**：已实现，55 项单元测试全部通过，全量回归零破坏（16 个既有测试套件 + 55 项新测试）
+> **版本**：C2.1 — 2026-12-07
+> **范围**：`visioncore/source/` 抽象、工厂与 Dummy；C2.1 补充 FileFrameSource 落地索引
+> **状态**：C2 已合入历史版本；FileFrameSource 当前实现与验证见 [FileFrameSource 与录像回放契约](file-frame-source.md)
 
 ---
 
@@ -383,7 +383,7 @@ test_frame_source.py (C2 新增) : 55/55 passed
 | 源 | kind | 文件 | 传输 |
 |---|---|---|---|
 | `CameraFrameSource` | `"camera"` | `camera_source.py` | 包装现有 `camera/` 后端（DirectShow），不修改 camera 包 |
-| `FileFrameSource` | `"file"` | `file_source.py` | cv2/av 读视频文件，逐帧产出 Frame |
+| `FileFrameSource` | `"file"` | `file_source.py` | **本阶段落地**：NPZ RGB 序列 + cv2 视频，逐帧产出 Frame；契约见 [file-frame-source.md](file-frame-source.md) |
 | `RtspFrameSource` | `"rtsp"` | `rtsp_source.py` | av/socket 读 RTSP 流 |
 
 每个真实源是 `visioncore.source` 包中**唯一** import 其传输库的模块。base.py 永不引入传输库。
@@ -425,6 +425,6 @@ class CaptureStage(PipelineStage):
 
 ## 12. 后续里程碑预告
 
-- **C3**：CaptureStage 接线 + CameraFrameSource/FileFrameSource（首组真实源）
+- **C3（分步）**：FileFrameSource 与双模式录像回放先行；CameraFrameSource 与 CaptureStage 生产接线仍为后续步骤
 - **C4**：多源并行 + 同步策略 + 源健康监控集成
 - **C5**：跨平台采集源（V4L2/RTSP）+ 配置驱动的多摄像头部署

@@ -94,7 +94,7 @@ def test_package_exports_public_api():
     """The package __all__ exposes the documented names."""
     import visioncore.source as pkg
     assert set(pkg.__all__) == {
-        "FrameSource", "FrameSourceError", "DummyFrameSource",
+        "FrameSource", "FrameSourceError", "DummyFrameSource", "FileFrameSource",
         "create_frame_source", "register_frame_source",
         "available_frame_sources", "get_frame_source_class",
     }
