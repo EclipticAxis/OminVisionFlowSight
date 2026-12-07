@@ -1,8 +1,8 @@
 # CaptureStage 与 CoreFrame 入口契约
 
-> **版本**：1.0.0（2026-12-07）<br>
+> **版本**：1.1.0（2026-12-07）<br>
 > **范围**：`visioncore/pipeline/stages/capture_stage.py`、`ai/inference.py`、`visioncore/pipeline/stages/inferworker_postprocess_stage.py`、`tests/test_capture_stage.py`、`tests/test_core_frame_submission.py`、`tests/test_core_frame_replay_integration.py`、`PROJECT_BIBLE.md`<br>
-> **状态**：已实现并验证，待评审；CaptureStage/CoreFrame 联合相关 203 项通过，全套件 1816 项通过、1 项跳过（2026-12-07）
+> **状态**：草稿 PR #38，已验证；1.1.0 生命周期时钟与源元数据、Worker 调度序号与源编号已隔离，联合相关 210 项通过，全套件 1823 项通过、1 项跳过（2026-12-07）
 
 ## 目标与背景
 
@@ -35,10 +35,12 @@ FrameSource
 | CaptureStage.shutdown | 调用 source.close，幂等且异常仅记录，不向外抛 |
 | 线程安全 | CaptureStage 与 FrameSource 实例非线程安全，由单 Pipeline owner 线程驱动 |
 | submit_core_frame | 接收 slot_id + CoreFrame；保留单槽位覆盖和注册语义 |
-| frame_id | 使用 CoreFrame.frame_id，不再由 Worker 自增 |
-| submitted_ts | 优先 CoreFrame.timestamp；非正值回退到达 monotonic。用于 source_ts、Pipeline ctx 和 TargetManager.last_seen |
+| frame_id | 每次接受提交后由 Worker 自增并决定 should_infer 相位；CoreFrame 与裸数组一致，源重开不得重置 |
+| source_frame_id | 保存 CoreFrame.frame_id，仅用于输出/Pipeline 内部溯源，不参与调度相位 |
+| submitted_ts | 始终为到达时的 `time.monotonic()`；用于 PipelineContext、TargetManager.last_seen 和 Legacy bypass |
+| source_ts | 保存 CoreFrame.timestamp，仅用于 det.source_ts 和 Pipeline 内部 CoreFrame.timestamp 元数据；不得进入 last_seen 或 stale/removal 计算 |
 | arrival_ts | 到达时的 `time.monotonic()`，仅用于 throttle 与 latency 基准，不覆盖源时间 |
-| 时钟域 | CoreFrame.timestamp 必须与 `time.monotonic()` 同域；wall-clock 不得进入生命周期 |
+| 时钟域 | 生命周期只使用 arrival monotonic；源时间允许 monotonic、wall-clock 或会话相对值，但只能作为元数据，不得参与生命周期 |
 | source_id | Pipeline 使用传入值；表示**检测来源**而非最近 submit 渠道，只有 CoreFrame 来源的检测才写该键 |
 | 裸数组入口 | `submitted_ts=arrival_ts=now`、`source_id=None`；输出结构与 Legacy/Pipeline 旧行为不变 |
 | 跳帧 | 继续复用上一命中帧检测，predicted/source_frame_id 语义不变 |
@@ -52,6 +54,10 @@ FrameSource
 - 文件回放覆盖双 slot、stride=2、EOF、另一 slot 继续处理；观察值深拷贝。
 - 裸数组命中帧与 CoreFrame 混用后不得残留 source_id；旧提交/处理签名保持兼容。
 - 极老或未来的 frame.timestamp 不得改变 throttle；latency 只按到达时刻计算。
+- 源时间为会话相对 0、wall-clock epoch、monotonic 三类时，last_seen 均只能
+  落在到达 monotonic 区间；不得出现“刚到就 LOST”或“永不过期”。
+- Worker frame_id 决定 stride；源 frame_id 可重置/重复/不从 0 开始，但不得
+  改变首帧相位或 Worker 的连续调度。
 - 裸数组命中帧不得残留 source_id；裸数组触发跳帧时若只是复用上一
   CoreFrame 命中检测，则保留该检测的 source_id 是合法且必要的来源语义。
 - 旧签名插桩兼容通过 `inspect.signature` 预先选择调用，函数体只执行一次；
@@ -59,8 +65,8 @@ FrameSource
 
 ## 维护指南
 
-1. 不得把 frame.timestamp 用于 throttle；也不得把 arrival_ts 写入
-   TargetManager.last_seen，避免回放时间与处理延迟混用。
+1. 不得把 frame.timestamp 用于 throttle、stride 或 TargetManager.last_seen；
+   也不得把 source_frame_id 当 Worker 调度序号，避免源控制生命周期。
 2. 新输出字段只允许出现在 CoreFrame 入口；裸数组路径不得增加 dict 键。
 3. CaptureStage EOF 由 metadata 表达，调用方在继续 Detector 前必须检查
    `context.frame` / `capture.eof`，不得把 EOF 当设备故障。

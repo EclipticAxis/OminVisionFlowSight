@@ -937,7 +937,7 @@ MainWindow.closeEvent()
 
 | 2026-12-07 | FileFrameSource 与双模式录像回放（[设计](docs/file-frame-source.md) 1.1.0、[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.6.1）：新增 NPZ RGB 序列与常见视频源，统一 RGB、monotonic 时间戳、会话 frame_id、EOF/loop/close/reopen 与工厂注册；NPZ 非 NpzFile 统一 FrameSourceError、数组物化即关句柄；磁盘文件驱动双 slot、stride=2 的 Legacy/Pipeline 对拍，覆盖单路 EOF 隔离、predicted_only、TargetManager 终态与真实 tick 断流；源/回放相关 91 项及全套件 1787 项通过、1 项跳过） | ✅ 已合入 main（PR #37 → `c57f17b`） |
 
-| 2026-12-07 | CaptureStage 与 CoreFrame 信封接缝（[设计](docs/capture-stage.md) 1.0.0、[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.7.0）：CaptureStage 将 FrameSource 的 CoreFrame 写入 PipelineContext 并标记 EOF；新增 `submit_core_frame`，frame_id/timestamp/source_id 传入 Legacy/Pipeline 与 TargetManager，arrival_ts 独立负责 throttle/latency；裸数组入口 schema 与行为不变；文件回放验证双 slot、stride=2、单路 EOF 隔离和真实 tick 断流，联合相关测试 203 项及全套件 1816 项通过、1 项跳过） | 🚧 待评审（已验证） |
+| 2026-12-07 | CaptureStage 与 CoreFrame 信封接缝（[设计](docs/capture-stage.md) 1.1.0、[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.7.1）：CaptureStage 将 FrameSource 的 CoreFrame 写入 PipelineContext 并标记 EOF；新增 `submit_core_frame`，源 frame_id/timestamp/source_id 仅作元数据，Worker 自增 frame_id 决定推理相位，到达 monotonic 独立负责 last_seen/throttle/latency；裸数组入口 schema 与行为不变；文件回放验证双 slot、stride=2、单路 EOF 隔离和真实 tick 断流；联合相关测试 210 项及全套件 1823 项通过、1 项跳过） | 🚧 草稿 PR #38（已验证） |
 
 ### 11.3 已知问题
 
@@ -967,7 +967,7 @@ MainWindow.closeEvent()
 
 | 问题 | 说明 |
 |------|------|
-| **真实采集/显示端到端测试仍缺失** | FileFrameSource 已支持经 CaptureStage→submit_core_frame 传播完整 Frame 信封，双 slot、stride=2 的 Legacy/Pipeline 对拍覆盖源 frame_id/timestamp/source_id、单路 EOF 与真实 tick 断流（[capture stage](docs/capture-stage.md)、[parity](docs/inferworker-pipeline-parity.md) 0.7.0）；但 CameraFrameSource、真实摄像头、真实 YOLO、真实并发采集与 MainWindow 显示仍未组成端到端测试，不得把文件回放等同于完整采集→显示验证。全套件 1816 项通过、1 项跳过（2026-12-07）。 |
+| **真实采集/显示端到端测试仍缺失** | FileFrameSource 已支持经 CaptureStage→submit_core_frame 传播完整 Frame 信封，双 slot、stride=2 的 Legacy/Pipeline 对拍覆盖源 frame_id/timestamp/source_id、单路 EOF 与真实 tick 断流（[capture stage](docs/capture-stage.md)、[parity](docs/inferworker-pipeline-parity.md) 0.7.1）；但 CameraFrameSource、真实摄像头、真实 YOLO、真实并发采集与 MainWindow 显示仍未组成端到端测试，不得把文件回放等同于完整采集→显示验证。全套件 1823 项通过、1 项跳过（2026-12-07）。 |
 | **无性能回归测试** | A/B 测试协议已设计（`docs/performance-degradation-analysis.md` 4.2 节）但未自动化；跟踪器已有基准脚本（`benchmark/benchmark_tracker_rust.py`） |
 
 ### 12.3 文档层面
@@ -1168,7 +1168,7 @@ if _is_mynew_model(path):
 | 归一化坐标 | 分辨率无关，跨摄像头一致 | ✅ |
 | 运行时帧统一 RGB | 采集、GUI、矩形检测与外观特征保持一致；仅 Ultralytics 等 BGR 模型边界显式转换 | ✅（新增后端必须锁定输入色彩契约，见 [设计](docs/obb-onnx-backend.md) §2.5） |
 | 文件回放与实时采集共用 Frame 契约 | FileFrameSource 统一 RGB、monotonic 时间戳和会话内递增 frame_id；录制时间不得进入 last_seen，EOF 不得伪装成设备异常 | ✅（见 [契约](docs/file-frame-source.md)） |
-| 源时间与到达时间分离 | CoreFrame.timestamp 用于 source_ts/Pipeline/TargetManager；arrival_ts 仅用于 throttle/latency，Legacy/Pipeline 同域一致 | ✅（禁止用 frame.timestamp 节流，见 [契约](docs/capture-stage.md)） |
+| 源时间与生命周期/调度分离 | CoreFrame.timestamp/frame_id 仅作元数据；TargetManager.last_seen 与 stride 只使用 Worker 到达 monotonic 和自增序号，禁止源时间/源编号控制生命周期 | ✅（录制时间不得进入 last_seen，见 [契约](docs/capture-stage.md) 1.1.0） |
 | QSettings 持久化 | 跨会话配置记忆 | ✅ |
 | 信号槽解耦 | 线程安全，独立生命周期 | ✅ |
 | Pipeline 共享后处理位于 Target/Event 前 | TargetManager 与 `detection_ready` 共享最终检测的带 track_id 子集；矩形轨进入 TargetManager，手部手势无 track_id 仅 GUI 输出；每帧单写 | ✅（见 [契约](docs/inferworker-pipeline-parity.md) 0.5.1） |

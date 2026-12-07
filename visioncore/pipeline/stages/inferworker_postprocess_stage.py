@@ -41,7 +41,10 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 
-def _invoke_postprocess(func, /, *args, arrival_ts=None, source_id=None, **kwargs):
+def _invoke_postprocess(
+    func, /, *args, arrival_ts=None, source_ts=None,
+    source_frame_id=None, source_id=None, **kwargs,
+):
     """Call the worker's shared postprocess with CoreFrame context kwargs.
 
     Tolerates legacy-signature stand-ins (tests replace the method on the
@@ -56,11 +59,20 @@ def _invoke_postprocess(func, /, *args, arrival_ts=None, source_id=None, **kwarg
         parameters = ()
     accepts = any(
         parameter.kind == inspect.Parameter.VAR_KEYWORD
-        or parameter.name in {"arrival_ts", "source_id"}
+        or parameter.name in {
+            "arrival_ts", "source_ts", "source_frame_id", "source_id",
+        }
         for parameter in parameters
     )
     if accepts:
-        return func(*args, arrival_ts=arrival_ts, source_id=source_id, **kwargs)
+        return func(
+            *args,
+            arrival_ts=arrival_ts,
+            source_ts=source_ts,
+            source_frame_id=source_frame_id,
+            source_id=source_id,
+            **kwargs,
+        )
     return func(*args, **kwargs)
 
 
@@ -112,7 +124,7 @@ class InferWorkerSharedPostprocessStage(PipelineStage):
     __slots__ = (
         "_worker", "_slot_id", "_trk_adapter",
         "_frame_id", "_submitted_ts", "_infer_frame", "_original_frame",
-        "_arrival_ts", "_source_id",
+        "_arrival_ts", "_source_ts", "_source_frame_id", "_source_id",
         "last_final_dicts", "last_error",
     )
 
@@ -134,6 +146,8 @@ class InferWorkerSharedPostprocessStage(PipelineStage):
         # CoreFrame 入口语义：到达时刻（latency 基准）与源身份。
         # None 保持旧行为：用 submitted_ts 算 latency、不打 source_id 键。
         self._arrival_ts: float | None = None
+        self._source_ts: float | None = None
+        self._source_frame_id: int | None = None
         self._source_id: str | None = None
         self.last_final_dicts: list[dict] = []
         self.last_error: BaseException | None = None
@@ -150,6 +164,8 @@ class InferWorkerSharedPostprocessStage(PipelineStage):
         infer_frame: Any,
         original_frame: Any,
         arrival_ts: float | None = None,
+        source_ts: float | None = None,
+        source_frame_id: int | None = None,
         source_id: str | None = None,
     ) -> None:
         """Set the current frame's identifiers and images before a run.
@@ -157,13 +173,17 @@ class InferWorkerSharedPostprocessStage(PipelineStage):
         ``arrival_ts`` (frame arrival on the ``time.monotonic`` domain) is
         the latency baseline; ``None`` keeps the legacy behaviour of using
         ``submitted_ts``. ``source_id`` is the CoreFrame source identity;
-        ``None`` keeps the legacy schema (no ``source_id`` key on detections).
+        ``source_ts`` and ``source_frame_id`` are source metadata only and
+        never enter TargetManager lifecycle or inference scheduling. ``None``
+        keeps the legacy schema (no ``source_id`` key on detections).
         """
         self._frame_id = frame_id
         self._submitted_ts = submitted_ts
         self._infer_frame = infer_frame
         self._original_frame = original_frame
         self._arrival_ts = arrival_ts
+        self._source_ts = source_ts
+        self._source_frame_id = source_frame_id
         self._source_id = source_id
 
     def reset_frame_state(self) -> None:
@@ -171,6 +191,8 @@ class InferWorkerSharedPostprocessStage(PipelineStage):
         self.last_final_dicts = []
         self.last_error = None
         self._arrival_ts = None
+        self._source_ts = None
+        self._source_frame_id = None
         self._source_id = None
 
     # ------------------------------------------------------------------
@@ -204,6 +226,8 @@ class InferWorkerSharedPostprocessStage(PipelineStage):
                 self._original_frame,
                 mode="pipeline",
                 arrival_ts=self._arrival_ts,
+                source_ts=self._source_ts,
+                source_frame_id=self._source_frame_id,
                 source_id=self._source_id,
             )
         except Exception as exc:

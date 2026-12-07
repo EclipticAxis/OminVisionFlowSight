@@ -286,7 +286,9 @@ class SuperResEngine:
         return self._sr is not None
 
 
-def _invoke_with_frame_context(func, /, *args, arrival_ts=None, source_id=None, **kwargs):
+def _invoke_with_frame_context(
+    func, /, *args, arrival_ts=None, source_ts=None, source_frame_id=None, source_id=None, **kwargs,
+):
     """Invoke a frame-processing callable with CoreFrame context kwargs.
 
     ``inspect.signature`` selects the compatible call for legacy-signature
@@ -299,17 +301,25 @@ def _invoke_with_frame_context(func, /, *args, arrival_ts=None, source_id=None, 
         parameters = ()
     accepts = any(
         parameter.kind == inspect.Parameter.VAR_KEYWORD
-        or parameter.name in {"arrival_ts", "source_id"}
+        or parameter.name in {"arrival_ts", "source_ts", "source_frame_id", "source_id"}
         for parameter in parameters
     )
     if accepts:
-        return func(*args, arrival_ts=arrival_ts, source_id=source_id, **kwargs)
+        return func(
+            *args,
+            arrival_ts=arrival_ts, source_ts=source_ts,
+            source_frame_id=source_frame_id, source_id=source_id,
+            **kwargs,
+        )
     return func(*args, **kwargs)
 
 
 class _FrameSlot:
 
-    __slots__ = ("frame", "frame_id", "submitted_ts", "arrival_ts", "source_id")
+    __slots__ = (
+        "frame", "frame_id", "submitted_ts", "arrival_ts",
+        "source_ts", "source_frame_id", "source_id",
+    )
 
     def __init__(self):
         self.frame: np.ndarray | None = None
@@ -317,8 +327,18 @@ class _FrameSlot:
         self.submitted_ts: float = 0.0
         # 到达时刻（time.monotonic 域）：仅用于 throttle 与 latency 基准。
         # CoreFrame 入口（submit_core_frame）与裸 submit_frame 都写入；
-        # 旧行为 submitted_ts 可能为源时间（frame.timestamp），两者分离。
+        # submitted_ts 与 arrival_ts 都是到达 monotonic；source_ts 另存元数据。
         self.arrival_ts: float = 0.0
+        # CoreFrame 源时间（frame.timestamp，原样保留含 PTS=0/负相对值）；仅用于
+        # det['source_ts'] 与 Pipeline 内部 CoreFrame.timestamp 元数据，
+        # 绝不进入 TargetManager.last_seen / stale / removal 判定。
+        # 裸 submit_frame 路径恒为 None（并清掉上一 CoreFrame 残留），
+        # 后处理回退 submitted_ts（旧 schema 不变）。
+        self.source_ts: float | None = None
+        # CoreFrame 源帧号（frame.frame_id）；仅用于 det['source_frame_id']
+        # 与 Pipeline 内部 CoreFrame.frame_id 溯源，不参与 should_infer
+        # 相位。裸 submit_frame 路径恒为 None（回退 slot.frame_id）。
+        self.source_frame_id: int | None = None
         # CoreFrame 入口的源身份；裸 submit_frame 路径恒为 None（并清掉
         # 上一 CoreFrame 的残留标记），保证裸数组帧绝不携带 source_id。
         self.source_id: str | None = None
@@ -678,6 +698,8 @@ class InferWorker(QThread):
         frame: np.ndarray,
         *,
         arrival_ts: float | None = None,
+        source_ts: float | None = None,
+        source_frame_id: int | None = None,
         source_id: str | None = None,
     ) -> list[dict]:
         """Pipeline 模式处理一帧（C8；0.4.0 起 runtime 复用 + 生命周期收口）。
@@ -685,8 +707,9 @@ class InferWorker(QThread):
         关键字参数（CoreFrame 入口语义）：arrival_ts 为到达时刻
         （latency 基准，None 回退 submitted_ts）；source_id 为源身份
         （None 时 Pipeline 内部 CoreFrame 默认用 slotN，检测 dict 不打
-        source_id 键）。CoreFrame.timestamp 恒为 submitted_ts，因此
-        TargetStage 写 TargetManager.last_seen 与 Legacy bypass 同域一致。
+        source_id 键）。source_ts/source_frame_id 只作源元数据；
+        PipelineContext.timestamp=submitted_ts，TargetStage 与 Legacy
+        bypass 的 last_seen 始终为到达 monotonic。
 
         复用每 slot 懒创建、已 initialize 的
         :class:`_SlotPipelineRuntime`（DetectorStage → TrackerStage →
@@ -763,17 +786,18 @@ class InferWorker(QThread):
             infer_frame=infer_frame,
             original_frame=original_frame,
             arrival_ts=arrival_ts,
+            source_ts=source_ts,
+            source_frame_id=source_frame_id,
             source_id=source_id,
         )
 
-        # 每帧新建 Context 并运行。CoreFrame.timestamp 恒为 submitted_ts
-        # （源时间；CoreFrame 入口语义，见 submit_core_frame），与
-        # PipelineContext.timestamp 同值，TargetStage 写 last_seen 与
-        # Legacy bypass（同为 submitted_ts）严格一致。
+        # 每帧新建 Context 并运行。PipelineContext.timestamp 是到达
+        # monotonic（供 TargetStage/last_seen）；内部 CoreFrame 保留
+        # source_ts/source_frame_id 作为溯源元数据，二者职责不得混用。
         ctx = PipelineContext.empty(timestamp=submitted_ts)
         ctx.frame = CoreFrame(
-            frame_id=frame_id,
-            timestamp=submitted_ts,
+            frame_id=source_frame_id if source_frame_id is not None else frame_id,
+            timestamp=source_ts if source_ts is not None else submitted_ts,
             source_id=source_id if source_id is not None else f"slot{slot_id}",
             image=infer_frame,
         )
@@ -2215,6 +2239,11 @@ class InferWorker(QThread):
             # 裸数组入口不携带源身份：清掉上一 CoreFrame 帧的标记，
             # 保证同 slot 混用后裸帧检测 dict 无 source_id 残留。
             slot.source_id = None
+            # 裸数组入口不携带源时间/源帧号：清掉上一 CoreFrame 帧的
+            # 源元数据，后处理回退 submitted_ts / slot.frame_id，
+            # 旧 schema（键与值域）完全不变。
+            slot.source_ts = None
+            slot.source_frame_id = None
             # #region debug-point C:frame-buffer
             if self._debug_submit_reports < 10:
                 _debug_report(
@@ -2239,18 +2268,16 @@ class InferWorker(QThread):
         run() 消费循环，保证 Legacy / Pipeline 两种模式不会因入口不同
         而分叉。统一语义：
 
-        - `now = time.monotonic()` 仅用于 throttle 与 latency 基准；
-        - `frame.timestamp > 0` 时作为 `slot.submitted_ts`（源时间，
-          用于 `source_ts`、Pipeline `ctx.timestamp`、
-          `TargetManager.last_seen`）；`<= 0` 回退 `now`；
-        - `slot.frame_id = frame.frame_id`、
-          `slot.source_id = frame.source_id`、`slot.arrival_ts = now`；
-        - `frame.image` 原样进入缓冲，保持既有单帧覆盖语义。
+        - `now = time.monotonic()` 同时写入 submitted_ts/arrival_ts，
+          用于 TargetManager.last_seen、stride、throttle 与 latency；
+        - Worker 每次接受提交后自增 `slot.frame_id`，与裸数组入口一致，
+          源重开或源 frame_id 重置不影响推理相位；
+        - `frame.timestamp` 仅写入 `slot.source_ts`，`frame.frame_id` 仅写入
+          `slot.source_frame_id`，用于输出/Pipeline 内部溯源；
+        - `slot.source_id = frame.source_id`，`frame.image` 原样进入缓冲。
 
-        重要：`CoreFrame.timestamp` 必须与 `time.monotonic()` 同域
-        （如 `FileFrameSource` 提供的源时间）；任意 wall-clock（如
-        `time.time()`）不得作为生命周期时间传入，否则
-        TargetManager 的 last_seen / 过期判断会被污染。
+        重要：源 timestamp/frame_id 不得进入 TargetManager 生命周期或
+        推理调度。它们可以是 monotonic、wall-clock 或会话相对值。
         """
         from visioncore.core.frame import Frame as CoreFrame
 
@@ -2270,13 +2297,20 @@ class InferWorker(QThread):
             if slot is None:
                 slot = _FrameSlot()
                 self._buffers[slot_id] = slot
-            # 源时间（>0）作为生命周期时间；<=0 回退到达时刻。
+            # 生命周期与推理调度只使用到达时刻 now（time.monotonic）：
+            # submitted_ts=arrival_ts=now 进入 last_seen / stale / throttle /
+            # latency；CoreFrame.timestamp 绝不进入 TargetManager。
+            # 源时间与源帧号仅作溯源元数据（det / Pipeline 内部 CoreFrame）。
             # throttle 只使用到达 now，与 frame.timestamp 无关，
             # 极老 / 未来时间戳帧不会绕过或误触发节流。
             slot.frame = frame.image
-            slot.frame_id = frame.frame_id
-            slot.submitted_ts = frame.timestamp if frame.timestamp > 0 else now
+            slot.frame_id += 1  # Worker 相位自增（与裸数组一致），源重开不重置
+            slot.submitted_ts = now
             slot.arrival_ts = now
+            # 原样保留源时间（包括 PTS=0/负相对值），仅作元数据；
+            # last_seen 永远使用上面的 arrival monotonic，不回写源时间。
+            slot.source_ts = frame.timestamp
+            slot.source_frame_id = frame.frame_id
             slot.source_id = frame.source_id
 
     def register_slot(self, slot_id: int) -> None:
@@ -2371,6 +2405,8 @@ class InferWorker(QThread):
         frame: np.ndarray,
         *,
         arrival_ts: float | None = None,
+        source_ts: float | None = None,
+        source_frame_id: int | None = None,
         source_id: str | None = None,
     ) -> list[dict]:
         """处理单个槽位的一帧（机械提取自 run() 的循环体）。
@@ -2378,6 +2414,10 @@ class InferWorker(QThread):
         关键字参数（CoreFrame 入口语义，默认 None 保持旧行为）：
             arrival_ts: 帧到达时刻（time.monotonic 域）。None 时用
                 submitted_ts 计算 latency_ms（旧裸数组行为）。
+            source_ts: CoreFrame 源时间，仅作 det.source_ts 元数据，
+                不得进入 TargetManager 生命周期；None 回退 submitted_ts。
+            source_frame_id: CoreFrame 源帧号，仅作 det.source_frame_id
+                元数据，不参与 should_infer 调度；None 回退 Worker frame_id。
             source_id: CoreFrame 源身份。None 时检测 dict 不打
                 source_id 键（默认身份仅 Pipeline 内部 CoreFrame 用
                 slotN）。
@@ -2396,7 +2436,10 @@ class InferWorker(QThread):
             detections = _invoke_with_frame_context(
                 self._run_pipeline_mode,
                 slot_id, frame_id, submitted_ts, frame,
-                arrival_ts=arrival_ts, source_id=source_id,
+                arrival_ts=arrival_ts,
+                source_ts=source_ts,
+                source_frame_id=source_frame_id,
+                source_id=source_id,
             )
             self._last_detections[slot_id] = detections
         elif should_infer:
@@ -2435,7 +2478,10 @@ class InferWorker(QThread):
                 self._postprocess_slot_detections,
                 slot_id, frame_id, submitted_ts, detections,
                 infer_frame, original_frame, mode="legacy",
-                arrival_ts=arrival_ts, source_id=source_id,
+                arrival_ts=arrival_ts,
+                source_ts=source_ts,
+                source_frame_id=source_frame_id,
+                source_id=source_id,
             )
             self._last_detections[slot_id] = detections
         else:
@@ -2478,6 +2524,8 @@ class InferWorker(QThread):
         *,
         mode: str,
         arrival_ts: float | None = None,
+        source_ts: float | None = None,
+        source_frame_id: int | None = None,
         source_id: str | None = None,
     ) -> list[dict]:
         """共享后处理链：Legacy 命中帧与 Pipeline 模式调用同一实现（第 4 步抽取）。
@@ -2489,8 +2537,8 @@ class InferWorker(QThread):
 
         参数:
             slot_id: 采集槽位 ID（矩形检测按槽位取 tracker）。
-            frame_id: 当前帧号（source 标记用）。
-            submitted_ts: 帧提交时间戳（latency 与 source 标记用）。
+            frame_id: Worker 自增的调度帧号；source_frame_id 缺省时也作溯源编号。
+            submitted_ts: 到达 monotonic，供 latency 与 TargetManager 生命周期。
             detections: 进入后处理链的检测 dicts（Legacy 为 tracker.update
                 输出，Pipeline 为 TrackerStage 恢复结果）。
             infer_frame: 推理输入帧（去噪后；供头部属性/身体手势使用）。
@@ -2498,6 +2546,9 @@ class InferWorker(QThread):
             mode: 健康日志文案模式（``"legacy"`` 或 ``"pipeline"``）。
             arrival_ts: 帧到达时刻（time.monotonic 域，latency 基准）。
                 None 时用 submitted_ts 计算 latency_ms（旧行为）。
+            source_ts: CoreFrame 源时间，仅作 det.source_ts 元数据，不参与生命周期。
+            source_frame_id: CoreFrame 源帧号，仅作 det.source_frame_id 元数据，
+                不参与 should_infer；None 时回退 Worker frame_id。
             source_id: CoreFrame 源身份；非 None 时给每个检测 dict 追加
                 ``source_id`` 键。None（裸数组入口）绝不新增该键——
                 跳帧路径复用旧 dict，也不得因 CoreFrame 帧留下残留。
@@ -2566,8 +2617,10 @@ class InferWorker(QThread):
         latency_base = submitted_ts if arrival_ts is None else arrival_ts
         latency_ms = (time.monotonic() - latency_base) * 1000.0
         for det in detections:
-            det["source_frame_id"] = frame_id
-            det["source_ts"] = submitted_ts
+            det["source_frame_id"] = (
+                source_frame_id if source_frame_id is not None else frame_id
+            )
+            det["source_ts"] = source_ts if source_ts is not None else submitted_ts
             det["latency_ms"] = latency_ms
             # 仅 CoreFrame 入口（source_id 非 None）打源身份键；
             # 裸数组路径绝不新增键。
@@ -2638,18 +2691,27 @@ class InferWorker(QThread):
             # 快照扩展 arrival_ts / source_id（CoreFrame 入口语义）；
             # arrival_ts 为到达时刻（monotonic 域，latency/throttle 基准），
             # source_id 为 CoreFrame 源身份（裸数组帧为 None）。
-            snapshots: list[tuple[int, int, float, float, str | None, np.ndarray]] = []
+            snapshots: list[
+                tuple[
+                    int, int, float, float, float | None, int | None,
+                    str | None, np.ndarray,
+                ]
+            ] = []
 
             with self._lock:
                 for slot_id, slot in self._buffers.items():
                     if slot.frame is not None:
                         snapshots.append((
                             slot_id, slot.frame_id, slot.submitted_ts,
-                            slot.arrival_ts, slot.source_id, slot.frame.copy(),
+                            slot.arrival_ts, slot.source_ts, slot.source_frame_id,
+                            slot.source_id, slot.frame.copy(),
                         ))
                         slot.frame = None
 
-            for slot_id, frame_id, submitted_ts, arrival_ts, source_id, frame in snapshots:
+            for (
+                slot_id, frame_id, submitted_ts, arrival_ts,
+                source_ts, source_frame_id, source_id, frame,
+            ) in snapshots:
                 if not self._running:
                     break
 
@@ -2658,7 +2720,10 @@ class InferWorker(QThread):
                     detections = _invoke_with_frame_context(
                         self._process_slot_frame,
                         slot_id, frame_id, submitted_ts, frame,
-                        arrival_ts=arrival_ts, source_id=source_id,
+                        arrival_ts=arrival_ts,
+                        source_ts=source_ts,
+                        source_frame_id=source_frame_id,
+                        source_id=source_id,
                     )
                 except Exception as exc:  # noqa: BLE001 —— 防火带必须兜住所有异常
                     self._record_slot_failure(slot_id, frame_id, exc)
