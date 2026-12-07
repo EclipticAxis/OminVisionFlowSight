@@ -2,7 +2,7 @@
 
 > **版本**：1.2.2（2026-12-07）<br>
 > **范围**：`visioncore/source/file_source.py`、`visioncore/source/__init__.py`、`tests/test_file_frame_source.py`、`tests/test_file_source_replay_integration.py`、`docs/inferworker-pipeline-parity.md`、`PROJECT_BIBLE.md`<br>
-> **状态**：1.1.0 已合入 main（PR #37 → `c57f17b`）；1.2.x 位于草稿 PR #38，已验证；submitted_ts 单时间基准与兼容实现已收敛，全套件 1832 项通过、1 项跳过（2026-12-07）
+> **状态**：1.1.0 已合入 main（PR #37 → `c57f17b`）；1.2.x 已合入 main（PR #38 → `cfde995`）；submitted_ts 单时间基准与兼容实现已收敛，全套件 1832 项通过、1 项跳过（2026-12-07）
 
 ## 目标与背景
 

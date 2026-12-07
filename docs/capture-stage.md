@@ -2,7 +2,7 @@
 
 > **版本**：1.2.0（2026-12-07）<br>
 > **范围**：`visioncore/pipeline/stages/capture_stage.py`、`ai/inference.py`、`visioncore/pipeline/stages/inferworker_postprocess_stage.py`、`tests/test_capture_stage.py`、`tests/test_core_frame_submission.py`、`tests/test_core_frame_replay_integration.py`、`PROJECT_BIBLE.md`<br>
-> **状态**：草稿 PR #38，已验证；1.2.0 已移除冗余 arrival_ts 并统一兼容实现，联合相关 219 项通过，全套件 1832 项通过、1 项跳过（2026-12-07）
+> **状态**：已合入 main（PR #38 → `cfde995`）；1.2.0 已移除冗余 arrival_ts 并统一兼容实现，联合相关 219 项通过，全套件 1832 项通过、1 项跳过（2026-12-07）
 
 ## 目标与背景
 

@@ -937,7 +937,7 @@ MainWindow.closeEvent()
 
 | 2026-12-07 | FileFrameSource 与双模式录像回放（[设计](docs/file-frame-source.md) 1.1.0、[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.6.1）：新增 NPZ RGB 序列与常见视频源，统一 RGB、monotonic 时间戳、会话 frame_id、EOF/loop/close/reopen 与工厂注册；NPZ 非 NpzFile 统一 FrameSourceError、数组物化即关句柄；磁盘文件驱动双 slot、stride=2 的 Legacy/Pipeline 对拍，覆盖单路 EOF 隔离、predicted_only、TargetManager 终态与真实 tick 断流；源/回放相关 91 项及全套件 1787 项通过、1 项跳过） | ✅ 已合入 main（PR #37 → `c57f17b`） |
 
-| 2026-12-07 | CaptureStage 与 CoreFrame 信封接缝（[设计](docs/capture-stage.md) 1.2.0、[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.7.2）：CaptureStage 将 FrameSource 的 CoreFrame 写入 PipelineContext 并标记 EOF；新增 `submit_core_frame`，源 frame_id/timestamp/source_id 仅作元数据，Worker 自增 frame_id 决定推理相位，submitted_ts 统一负责 last_seen/throttle/latency，不再保留 arrival_ts 副本；裸数组入口 schema 与行为不变，兼容实现按 stub 实际签名逐字段传参；联合相关测试 219 项及全套件 1832 项通过、1 项跳过） | 🚧 草稿 PR #38（已验证） |
+| 2026-12-07 | CaptureStage 与 CoreFrame 信封接缝（[设计](docs/capture-stage.md) 1.2.0、[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.7.2）：CaptureStage 将 FrameSource 的 CoreFrame 写入 PipelineContext 并标记 EOF；新增 `submit_core_frame`，源 frame_id/timestamp/source_id 仅作元数据，Worker 自增 frame_id 决定推理相位，submitted_ts 统一负责 last_seen/throttle/latency，不再保留 arrival_ts 副本；裸数组入口 schema 与行为不变，兼容实现按 stub 实际签名逐字段传参；联合相关测试 219 项及全套件 1832 项通过、1 项跳过） | ✅ 已合入 main（PR #38 → `cfde995`） |
 
 ### 11.3 已知问题
 
