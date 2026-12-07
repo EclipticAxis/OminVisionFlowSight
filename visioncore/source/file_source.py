@@ -47,6 +47,24 @@ not a failure). With ``loop=True`` the source wraps to the first frame:
 ``cv2.VideoCapture`` handle, which is the only reliable way to seek a
 streamable container back to frame 0.
 
+Archive handle lifetime (.npz)
+------------------------------
+For ``.npz`` sources the archive is **fully materialised during
+``open()``**: ``np.load`` is called, the ``frames`` array is read into an
+independent in-memory :class:`numpy.ndarray`, and the ``NpzFile`` handle
+(with its file descriptor) is closed immediately -- on success and on
+failure alike. Subsequent frame reads never touch the backing file, so
+the file may be deleted or renamed while the source is open. A file that
+merely carries a ``.npz`` name but actually holds a bare ``.npy`` payload
+is rejected with :class:`~visioncore.source.base.FrameSourceError`
+(``np.load`` returns a plain ``ndarray`` there, not an ``NpzFile``).
+
+Thread-safety
+-------------
+Instances are **not** thread-safe: ``open`` / ``read`` / ``close`` on a
+single instance must be called from one thread, or externally
+synchronised.
+
 Default source_id
 -----------------
 When ``source_id`` is not given, the source id defaults to the file's
@@ -114,6 +132,14 @@ class FileFrameSource(FrameSource):
     violation raises :class:`~visioncore.source.base.FrameSourceError`,
     and the source is left in a state where :meth:`close` is still safe.
 
+    Thread-safety and handle lifetime:
+    instances are **not** thread-safe -- ``open`` / ``read`` / ``close``
+    on a single instance must be called from one thread, or externally
+    synchronised. For ``.npz`` sources the ``NpzFile`` handle is closed
+    during :meth:`open` (the ``frames`` array is materialised into
+    memory up front), so the backing file is never held open while
+    reading.
+
     Attributes (read-only):
         path: The media file being replayed.
         loop: Whether the source wraps around at EOF.
@@ -124,7 +150,7 @@ class FileFrameSource(FrameSource):
         "_path",
         "_loop",
         "_open",
-        "_npz",
+        "_is_npz",
         "_frames",
         "_npz_index",
         "_capture",
@@ -174,7 +200,9 @@ class FileFrameSource(FrameSource):
         self._path: Path = p
         self._loop: bool = bool(loop)
         self._open: bool = False
-        self._npz: Any = None          # NpzFile handle, .npz mode only
+        # Backend selector (.npz archive vs. OpenCV-decoded video);
+        # chosen from the path suffix once, at construction.
+        self._is_npz: bool = p.suffix.lower() == ".npz"
         self._frames: "np.ndarray | None" = None
         self._npz_index: int = 0
         self._capture: Any = None      # cv2.VideoCapture, video mode only
@@ -226,7 +254,7 @@ class FileFrameSource(FrameSource):
         if self._open:
             return  # idempotent
         try:
-            if self._path.suffix.lower() == ".npz":
+            if self._is_npz:
                 self._open_npz()
             else:
                 self._open_video()
@@ -277,7 +305,7 @@ class FileFrameSource(FrameSource):
                 f"read() on a closed source (source_id={self._source_id!r}); "
                 f"call open() first"
             )
-        if self._npz is not None:
+        if self._is_npz:
             image = self._read_npz_image()
         else:
             image = self._read_video_image()
@@ -333,11 +361,30 @@ class FileFrameSource(FrameSource):
     # ------------------------------------------------------------------
 
     def _open_npz(self) -> None:
-        """Load and validate the ``frames`` array from the .npz archive."""
+        """Load and validate the ``frames`` array from the .npz archive.
+
+        The ``NpzFile`` handle is closed again before this method
+        returns -- on success and on failure alike: ``NpzFile`` item
+        access fully materialises the array, so the source only keeps
+        the independent in-memory copy and never holds the backing file
+        open.
+        """
         import numpy as np  # numpy is a core-model dependency (B1)
 
         archive = np.load(self._path, allow_pickle=False)
         try:
+            # np.load() on a file that merely carries a .npz name but
+            # actually holds a bare .npy payload returns an ndarray, not
+            # an NpzFile. Reject that explicitly with a descriptive
+            # error instead of failing later with a confusing
+            # AttributeError when cleanup calls .close() on the array.
+            if not isinstance(archive, np.lib.npyio.NpzFile):
+                raise FrameSourceError(
+                    f"{self._path}: expected a .npz archive containing "
+                    f"a 'frames' array, but the file content is a bare "
+                    f"{type(archive).__name__} (looks like an .npy file "
+                    f"renamed to .npz)"
+                )
             if "frames" not in archive:
                 raise FrameSourceError(
                     f"{self._path}: .npz archive has no 'frames' array "
@@ -354,10 +401,20 @@ class FileFrameSource(FrameSource):
                     f"{self._path}: 'frames' must have dtype uint8, "
                     f"got {frames.dtype}"
                 )
-        except Exception:
-            archive.close()
-            raise
-        self._npz = archive
+        finally:
+            # Release the archive handle immediately: on the success
+            # path 'frames' is already materialised above; on the
+            # failure path this is the cleanup. getattr guards against
+            # objects without close() (e.g. a bare ndarray), and the
+            # broad except keeps cleanup from ever masking the real
+            # error with an AttributeError of its own.
+            close = getattr(archive, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:  # noqa: BLE001 -- best-effort cleanup
+                    logger.debug("FileFrameSource: npz close failed",
+                                 exc_info=True)
         self._frames = frames
         logger.debug("FileFrameSource: loaded %d frames from %s",
                      frames.shape[0], self._path)
@@ -422,14 +479,12 @@ class FileFrameSource(FrameSource):
         return ts
 
     def _release_resources(self) -> None:
-        """Release the npz archive and/or the video capture. Best-effort."""
-        archive, self._npz = self._npz, None
+        """Release cached frames and/or the video capture. Best-effort.
+
+        The .npz archive handle is already closed at ``open()`` time;
+        here only the materialised array reference is dropped.
+        """
         self._frames = None
-        if archive is not None:
-            try:
-                archive.close()
-            except Exception:  # noqa: BLE001 -- best-effort release
-                logger.debug("FileFrameSource: npz close failed", exc_info=True)
         capture, self._capture = self._capture, None
         if capture is not None:
             try:

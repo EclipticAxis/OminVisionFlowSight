@@ -60,7 +60,7 @@
 - 🔌 **可扩展流水线（VisionCore）**：模块化 Pipeline / Stage 体系，内置去噪、检测、跟踪、目标状态、重检、事件等阶段，支持插件注册（Plugin Registry）、影子（Shadow）旁路验证与 NPZ/视频文件回放，可在不影响主链路的情况下逐步重构。
 - 📡 **事件总线与协议发布**：Qt 信号槽解耦的 EventBus 贯通采集 / 推理 / GUI / 录制线程；支持 JSON / CBOR 序列化，提供 UDP、Console 等适配器将目标状态对外发布。
 - 🖥️ **专业暗色 GUI**：Fusion 风格 + 动画系统的深色主题界面，支持多相机网格布局、启动画面、设置对话框与大量功能开关。
-- 🧪 **完善的测试**：`tests/` 下 1785 个 pytest 通过用例（另 1 项跳过），覆盖流水线各阶段、真实图像与文件回放双模式集成、序列化、事件总线、跟踪器行为快照与 Python/Rust 等价性。
+- 🧪 **完善的测试**：`tests/` 下 1787 个 pytest 通过用例（另 1 项跳过），覆盖流水线各阶段、真实图像与文件回放双模式集成、序列化、事件总线、跟踪器行为快照与 Python/Rust 等价性。
 
 > 提示：手部手势代码使用 MediaPipe 旧式 Solutions API，依赖版本限定为 `mediapipe>=0.10.14,<0.10.15`；当前验证的 0.10.35 与 1.0.1 已移除该 API，升级前需先迁移至 Tasks API。
 
@@ -211,8 +211,8 @@ OminVisionFlowSight/
 先安装开发依赖（含 pytest 与 Rust 扩展构建用 maturin）：`pip install -r requirements-dev.txt`。
 
 ```bash
-pytest tests/                                          # 全部用例（1785 通过，1 跳过）
-pytest tests/test_file_frame_source.py                 # FileFrameSource NPZ/视频/生命周期（31 例）
+pytest tests/                                          # 全部用例（1787 通过，1 跳过）
+pytest tests/test_file_frame_source.py                 # FileFrameSource NPZ/视频/生命周期（33 例）
 pytest tests/test_file_source_replay_integration.py    # 文件回放双 slot / 跳帧 / 断流（3 例）
 pytest tests/test_hand_gesture_recognizer.py           # MediaPipe Hands API / 数组布局兼容性（8 例）
 pytest tests/test_inferworker_real_frame_integration.py # 真实图像双模式 / Qt 信号 / TargetManager（5 例）
@@ -225,7 +225,7 @@ python benchmark/benchmark_tracker_rust.py             # 跟踪器性能基准�
 python tools/check_markdown_fences.py                 # Markdown 围栏配对检查（CI markdown-fences 同源）
 ```
 
-> 说明：全套件 1785 项通过、1 项跳过（2026-12-07）。架构守护用例通过 `tests/_runtime_checks.py` 在子进程中检查 import 副作用，并使用 UTF-8 避免 Windows 中文区域编码影响。
+> 说明：全套件 1787 项通过、1 项跳过（2026-12-07）。架构守护用例通过 `tests/_runtime_checks.py` 在子进程中检查 import 副作用，并使用 UTF-8 避免 Windows 中文区域编码影响。
 
 ## 文档
 

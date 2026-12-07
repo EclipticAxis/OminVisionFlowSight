@@ -935,7 +935,7 @@ MainWindow.closeEvent()
 | 2026-12-03 | 高级 AI 参数持久化修复（Issue #34）：`_on_confirm` 调用 `_save_ai_settings` 补上 matching_strategy/iou_threshold/velocity_clip/high_conf_thresh/redetect_budget/reid_min_tracks/reid_stride 七形参（此前漏传被存成默认值，GUI 控件修改不保留）；新增 test_confirm_persists_advanced_params 持久化用例（修复前失败、修复后通过） | ✅ 已合入 main（PR #35 → `d524e62`） |
 | 2026-12-06 | VisionCore 真实图像帧双模式对拍 + 最终检测单写 + 目标生命周期加固（[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.5.2、[tick 契约](docs/targetmanager-tick.md) 1.2.0、[source 契约](docs/target-track-source.md) 1.1.0、[StatePublisher](docs/state-publisher.md) B6.1）：真实合成图像经 QThread / InferWorker / RectangleDetector / RectangleTracker / Qt 信号 / TargetManager 对拍；共享后处理移至 Target/Event 前，最终检测的 tracked 子集双模式同源且每帧单写；TargetManager 以 `(slot_id, source, track_id)` 消除人轨/矩形轨碰撞与 zombie；tick 以 monotonic 处理时刻只清扫断流 slot，活跃帧仍由 submitted_ts 维护，避免高延迟 lost/recovered 抖动；StatePublisher 接受默认与带 source 的 Target ID；无 track_id 的手部手势仅 GUI 输出。本轮扩展专项 409 项及全套件 1751 项通过、1 项跳过） | ✅ 已合入 main（PR #36 → `8e9a0a4`） |
 
-| 2026-12-07 | FileFrameSource 与双模式录像回放（[设计](docs/file-frame-source.md) 1.0.0、[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.6.0）：新增 NPZ RGB 序列与常见视频源，统一 RGB、monotonic 时间戳、会话 frame_id、EOF/loop/close/reopen 与工厂注册；磁盘文件驱动双 slot、stride=2 的 Legacy/Pipeline 对拍，覆盖单路 EOF 隔离、predicted_only、TargetManager 终态与真实 tick 断流；源/回放相关 89 项及全套件 1785 项通过、1 项跳过） | 🚧 待评审（已验证） |
+| 2026-12-07 | FileFrameSource 与双模式录像回放（[设计](docs/file-frame-source.md) 1.1.0、[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.6.1）：新增 NPZ RGB 序列与常见视频源，统一 RGB、monotonic 时间戳、会话 frame_id、EOF/loop/close/reopen 与工厂注册；NPZ 非 NpzFile 统一 FrameSourceError、数组物化即关句柄；磁盘文件驱动双 slot、stride=2 的 Legacy/Pipeline 对拍，覆盖单路 EOF 隔离、predicted_only、TargetManager 终态与真实 tick 断流；源/回放相关 91 项及全套件 1787 项通过、1 项跳过） | 🚧 草稿 PR #37（已验证） |
 
 ### 11.3 已知问题
 
@@ -965,7 +965,7 @@ MainWindow.closeEvent()
 
 | 问题 | 说明 |
 |------|------|
-| **真实采集/显示端到端测试仍缺失** | FileFrameSource 已支持磁盘文件驱动双 slot、stride=2 的 Legacy/Pipeline 对拍，覆盖单路 EOF 隔离与真实 tick 断流（[parity](docs/inferworker-pipeline-parity.md) 0.6.0、[file source](docs/file-frame-source.md)）；但 CameraFrameSource、真实摄像头、真实 YOLO 模型、真实并发采集与 MainWindow 显示仍未组成端到端测试，不得把文件回放等同于完整采集→显示验证。全套件 1785 项通过、1 项跳过（2026-12-07）。 |
+| **真实采集/显示端到端测试仍缺失** | FileFrameSource 已支持磁盘文件驱动双 slot、stride=2 的 Legacy/Pipeline 对拍，覆盖单路 EOF 隔离与真实 tick 断流（[parity](docs/inferworker-pipeline-parity.md) 0.6.1、[file source](docs/file-frame-source.md)）；但 CameraFrameSource、真实摄像头、真实 YOLO 模型、真实并发采集与 MainWindow 显示仍未组成端到端测试，不得把文件回放等同于完整采集→显示验证。全套件 1787 项通过、1 项跳过（2026-12-07）。 |
 | **无性能回归测试** | A/B 测试协议已设计（`docs/performance-degradation-analysis.md` 4.2 节）但未自动化；跟踪器已有基准脚本（`benchmark/benchmark_tracker_rust.py`） |
 
 ### 12.3 文档层面

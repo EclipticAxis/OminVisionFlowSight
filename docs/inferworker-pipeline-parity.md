@@ -1,8 +1,8 @@
 # InferWorker Legacy 行为基线与 Pipeline 对拍契约
 
-> **版本**：0.6.0（2026-12-07）
+> **版本**：0.6.1（2026-12-07）
 > **范围**：0.5.x 既有文件 + `visioncore/source/file_source.py`、`tests/test_file_frame_source.py`、`tests/test_file_source_replay_integration.py`、`docs/file-frame-source.md`、`docs/inferworker-pipeline-parity.md`（本文件）、`PROJECT_BIBLE.md`；不改 `ai/tracker.py`、`rust/`
-> **状态**：0.5.x 已合入 main（PR #36 → `8e9a0a4`）；0.6.0 已实现并验证，待评审；FileFrameSource/回放相关 89 项通过，全套件 1785 项通过、1 项跳过（2026-12-07）
+> **状态**：0.5.x 已合入 main（PR #36 → `8e9a0a4`）；0.6.x 位于草稿 PR #37，已验证；0.6.1 NPZ review 收口完成，相关 91 项通过，全套件 1787 项通过、1 项跳过（2026-12-07）
 
 ## 目标与背景
 
@@ -46,6 +46,10 @@ VisionCore Pipeline（C8）正在逐里程碑迁移 Legacy 推理路径。迁移
 - **0.6.0 文件回放**：新增 FileFrameSource（NPZ RGB 序列与常见视频），
   用磁盘文件驱动双 slot、stride=2 的 Legacy/Pipeline 对拍，并覆盖单路
   EOF 不影响另一路、跳帧和真实 tick 断流。
+
+- **0.6.1 NPZ 加固**：非 NpzFile 负载统一 FrameSourceError，清理不再掩盖
+  原始错误；数组物化后立即关闭句柄。回放仍只验证 CoreFrame.image 进入
+  Worker，源 frame_id/timestamp/source_id 的 Pipeline 传播不在本阶段。
 
 **明确边界**：0.1.0–0.4.0 是 `_process_slot_frame` 级单元契约 + run 级
 单写契约；0.5.0 扩展到真实图像内容驱动的 run 级集成，但仍**不是**
@@ -354,6 +358,9 @@ NPZ 文件，每个文件含 8 帧移动矩形。真实 FileFrameSource 逐帧�
 
 视频容器另有小 MJPG 用例验证 BGR→RGB、EOF 与 loop 重开；NPZ 是 CI 的
 确定性主路径。此阶段仍不覆盖 CameraFrameSource、真实 YOLO 或 MainWindow。
+回放 harness 仅将 `CoreFrame.image` 传给 `submit_frame(np.ndarray)`，Worker
+自行生成 frame_id 和 submitted_ts；因此本层验证的是“文件读取 + Worker
+双模式行为”，不是源 Frame 信封进入 Pipeline 的身份/时序传播。
 
 ## 维护指南
 

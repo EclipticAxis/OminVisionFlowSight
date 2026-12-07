@@ -10,7 +10,10 @@ Covers:
     1. Constructor validation  -- missing path / directory / bad extension
     2. .npz replay             -- RGB order, sequence, copies, EOF, loop,
                                   frame_id / timestamp / source_id contract
-    3. Array validation        -- missing 'frames', wrong shape / dtype / N
+    3. Array validation        -- missing 'frames', wrong shape / dtype / N,
+                                  bare .npy payload renamed to .npz
+    3b. Handle lifetime        -- .npz file deletable right after open();
+                                  all frames still replay correctly
     4. Lifecycle               -- open idempotent, read-before-open,
                                   close idempotent + failure-safe, reopen
                                   resets session, health_check (incl. EOF),
@@ -329,6 +332,60 @@ def test_npz_object_array_rejected_at_open():
 
 
 # =======================================================================
+def test_npy_renamed_to_npz_rejected_with_clear_error():
+    """A genuine .npy payload saved under a .npz name must raise a clear
+    FrameSourceError -- never an AttributeError from cleanup calling
+    .close() on the returned ndarray -- and leave the source closed with
+    a still-safe close()."""
+    frames = _make_rgb_frames(2)
+    with _tmpdir() as td:
+        npy_path = Path(td) / "payload.npy"
+        np.save(npy_path, frames)  # genuine single-array .npy file
+        path = Path(td) / "renamed.npz"
+        npy_path.replace(path)     # same bytes, .npz name
+        src = FileFrameSource(path)
+        with raises(FrameSourceError, match="frames") as ctx:
+            src.open()
+        # The failure is the descriptive FrameSourceError itself, not a
+        # cleanup-time AttributeError leaking out of _open_npz.
+        assert isinstance(ctx.caught, FrameSourceError)
+        assert not isinstance(ctx.caught, AttributeError), (
+            f"cleanup leaked AttributeError: {ctx.caught!r}"
+        )
+        assert ".npz" in str(ctx.caught)
+        assert "frames" in str(ctx.caught)
+        assert src.is_open() is False
+        src.close()  # must be safe after the failed open
+        assert src.is_open() is False
+
+
+def test_npz_file_deletable_after_open_and_frames_materialised():
+    """open() must release the NpzFile handle: deleting the .npz file
+    right after open() (which Windows forbids while any handle is held)
+    must succeed, and every frame -- including loop wrap-arounds -- must
+    still replay correctly from the materialised array."""
+    frames = _make_rgb_frames(3)
+    with _tmpdir() as td:
+        path = _write_npz(Path(td), frames)
+        src = FileFrameSource(path, loop=True)
+        src.open()
+        try:
+            path.unlink()  # PermissionError on Windows if a handle is open
+            got: list[Frame] = []
+            for _ in range(7):  # 3 frames + 2 wrap-arounds
+                f = src.read()
+                assert f is not None, "loop=True source must not return None"
+                got.append(f)
+            assert [f.frame_id for f in got] == [0, 1, 2, 3, 4, 5, 6]
+            for i, f in enumerate(got):
+                assert np.array_equal(f.image, frames[i % 3]), (
+                    f"frame {i} content mismatch after the file was deleted"
+                )
+        finally:
+            src.close()
+        assert src.is_open() is False
+
+
 # 4. EOF / loop / frame_id / timestamp / source_id contract
 # ======================================================================
 

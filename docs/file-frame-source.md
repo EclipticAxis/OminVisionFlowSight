@@ -1,8 +1,8 @@
 # FileFrameSource 与录像回放契约
 
-> **版本**：1.0.0（2026-12-07）<br>
+> **版本**：1.1.0（2026-12-07）<br>
 > **范围**：`visioncore/source/file_source.py`、`visioncore/source/__init__.py`、`tests/test_file_frame_source.py`、`tests/test_file_source_replay_integration.py`、`docs/inferworker-pipeline-parity.md`、`PROJECT_BIBLE.md`<br>
-> **状态**：已实现并验证，待评审；FileFrameSource/回放相关 89 项通过，全套件 1785 项通过、1 项跳过（2026-12-07）
+> **状态**：草稿 PR #37，已验证；1.1.0 NPZ 类型错误与句柄生命周期收口完成，FileFrameSource/回放相关 91 项通过，全套件 1787 项通过、1 项跳过（2026-12-07）
 
 ## 目标与背景
 
@@ -33,6 +33,8 @@ VisionCore 的 FrameSource 已有统一生命周期和 Dummy 实现，但缺少�
 | 构造 | `FileFrameSource(path, source_id=None, loop=False)`；路径必须存在且为文件 |
 | 格式 | `.npz` 支持 `frames` 数组；视频支持 mp4/avi/mkv/mov/m4v/wmv，其他扩展名拒绝 |
 | NPZ 数组 | 必须 `N,H,W,3`、uint8、N>0，`allow_pickle=False`，内容已经是 RGB |
+| NPZ 类型 | `np.load` 返回非 NpzFile（例如 .npy 改名 .npz）时抛 FrameSourceError；清理不得用 AttributeError 掩盖原始错误 |
+| NPZ 句柄 | `archive["frames"]` 物化后立即关闭 NpzFile，成功/失败均关闭；会话期间不持有文件 fd，数组独立可读 |
 | 视频色彩 | OpenCV 输出 BGR，边界统一转 RGB；不改变现有 InferWorker RGB 契约 |
 | open | 幂等；资源初始化失败抛 FrameSourceError，失败后 close 仍安全 |
 | read | 未 open 抛 RuntimeError；EOF 返回 None，之后重复 read 仍为 None |
@@ -45,6 +47,7 @@ VisionCore 的 FrameSource 已有统一生命周期和 Dummy 实现，但缺少�
 | health_check | 资源打开且可用；EOF 本身不是故障，close 后为 False |
 | 图像所有权 | NPZ 读出复制，视频色彩转换生成新数组，调用方不得改写源缓存 |
 | factory | 注册 kind=`file`，可用 `create_frame_source("file", path=...)` 构造 |
+| 线程安全 | 实例非线程安全；同一实例的 read/close 应在同一线程调用或由外部同步，不提供隐式并发保证 |
 
 ## 回放测试契约
 
@@ -55,6 +58,12 @@ VisionCore 的 FrameSource 已有统一生命周期和 Dummy 实现，但缺少�
 - 一个 slot EOF 后另一个 slot 必须继续处理；EOF 断流后由真实 tick 推进
   目标生命周期，不用 fake TargetManager。
 - 时序字段 `source_ts` / `latency_ms` 不参与跨模式逐值比较；观察值必须深拷贝。
+- 回放驱动只把 `CoreFrame.image` 交给 `submit_frame(np.ndarray)`；Worker 另起
+  frame_id/submitted_ts，FileFrameSource 的 frame_id/timestamp/source_id 尚未
+  进入 Pipeline。本阶段不宣称源身份/时序传播已验证，CaptureStage 留待后续。
+- “确定性回放”指文件内容、帧顺序和跨模式输出可比较，不代表两次运行的
+  monotonic 时间轴相同。排序兜底 epsilon 只保证 timestamp 递增，不用于本
+  阶段速度估计；未来使用帧间 dt 时必须单独定义物理时间语义。
 - 真实视频仅在小 MJPG 用例中验证 BGR→RGB 与回绕；编码器不可用时明确跳过，
   不影响确定性 NPZ 主路径。
 
@@ -68,7 +77,12 @@ VisionCore 的 FrameSource 已有统一生命周期和 Dummy 实现，但缺少�
    或整个 `_process_slot_frame`；只允许屏蔽 YOLO 初始化与主推理。
 5. 本阶段不代表真实 CameraFrameSource 或 MainWindow 显示已接入；这些仍是
    后续里程碑，不能借回放结果宣称完整采集→显示端到端已覆盖。
-6. 回归命令：
+6. DummyFrameSource 的默认 loop=True、可写 loop/reset 用于连续测试流；File
+   默认 loop=False、只读 loop、close/open 新会话用于确定性文件回放，属于
+   有意 API 差异。需要不同播放策略时构造新实例，不依赖 `source.loop = ...`。
+7. NPZ 类型矩阵必须包含“.npy 负载伪装 .npz”；资源测试必须证明 open 后
+   文件可删除/重命名且已物化数组仍可读，防止句柄和错误掩蔽回归。
+8. 回归命令：
 
    ```powershell
    venv\Scripts\python.exe -m pytest tests/test_file_frame_source.py tests/test_file_source_replay_integration.py tests/test_frame_source.py -q
