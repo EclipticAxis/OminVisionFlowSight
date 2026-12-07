@@ -2,7 +2,7 @@
 
 > **版本**：0.6.1（2026-12-07）
 > **范围**：0.5.x 既有文件 + `visioncore/source/file_source.py`、`tests/test_file_frame_source.py`、`tests/test_file_source_replay_integration.py`、`docs/file-frame-source.md`、`docs/inferworker-pipeline-parity.md`（本文件）、`PROJECT_BIBLE.md`；不改 `ai/tracker.py`、`rust/`
-> **状态**：0.5.x 已合入 main（PR #36 → `8e9a0a4`）；0.6.x 位于草稿 PR #37，已验证；0.6.1 NPZ review 收口完成，相关 91 项通过，全套件 1787 项通过、1 项跳过（2026-12-07）
+> **状态**：0.5.x 已合入 main（PR #36 → `8e9a0a4`）；0.6.x 已合入 main（PR #37 → `c57f17b`）；0.6.1 NPZ review 收口完成，相关 91 项通过，全套件 1787 项通过、1 项跳过（2026-12-07）
 
 ## 目标与背景
 

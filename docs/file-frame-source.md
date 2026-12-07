@@ -2,7 +2,7 @@
 
 > **版本**：1.1.0（2026-12-07）<br>
 > **范围**：`visioncore/source/file_source.py`、`visioncore/source/__init__.py`、`tests/test_file_frame_source.py`、`tests/test_file_source_replay_integration.py`、`docs/inferworker-pipeline-parity.md`、`PROJECT_BIBLE.md`<br>
-> **状态**：草稿 PR #37，已验证；1.1.0 NPZ 类型错误与句柄生命周期收口完成，FileFrameSource/回放相关 91 项通过，全套件 1787 项通过、1 项跳过（2026-12-07）
+> **状态**：已合入 main（PR #37 → `c57f17b`）；1.1.0 NPZ 类型错误与句柄生命周期收口完成，FileFrameSource/回放相关 91 项通过，全套件 1787 项通过、1 项跳过（2026-12-07）
 
 ## 目标与背景
 
