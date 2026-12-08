@@ -598,6 +598,108 @@ def test_skipped_frame_uses_prediction_and_last_non_person(monkeypatch, pipeline
 
 
 # ======================================================================
+# 3.5 YOLO 关闭门控（C1）：person/skeleton/gesture 全关 + rectangle 开
+# ======================================================================
+
+
+@pytest.mark.parametrize("pipeline_enabled", [False, True])
+def test_yolo_disabled_hit_frame_skips_inference_and_tracker(monkeypatch, pipeline_enabled):
+    """YOLO 全关、rectangle 开：命中帧两模式均不调用推理 / tracker。
+
+    Legacy 与 Pipeline 命中帧都不得调用 ``_run_inference`` /
+    ``tracker.update`` / ``update_appearance``（rectangle-only 生产配置
+    不再浪费一次 pose 推理，其结果本也会被过滤为空）；即使开启去噪也
+    不得做无消费者的 denoise。共享后处理链（矩形 → dedupe → health）与
+    事件顺序两模式一致，矩形 track 仍经单写契约进入 TargetManager。
+    """
+    scenario = LegacyScenario(
+        raw_detections=[person_det()],
+        tracker_output=[person_det()],
+        rectangle_raw=[rectangle_raw_det()],
+    )
+    env = build_worker(
+        monkeypatch, scenario, rectangle=True, denoise=True,
+        pipeline_enabled=pipeline_enabled,
+    )
+    calls = _spy_mgr_updates(env.worker, monkeypatch)
+    # person/skeleton/gesture 全关（skeleton/gesture 默认即关）
+    env.worker.set_person_detection_enabled(False)
+    ts = time.monotonic()
+    result = env.worker._process_slot_frame(env.slot_id, 0, ts, FRAME)
+
+    # 推理与 tracker 完全未被触碰（redetect 回调从未注入 tracker）
+    assert env.backend.calls == 0
+    assert env.tracker.update_calls == 0
+    assert env.tracker.appearance_calls == 0
+    assert env.tracker.last_redetect_callback == "UNSET"
+    # 事件顺序：无 inference / tracker.update / update_appearance，
+    # 共享后处理链（矩形 → dedupe → health）顺序两模式一致
+    assert env.events == ["rectangle", "dedupe", "health"]
+    # 输出仅矩形检测（person 从未产生，display 过滤亦无对象）
+    assert {d["label"] for d in result} == {"rectangle"}
+    assert env.worker._last_detections[env.slot_id] is result
+    # source/latency 标记契约不变
+    assert result[0]["source_frame_id"] == 0
+    assert "source_ts" in result[0]
+    assert "latency_ms" in result[0]
+
+    # Target 单写契约：矩形 track 仍恰好写一次 TargetManager
+    if not pipeline_enabled:
+        env.worker._bypass_update_targets(env.slot_id, result, ts)
+    else:
+        assert env.worker._pipeline_target_updated is True
+    assert len(calls) == 1
+    rect_tracks = [tr for tr in calls[0] if tr.detection.class_name == "rectangle"]
+    assert len(rect_tracks) == 1
+
+
+def test_yolo_disabled_output_parity_between_modes(monkeypatch):
+    """同一 scenario 下 Legacy ↔ Pipeline 在 YOLO 关闭时输出逐字段一致。"""
+    outputs: dict[bool, list[dict]] = {}
+    for enabled in (False, True):
+        scenario = LegacyScenario(rectangle_raw=[rectangle_raw_det()])
+        env = build_worker(
+            monkeypatch, scenario, rectangle=True, pipeline_enabled=enabled,
+        )
+        env.worker.set_person_detection_enabled(False)
+        outputs[enabled] = env.worker._process_slot_frame(
+            env.slot_id, 0, time.monotonic(), FRAME,
+        )
+
+    def _strip(dets):
+        return [
+            {k: v for k, v in d.items()
+             if k not in ("source_frame_id", "source_ts", "latency_ms")}
+            for d in dets
+        ]
+
+    assert _strip(outputs[True]) == _strip(outputs[False])
+    assert len(outputs[False]) == 1
+    assert outputs[False][0]["label"] == "rectangle"
+
+
+@pytest.mark.parametrize("pipeline_enabled", [False, True])
+def test_yolo_disabled_skipped_frame_predict_step_unaffected(monkeypatch, pipeline_enabled):
+    """YOLO 关闭时跳帧路径不变：仍用 predict_step 填充，不触发推理。"""
+    predicted_person = person_det(track_state="predicted", predicted_only=True)
+    scenario = LegacyScenario(predicted_output=[predicted_person])
+    env = build_worker(
+        monkeypatch, scenario, stride=2, pipeline_enabled=pipeline_enabled,
+    )
+    env.worker.set_person_detection_enabled(False)
+
+    skipped = env.worker._process_slot_frame(env.slot_id, 1, time.monotonic(), FRAME)
+
+    # 跳帧只走 predict_step；推理 / tracker.update / 后处理均未执行
+    assert env.events == ["tracker.predict_step"]
+    assert env.backend.calls == 0
+    assert env.tracker.update_calls == 0
+    assert env.tracker.appearance_calls == 0
+    assert skipped == [predicted_person]
+    assert env.worker._last_detections[env.slot_id] is skipped
+
+
+# ======================================================================
 # 4. 扩展字段保留 + source/latency 契约（生产 schema，无 bbox 键）
 # ======================================================================
 

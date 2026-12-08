@@ -1,8 +1,8 @@
 # VisionCore 生产验收：真实语义、多路并发与性能门槛
 
-> **版本**：0.2.0（2026-12-08）
-> **范围**：真实摄像头 E2E、Legacy/Pipeline 性能与内存 A/B、自动验收门槛及对应测试/结果
-> **状态**：已合入 main（PR #40 → `c5a9635`）；默认仍为 Legacy；A3/A4 与性能回归调查未完成
+> **版本**：0.3.0（2026-12-08）
+> **范围**：真实摄像头 E2E、Legacy/Pipeline 性能与内存 A/B、自动验收门槛、cutover CI 及对应测试/结果
+> **状态**：0.3.0 待合并（基于 main `4654928`）；0.2.x 已合入 main（PR #40 → `c5a9635`）；默认仍为 Legacy；A3/A4 与严格性能复测未完成
 
 ---
 
@@ -47,9 +47,17 @@ PR #39 已提供可逆灰度、性能工具和单摄像头真实链路。本阶�
 | G11 | 证据必须归因到被测代码提交 | 默认 `require_clean_git=true`，支持 `--expected-revision`；dirty/unknown/不匹配不得签收 |
 | G12 | p95 必须有最低样本量 | 默认 `min_latency_samples=30`，短样本只能作冒烟 |
 | G13 | 稳定 track 只能来自真实检出 | 排除 `predicted_only`，记录 `predicted_excluded_count` |
+| G14 | 可选绝对 FPS 下限，防止相对回归掩盖双模式都很慢 | `--min-fps` 显式启用；Legacy/Pipeline 逐次与聚合口径均须达标 |
 
 G3–G5 是本阶段工具默认建议，不是未经评审的性能承诺；发布负责人可通过
 显式参数调整并保留在结果 JSON 中。
+
+G14 默认不启用，保持既有报告与调用方兼容。启用后，单次报告的两种模式
+都必须达到下限；重复报告除逐次检查外，还检查 `aggregate.modes.*.fps_median`，
+单次失败不能被中位数吸收。负数、NaN、inf 配置在 CLI 以退出码 2 拒绝，缺失或
+非有限 FPS 证据不得判通过。`--min-fps 15` 对应项目当前“推理 + 显示 ≥15fps”
+目标，但只对明确的真实工作负载有签收意义；编排 stub 的高 FPS 不得替代真实
+模型、GUI 与摄像头组合验收。
 
 ## 4. 真实硬件配置
 
@@ -74,18 +82,25 @@ TargetManager/CameraCell 数据一致。多路验收逐 slot 检查真实帧、Q
 由 `benchmark/check_visioncore_cutover.py` 独立判定。典型预发布命令：
 
 ```powershell
+$releaseSha = git rev-parse HEAD
+
 venv\Scripts\python.exe benchmark\benchmark_visioncore_cutover.py `
   --compact --duration 7200 --slots 4 --stride 2 `
   --output benchmark/results/cutover/visioncore_pre_release_soak.json
 
 venv\Scripts\python.exe benchmark\check_visioncore_cutover.py `
   benchmark/results/cutover/visioncore_pre_release_soak.json `
-  --require-memory --min-duration 7200
+  --require-memory --min-duration 7200 --min-fps 15 `
+  --expected-revision $releaseSha
 ```
 
 开发冒烟必须缩短时长并降低 `--min-duration` 预期；不得把冒烟结果写入
 “预发布已通过”。修改指标口径、默认值或 JSON schema 时，必须同步 gate
 测试、本文档和 `PROJECT_BIBLE.md`。
+
+上述命令默认测量编排长稳。真实模型发布验收必须另跑显式
+`--real-model <模型路径>` 的组合，并核对报告 `measurement.scope=model_inference`；
+真实摄像头语义仍由 A2/A3 E2E 签收，三类证据不得互相替代。
 
 `requirements-dev.txt` 声明 `psutil>=5.9`，仅用于开发验收；Windows 缺少该
 依赖时内存为未测量，`--require-memory` 会失败。Linux 页大小取 `SC_PAGE_SIZE`，
@@ -116,9 +131,11 @@ start→end，不做绝对 RSS 高低比较。
 - A2 单摄像头真实语义：默认 `VDP_E2E_REQUIRED_LABEL=person`，
   **2 passed, 1 skipped in 20.67s**；双模式均满足合法 bbox、稳定 track、
   Target/Cell 一致。多路用例因当前仅一块摄像头而明确跳过，A3 未签收。
-- 真实 `yolo26n` 30 帧 gate：通过（8 项检查全过）；Legacy/Pipeline 均约
-  76.92 FPS，p95 分别约 14.86ms/16.34ms，warmup 后内存增量约 0.05MB/0MB。
-  这是短样本证据，不是长稳签收。
+- 真实 `yolo26n` 30 帧 gate：通过；现存 JSON 的 Legacy/Pipeline FPS 为
+  50.59/54.84，p95 为 22.27ms/22.10ms，warmup 后内存增量约 0.05MB/0MB。
+  这是短样本证据，不是长稳签收。0.3.0 按现存
+  `20261208_visioncore_acceptance_yolo26n_30f_memory.json` 校正此前文字中的
+  76.92 FPS 与 14.86/16.34ms，不修改历史测量文件。
 - 编排 60 帧 gate：未通过，Legacy 384 FPS、Pipeline 349.34 FPS，且 Pipeline
   p95 超出 10% 预算；结果保留在 `20261208_visioncore_cutover_orchestration_verdict.json`，
   后续需调查而非放宽门槛。
@@ -149,3 +166,33 @@ start→end，不做绝对 RSS 高低比较。
 - CI `benchmark-and-gate` 已在真实 PR 头通过：checkout 使用 PR 头 SHA，安装
   最小 Qt 系统库与 benchmark 依赖，事件驱动时延测量、内存检查及
   `expected_revision` 均通过。证据以 CI artifact 与上述本地历史证据并存。
+
+## 9. 预发布加固（0.3.0，待合并）
+
+- cutover workflow 的 `pull_request.paths` 与 `push.paths` 均加入
+  `ai/inference.py`，避免 Legacy/Pipeline 共享推理与后处理改动绕过性能门禁；
+  新增结构化 workflow 契约测试，CI 仍固定为 2 slot、10%/20% 宽预算冒烟，
+  不得覆盖预发布 5%/10% 默认严格预算。
+- 新增 G14 `--min-fps`，只补绝对能力下限，不改变 G3 相对回归门槛，也不
+  放宽任何既有预算。
+- 使用上述真实模型 30 帧报告补验 `--min-fps 15`：12 项检查全过，Legacy/
+  Pipeline FPS 为 50.59/54.84；派生 verdict 留存为
+  `20261208_visioncore_acceptance_yolo26n_30f_memory_minfps15_verdict.json`。
+  该校验只证明新 gate 可复核既有证据，不把短跑升级为 A4 签收。
+- 同步校正本文与接管准备文档中和现存 JSON 不一致的历史数字；后续报告继续
+  使用唯一文件名，文档引用必须能在对应 verdict 中复核。
+- 在 main `465492823346258a4837e0a5464fbb6f1fcaddcb` 的干净已跟踪工作区
+  执行 5 次独立 4 slot × 60 帧编排 A/B：Legacy/Pipeline FPS 中位数为
+  497.19/459.27（回退约 7.63%），p95 为 3.208/3.649ms（增加约 13.73%），
+  严格 verdict 未通过。证据保存在
+  `benchmark/results/cutover/20261208_pre_release_strict_4654928.json` 及对应
+  `_verdict.json`；这是编排 stub 结果，只用于定位 Pipeline 额外开销。
+- 因上述严格基线未通过，本轮不得宣称 A4 已签收，也不得翻转默认模式；
+  后续必须在性能修正后的发布提交上重跑，不得复用该失败 verdict 或降低预算。
+- C1/C3 最小等价性优化后，开发工作区 5 次 4 slot × 600 帧复测的逐次与聚合
+  **非 provenance 检查全部通过**：FPS 中位数 502.96/503.22，p95 为
+  2.842/2.952ms，并同时满足 `--min-duration 1 --min-fps 15`。但总 verdict
+  仍因 `git.dirty=true` 正确失败；这只是开发性能证据，正式发布提交必须重跑。
+  详见 [性能回归调查](visioncore-performance-regression.md) §10。
+- 本轮全套件：**1967 passed, 2 skipped**。A3 仍缺第二/第四块真实摄像头，
+  A4 仍缺清洁发布 SHA 与长时 soak，默认继续 Legacy。

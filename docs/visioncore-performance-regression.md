@@ -1,8 +1,8 @@
 # VisionCore 编排性能回归调查与重复测量契约
 
-> **版本**：0.1.0（2026-12-08）
-> **范围**：`benchmark/benchmark_visioncore_cutover.py`、`benchmark/check_visioncore_cutover.py`、重复 A/B 与分阶段耗时测试、性能验收 CI
-> **状态**：已合入 main（PR #41 → `b1de891`）；默认仍为 Legacy；A3/A4 与后续所有权迁移未完成
+> **版本**：0.2.0（2026-12-08）
+> **范围**：`ai/inference.py`、`visioncore/pipeline/`、`benchmark/benchmark_visioncore_cutover.py`、`benchmark/check_visioncore_cutover.py`、重复 A/B 与分阶段耗时测试、性能验收 CI
+> **状态**：0.2.0 待合并（基于 main `4654928`）；0.1.x 已合入 main（PR #41 → `b1de891`）；默认仍为 Legacy；A3/A4 与严格性能复测未完成
 
 ---
 
@@ -119,3 +119,69 @@ Worker 方法按 `(id(instance), method)` 去重，禁止多 slot 嵌套包装�
 | R8 | 当前 PR 证据以 PR 头 CI artifact 为准 | 父提交生成的历史数据不得冒充当前 HEAD；禁止证据自指提交 |
 | R9 | CI 冒烟与预发布预算分离 | CI 使用 10%/20% 降低平台抖动；预发布默认 5%/10% 不变 |
 | R10 | 重复 A/B 交替首发 | 降低同进程 legacy→pipeline 固定顺序偏差，并记录 mode_order |
+
+## 9. 当前 HEAD 严格复测（0.2.0，待合并）
+
+在 main `465492823346258a4837e0a5464fbb6f1fcaddcb` 上执行 5 次独立
+4 slot × 60 帧编排 A/B，沿用 R1/R10 与预发布 5%/10% 严格预算：
+
+- FPS 中位数：Legacy 497.19、Pipeline 459.27，回退约 **7.63%**；
+- p95 中位数：Legacy 3.208ms、Pipeline 3.649ms，增加约 **13.73%**；
+- 5 次中 2 次 FPS 检查失败、3 次 p95 检查失败（逐次失败可能重叠），
+  几何一致、帧记账、零回退与内存检查通过；
+- 总 verdict 为 FAIL，证据为
+  `benchmark/results/cutover/20261208_pre_release_strict_4654928.json` 及对应
+  `_verdict.json`。
+
+该结果再次说明单次历史通过不能代替当前发布提交复测，但也不能把一次
+新失败直接归因于某个 Stage。后续优化必须依据本次 profiling，并在修改后的
+干净提交上重新执行同一命令；不得通过放宽预算、删除离群重复或把 CI 宽预算
+冒烟当作严格签收来关闭本项。
+
+## 10. 最小等价性优化与开发复测（0.2.0，待合并）
+
+### 10.1 已实施修改
+
+| 编号 | 修改 | 行为与性能契约 |
+|---|---|---|
+| C1 | Pipeline 入口及 Detector/Tracker adapter 复用 `_should_run_yolo_inference()` 门控 | person/skeleton/gesture 全关时，Pipeline 与 Legacy 都不做无消费者的 denoise，也不调用模型、`tracker.update`、`update_appearance` 或 redetect；共享后处理、矩形输出、Target 单写及跳帧 `predict_step` 不变。同时修复 rectangle-only 生产配置多跑一次且结果被丢弃的 pose 推理 |
+| C3 | `invoke_with_frame_context` 缓存签名选择决策 | 按稳定 callable 弱引用缓存，保持窄签名、`**kwargs`、partial/绑定方法、异常回退与内部 TypeError 单次执行语义；不可弱引用/不可哈希对象回退现算 |
+| C4 | 提升无循环依赖的函数内 import，删除死 import | 不改 Stage 拓扑、数据所有权或事件语义 |
+
+本轮明确**未实施**零 EventBus 订阅者时跳过 TargetState 投影/事件的 C2
+候选，避免在性能证据已经足够时引入额外的可观察性语义变化。
+
+### 10.2 60 帧同口径复测
+
+工作区开发复测仍使用 5 次、4 slot × 60 帧：
+
+- FPS 中位数：Legacy 467.31、Pipeline 460.38，回退收敛至约 **1.48%**；
+- p95 中位数：Legacy 3.372ms、Pipeline 3.578ms，增幅收敛至约 **6.11%**；
+- 聚合 FPS/p95 已回到预算内，但仍有单次离群失败，且 `git.dirty=true`，
+  不作为发布签收。
+
+### 10.3 600 帧长样本复测
+
+为区分短跑离群与稳定开销，保持相同 seed、5 次独立 A/B、4 slot 和严格预算，
+将每次改为 600 帧、warmup 50，并增加 `--min-duration 1 --min-fps 15`：
+
+- FPS 中位数：Legacy 502.96、Pipeline 503.22，无相对回退；
+- p95 中位数：Legacy 2.842ms、Pipeline 2.952ms，增加约 **3.87%**；
+- 最大 RSS 增长率：Legacy 约 0.107%、Pipeline 约 0.093%；
+- **5 次逐次检查和顶层聚合检查中，除 `git_provenance` 外全部通过**：
+  几何一致、帧记账、零回退、FPS/p95、内存、最短时长、样本量和双模式绝对
+  FPS 均通过；唯一失败是开发工作区 `dirty=true`，门禁按 G11 正确拒签。
+
+证据为 `benchmark/results/cutover/20261208_dev_c1_c3_strict_600f.json` 与对应
+`_verdict.json`。这只是修改后代码的开发性能证据，**不是干净发布 SHA 签收，
+也不是 A3/A4**：未覆盖真实多摄像头、真实模型长稳或 7200 秒 soak。后续在
+发布提交上重跑同一命令时不得关闭 `require_clean_git` 或忽略 provenance。
+
+### 10.4 维护指南
+
+- 修改 C1 门控必须运行 `test_inferworker_migration.py`、
+  `test_inferworker_pipeline_contract.py`、failover/resilience 与真实帧/文件回放；
+  不得为了让旧探针计数成立而恢复无用模型调用。
+- 修改 C3 缓存必须运行 `test_frame_context_decision_cache.py`、CoreFrame 提交与
+  回放测试；不得捕获函数体 TypeError 后重放。
+- 本轮全套件：**1967 passed, 2 skipped**。默认仍为 Legacy，A3/A4 未签收。

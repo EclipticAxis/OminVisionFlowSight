@@ -49,10 +49,16 @@ from visioncore.pipeline.frame_context import (
 )
 from visioncore.pipeline.policy import PIPELINE_FAILURE_THRESHOLD
 
+# C1 微优化：以下两个符号原为函数内 lazy import，提升到模块级。
+# 无循环导入风险：visioncore.pipeline / visioncore.core.frame 均不反向
+# 依赖 ai.inference，且 visioncore.pipeline 包已因上方 frame_context
+# 导入在本模块加载时完成初始化。
+from visioncore.core.frame import Frame as CoreFrame
+from visioncore.pipeline import PipelineContext
+
 if TYPE_CHECKING:
     # VisionCore 类型引用 —— 仅用于类型检查，不影响运行时。
     from visioncore.core import Event as CoreEvent
-    from visioncore.core import Frame as CoreFrame
     from visioncore.core import Target as CoreTarget
 
 
@@ -819,13 +825,10 @@ class InferWorker(QThread):
         返回 ``list[dict]``（与 Legacy 路径格式完全一致），供
         ``detection_ready.emit`` 和 ``_bypass_update_targets`` 使用。
         """
-        from visioncore.pipeline import PipelineContext
-        from visioncore.core.frame import Frame as CoreFrame
-
         original_frame = frame
         infer_frame = (
             self._denoise_frame(original_frame)
-            if self._denoise_method != "none"
+            if self._denoise_method != "none" and self._should_run_yolo_inference()
             else original_frame
         )
 
@@ -2359,8 +2362,6 @@ class InferWorker(QThread):
         重要：源 timestamp/frame_id 不得进入 TargetManager 生命周期或
         推理调度。它们可以是 monotonic、wall-clock 或会话相对值。
         """
-        from visioncore.core.frame import Frame as CoreFrame
-
         if not isinstance(frame, CoreFrame):
             raise TypeError(
                 f"submit_core_frame expects a visioncore Frame, got {type(frame).__name__}"

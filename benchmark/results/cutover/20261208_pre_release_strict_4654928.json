@@ -1,0 +1,1558 @@
+{
+  "schema_version": "1.4",
+  "git": {
+    "revision": "465492823346258a4837e0a5464fbb6f1fcaddcb",
+    "short": "46549282",
+    "branch": "main",
+    "dirty": false,
+    "untracked_count": 16
+  },
+  "config": {
+    "frames": 60,
+    "slots": 4,
+    "stride": 2,
+    "warmup": 10,
+    "duration_s": null,
+    "seed": 20261208,
+    "real_model": null,
+    "inference_stub": true,
+    "tag": "pre-release-strict-4654928",
+    "compact": true,
+    "repeat": 5,
+    "alternate_order": true
+  },
+  "measurement": {
+    "scope": "orchestration",
+    "notes": [
+      "帧时延口径：submit_core_frame 前的 perf_counter → detection_ready 回调内的 perf_counter，含提交锁、队列等待、处理与跨线程信号投递。",
+      "inference_stub=true：YOLO 主推理被桩化为返回 []（无模型文件、无 GPU/摄像头参与）。本结果测量的是采集→管线→调度的编排开销，不代表任何模型推理性能，不得据此得出 VisionCore 性能结论。",
+      "主推理无人时可能触发 person_conf=0 健康回退；该状态与日志保留，解释 FPS/p95 时不得忽略。",
+      "--compact：comparison 在内存基于完整逐帧快照完成后，输出省略每模式 snapshot.per_frame，仅保留 snapshot 元数据与聚合指标。",
+      "repeat>1：每次独立 A/B 都保留并逐次过 gate；汇总 FPS/p95 使用中位数，内存使用单次最大增长率。多次运行强制 compact。"
+    ],
+    "timing": {
+      "wait_strategy": "qt_event_loop",
+      "latency_clock": "perf_counter",
+      "wall_clock": "perf_counter",
+      "deadline_clock": "monotonic",
+      "note": "FPS 受轮询量子影响；短样本需结合 min_latency_samples 与重复测量解读。"
+    },
+    "mode_order": [
+      "legacy",
+      "pipeline"
+    ],
+    "memory_execution": "legacy_then_pipeline_same_process",
+    "aggregation": "median_of_independent_runs"
+  },
+  "modes": {
+    "legacy": {
+      "mode": "legacy",
+      "pipeline_enabled": false,
+      "pipeline_fallback_count": 0,
+      "frames_submitted": 240,
+      "frames_processed": 240,
+      "frames_hit": 120,
+      "frames_skipped": 120,
+      "frames_rejected": 0,
+      "wall_time_s": 0.4827119000037783,
+      "fps": 497.1909745712121,
+      "latency_s": {
+        "count": 240,
+        "mean": 0.0019258362499082675,
+        "p50": 0.0017643499995756429,
+        "p95": 0.003208399996947264,
+        "p99": 0.0037234590017760625,
+        "min": 0.0008165999970515259,
+        "max": 0.004376699995191302,
+        "aggregation": "median_of_independent_runs"
+      },
+      "memory": {
+        "start_rss_bytes": 627658752,
+        "end_rss_bytes": 627728384,
+        "peak_rss_bytes": 627728384,
+        "delta_rss_bytes": 69632,
+        "sample_count": 4,
+        "scope": "psutil_process_rss",
+        "baseline": "post_warmup",
+        "note": "同进程 warmup 后测量窗 RSS 趋势；不等于内存泄漏证明。",
+        "delta_rss_bytes_max": 122880,
+        "growth_ratio_max": 0.00019759331344227312,
+        "aggregation": "max_growth_across_runs"
+      },
+      "profiling": {
+        "stage_latency_s": {
+          "CaptureStage": {
+            "count": 280,
+            "mean": 2.6986071497958618e-05,
+            "p50": 2.354999742237851e-05,
+            "p95": 4.7810000251047316e-05,
+            "p99": 5.3015000448795006e-05,
+            "min": 1.1500000255182385e-05,
+            "max": 0.0001551000023027882
+          }
+        },
+        "worker_latency_s": {
+          "_postprocess_slot_detections": {
+            "count": 140,
+            "mean": 0.0010435300004506384,
+            "p50": 0.0008664500019222032,
+            "p95": 0.002079755003069295,
+            "p99": 0.0024660469989612435,
+            "min": 0.0005165999973542057,
+            "max": 0.002635600001667626
+          }
+        }
+      },
+      "snapshot": {
+        "strategy": "all",
+        "captured_frames": 240,
+        "total_frames": 240,
+        "truncated": false,
+        "per_frame_omitted": true
+      },
+      "frame_accounting": "last_run_only"
+    },
+    "pipeline": {
+      "mode": "pipeline",
+      "pipeline_enabled": true,
+      "pipeline_fallback_count": 0,
+      "frames_submitted": 240,
+      "frames_processed": 240,
+      "frames_hit": 120,
+      "frames_skipped": 120,
+      "frames_rejected": 0,
+      "wall_time_s": 0.5225665999969351,
+      "fps": 459.27160289503314,
+      "latency_s": {
+        "count": 240,
+        "mean": 0.0021000854165625546,
+        "p50": 0.0019222499977331609,
+        "p95": 0.0036489550046098873,
+        "p99": 0.004239386999543057,
+        "min": 0.0006359000035445206,
+        "max": 0.005068099999334663,
+        "aggregation": "median_of_independent_runs"
+      },
+      "memory": {
+        "start_rss_bytes": 628035584,
+        "end_rss_bytes": 628150272,
+        "peak_rss_bytes": 628150272,
+        "delta_rss_bytes": 114688,
+        "sample_count": 5,
+        "scope": "psutil_process_rss",
+        "baseline": "post_warmup",
+        "note": "同进程 warmup 后测量窗 RSS 趋势；不等于内存泄漏证明。",
+        "delta_rss_bytes_max": 323584,
+        "growth_ratio_max": 0.0005168601075592426,
+        "aggregation": "max_growth_across_runs"
+      },
+      "profiling": {
+        "stage_latency_s": {
+          "CaptureStage": {
+            "count": 280,
+            "mean": 3.0033214534341825e-05,
+            "p50": 2.559999848017469e-05,
+            "p95": 4.751999804284424e-05,
+            "p99": 6.298400512605439e-05,
+            "min": 1.2600001355167478e-05,
+            "max": 0.00047030000132508576
+          },
+          "detect": {
+            "count": 140,
+            "mean": 9.00428593532914e-06,
+            "p50": 8.800001523923129e-06,
+            "p95": 1.5415000962093466e-05,
+            "p99": 1.7826997500378628e-05,
+            "min": 2.7999994927085936e-06,
+            "max": 1.9899998733308166e-05
+          },
+          "track": {
+            "count": 140,
+            "mean": 2.9464999949725877e-05,
+            "p50": 2.9650000215042382e-05,
+            "p95": 4.442000354174524e-05,
+            "p99": 7.00080003298353e-05,
+            "min": 1.0600000678095967e-05,
+            "max": 9.770000178832561e-05
+          },
+          "shared_postprocess": {
+            "count": 140,
+            "mean": 0.0012074328572842725,
+            "p50": 0.0009842500003287569,
+            "p95": 0.002317475003656,
+            "p99": 0.002406830999534577,
+            "min": 0.0004976999989594333,
+            "max": 0.0028384000033838674
+          },
+          "targets": {
+            "count": 140,
+            "mean": 4.6833571832394225e-05,
+            "p50": 4.255000385455787e-05,
+            "p95": 8.07450029242318e-05,
+            "p99": 9.468600190302819e-05,
+            "min": 2.319999475730583e-05,
+            "max": 9.919999865815043e-05
+          },
+          "events": {
+            "count": 140,
+            "mean": 1.6065714745699163e-05,
+            "p50": 1.4500001270789653e-05,
+            "p95": 2.70450018433621e-05,
+            "p99": 4.2383002582937476e-05,
+            "min": 8.39999847812578e-06,
+            "max": 5.7999997807201e-05
+          }
+        },
+        "worker_latency_s": {
+          "_run_inference": {
+            "count": 140,
+            "mean": 1.16357155742922e-06,
+            "p50": 1.1000010999850929e-06,
+            "p95": 2.0000006770715117e-06,
+            "p99": 2.6220009749522404e-06,
+            "min": 4.00003045797348e-07,
+            "max": 3.1000017770566046e-06
+          },
+          "tracker.update": {
+            "count": 140,
+            "mean": 1.79392855248547e-05,
+            "p50": 1.7700000171316788e-05,
+            "p95": 2.8649998785112934e-05,
+            "p99": 5.173199868295325e-05,
+            "min": 5.699999746866524e-06,
+            "max": 7.46000005165115e-05
+          },
+          "tracker.update_appearance": {
+            "count": 140,
+            "mean": 3.0857145507720167e-06,
+            "p50": 3.1999989005271345e-06,
+            "p95": 4.704999446403233e-06,
+            "p99": 6.4320008823415085e-06,
+            "min": 1.0000003385357559e-06,
+            "max": 1.0200004908256233e-05
+          },
+          "_postprocess_slot_detections": {
+            "count": 140,
+            "mean": 0.0011748235712730093,
+            "p50": 0.0009540499995637219,
+            "p95": 0.002261190000717761,
+            "p99": 0.0023522400024376107,
+            "min": 0.00048329999845009297,
+            "max": 0.0027765000049839728
+          }
+        }
+      },
+      "snapshot": {
+        "strategy": "all",
+        "captured_frames": 240,
+        "total_frames": 240,
+        "truncated": false,
+        "per_frame_omitted": true
+      },
+      "frame_accounting": "last_run_only"
+    }
+  },
+  "comparison": {
+    "ran_both": true,
+    "frames_compared": 1200,
+    "lengths_matched": true,
+    "consistent": true,
+    "mismatch_frames": 0,
+    "max_position_delta": 0.0,
+    "position_tolerance": 0.05,
+    "notes": [
+      "consistent 要求每次独立 A/B 都一致，未用中位数掩盖单次失败。"
+    ]
+  },
+  "repetitions": [
+    {
+      "schema_version": "1.3",
+      "git": {
+        "revision": "465492823346258a4837e0a5464fbb6f1fcaddcb",
+        "short": "46549282",
+        "branch": "main",
+        "dirty": false,
+        "untracked_count": 16
+      },
+      "config": {
+        "frames": 60,
+        "slots": 4,
+        "stride": 2,
+        "warmup": 10,
+        "duration_s": null,
+        "seed": 20261208,
+        "real_model": null,
+        "inference_stub": true,
+        "tag": "pre-release-strict-4654928",
+        "compact": true,
+        "repeat": 5,
+        "alternate_order": true
+      },
+      "measurement": {
+        "scope": "orchestration",
+        "notes": [
+          "帧时延口径：submit_core_frame 前的 perf_counter → detection_ready 回调内的 perf_counter，含提交锁、队列等待、处理与跨线程信号投递。",
+          "inference_stub=true：YOLO 主推理被桩化为返回 []（无模型文件、无 GPU/摄像头参与）。本结果测量的是采集→管线→调度的编排开销，不代表任何模型推理性能，不得据此得出 VisionCore 性能结论。",
+          "主推理无人时可能触发 person_conf=0 健康回退；该状态与日志保留，解释 FPS/p95 时不得忽略。",
+          "--compact：comparison 在内存基于完整逐帧快照完成后，输出省略每模式 snapshot.per_frame，仅保留 snapshot 元数据与聚合指标。"
+        ],
+        "timing": {
+          "wait_strategy": "qt_event_loop",
+          "latency_clock": "perf_counter",
+          "wall_clock": "perf_counter",
+          "deadline_clock": "monotonic",
+          "note": "FPS 受轮询量子影响；短样本需结合 min_latency_samples 与重复测量解读。"
+        },
+        "mode_order": [
+          "legacy",
+          "pipeline"
+        ],
+        "memory_execution": "legacy_then_pipeline_same_process"
+      },
+      "modes": {
+        "legacy": {
+          "mode": "legacy",
+          "pipeline_enabled": false,
+          "pipeline_fallback_count": 0,
+          "frames_submitted": 240,
+          "frames_processed": 240,
+          "frames_hit": 120,
+          "frames_skipped": 120,
+          "frames_rejected": 0,
+          "wall_time_s": 0.5109543999933521,
+          "fps": 469.7092343330884,
+          "latency_s": {
+            "count": 240,
+            "mean": 0.002034691666843476,
+            "p50": 0.0018354499989072792,
+            "p95": 0.003688645003421697,
+            "p99": 0.004423632997422827,
+            "min": 0.0005850000015925616,
+            "max": 0.004951200004143175
+          },
+          "memory": {
+            "start_rss_bytes": 621883392,
+            "end_rss_bytes": 622006272,
+            "peak_rss_bytes": 622006272,
+            "delta_rss_bytes": 122880,
+            "sample_count": 5,
+            "scope": "psutil_process_rss",
+            "baseline": "post_warmup",
+            "note": "同进程 warmup 后测量窗 RSS 趋势；不等于内存泄漏证明。"
+          },
+          "profiling": {
+            "stage_latency_s": {
+              "CaptureStage": {
+                "count": 280,
+                "mean": 3.0719286093829266e-05,
+                "p50": 2.9000002541579306e-05,
+                "p95": 5.090499507787172e-05,
+                "p99": 6.122099475760478e-05,
+                "min": 1.2300006346777081e-05,
+                "max": 6.560000474564731e-05
+              }
+            },
+            "worker_latency_s": {
+              "_postprocess_slot_detections": {
+                "count": 140,
+                "mean": 0.0012374442858604847,
+                "p50": 0.0010336500017729122,
+                "p95": 0.002411634999953093,
+                "p99": 0.0026768019992596216,
+                "min": 0.0004206000012345612,
+                "max": 0.003345000004628673
+              }
+            }
+          },
+          "snapshot": {
+            "strategy": "all",
+            "captured_frames": 240,
+            "total_frames": 240,
+            "truncated": false,
+            "per_frame_omitted": true
+          }
+        },
+        "pipeline": {
+          "mode": "pipeline",
+          "pipeline_enabled": true,
+          "pipeline_fallback_count": 0,
+          "frames_submitted": 240,
+          "frames_processed": 240,
+          "frames_hit": 120,
+          "frames_skipped": 120,
+          "frames_rejected": 0,
+          "wall_time_s": 0.5225665999969351,
+          "fps": 459.27160289503314,
+          "latency_s": {
+            "count": 240,
+            "mean": 0.0020986054166921048,
+            "p50": 0.0019909500042558648,
+            "p95": 0.0036489550046098873,
+            "p99": 0.004200278000644175,
+            "min": 0.0006586000017705373,
+            "max": 0.004446200000529643
+          },
+          "memory": {
+            "start_rss_bytes": 623435776,
+            "end_rss_bytes": 623554560,
+            "peak_rss_bytes": 623554560,
+            "delta_rss_bytes": 118784,
+            "sample_count": 5,
+            "scope": "psutil_process_rss",
+            "baseline": "post_warmup",
+            "note": "同进程 warmup 后测量窗 RSS 趋势；不等于内存泄漏证明。"
+          },
+          "profiling": {
+            "stage_latency_s": {
+              "CaptureStage": {
+                "count": 280,
+                "mean": 2.9979285760159007e-05,
+                "p50": 2.7850001060869545e-05,
+                "p95": 4.810000245925039e-05,
+                "p99": 5.790899980638636e-05,
+                "min": 1.2099997547920793e-05,
+                "max": 7.140000525396317e-05
+              },
+              "detect": {
+                "count": 140,
+                "mean": 9.559285795798392e-06,
+                "p50": 9.250001312466338e-06,
+                "p95": 1.5410000924021e-05,
+                "p99": 1.8344001437071706e-05,
+                "min": 3.1999952625483274e-06,
+                "max": 2.1699997887481004e-05
+              },
+              "track": {
+                "count": 140,
+                "mean": 3.069571430387441e-05,
+                "p50": 3.045000266865827e-05,
+                "p95": 4.80250015243655e-05,
+                "p99": 5.3661001147702335e-05,
+                "min": 1.049999991664663e-05,
+                "max": 9.249999857274815e-05
+              },
+              "shared_postprocess": {
+                "count": 140,
+                "mean": 0.0012289592855917622,
+                "p50": 0.001091699996322859,
+                "p95": 0.0022231799986911936,
+                "p99": 0.0026218550012708838,
+                "min": 0.0005544000014197081,
+                "max": 0.003039600000192877
+              },
+              "targets": {
+                "count": 140,
+                "mean": 4.971928558786333e-05,
+                "p50": 4.7749996156198904e-05,
+                "p95": 7.973499559739137e-05,
+                "p99": 0.00010383299719251219,
+                "min": 2.4599998141638935e-05,
+                "max": 0.00011360000644344836
+              },
+              "events": {
+                "count": 140,
+                "mean": 1.532071406212968e-05,
+                "p50": 1.5350000467151403e-05,
+                "p95": 2.164000397897324e-05,
+                "p99": 2.4476002872688674e-05,
+                "min": 8.39999847812578e-06,
+                "max": 2.559999848017469e-05
+              }
+            },
+            "worker_latency_s": {
+              "_run_inference": {
+                "count": 140,
+                "mean": 1.3114284229231999e-06,
+                "p50": 1.2999953469261527e-06,
+                "p95": 2.2050018742447704e-06,
+                "p99": 2.7609991957433507e-06,
+                "min": 4.999965312890708e-07,
+                "max": 3.2999960239976645e-06
+              },
+              "tracker.update": {
+                "count": 140,
+                "mean": 1.8702857102783e-05,
+                "p50": 1.84499986062292e-05,
+                "p95": 2.9504999110940842e-05,
+                "p99": 3.256100055295974e-05,
+                "min": 5.599998985417187e-06,
+                "max": 6.829999620094895e-05
+              },
+              "tracker.update_appearance": {
+                "count": 140,
+                "mean": 3.29500029952864e-06,
+                "p50": 3.149998519802466e-06,
+                "p95": 5.299996701069176e-06,
+                "p99": 6.922001775819805e-06,
+                "min": 8.999995770864189e-07,
+                "max": 1.4599994756281376e-05
+              },
+              "_postprocess_slot_detections": {
+                "count": 140,
+                "mean": 0.0011942199997325327,
+                "p50": 0.0010567500030447263,
+                "p95": 0.0021594299985736136,
+                "p99": 0.002432486002508085,
+                "min": 0.0005391999948187731,
+                "max": 0.0029853999949409626
+              }
+            }
+          },
+          "snapshot": {
+            "strategy": "all",
+            "captured_frames": 240,
+            "total_frames": 240,
+            "truncated": false,
+            "per_frame_omitted": true
+          }
+        }
+      },
+      "comparison": {
+        "ran_both": true,
+        "frames_compared": 240,
+        "lengths_matched": true,
+        "consistent": true,
+        "mismatch_frames": 0,
+        "max_position_delta": 0.0,
+        "position_tolerance": 0.05,
+        "notes": []
+      }
+    },
+    {
+      "schema_version": "1.3",
+      "git": {
+        "revision": "465492823346258a4837e0a5464fbb6f1fcaddcb",
+        "short": "46549282",
+        "branch": "main",
+        "dirty": false,
+        "untracked_count": 16
+      },
+      "config": {
+        "frames": 60,
+        "slots": 4,
+        "stride": 2,
+        "warmup": 10,
+        "duration_s": null,
+        "seed": 20261208,
+        "real_model": null,
+        "inference_stub": true,
+        "tag": "pre-release-strict-4654928",
+        "compact": true,
+        "repeat": 5,
+        "alternate_order": true
+      },
+      "measurement": {
+        "scope": "orchestration",
+        "notes": [
+          "帧时延口径：submit_core_frame 前的 perf_counter → detection_ready 回调内的 perf_counter，含提交锁、队列等待、处理与跨线程信号投递。",
+          "inference_stub=true：YOLO 主推理被桩化为返回 []（无模型文件、无 GPU/摄像头参与）。本结果测量的是采集→管线→调度的编排开销，不代表任何模型推理性能，不得据此得出 VisionCore 性能结论。",
+          "主推理无人时可能触发 person_conf=0 健康回退；该状态与日志保留，解释 FPS/p95 时不得忽略。",
+          "--compact：comparison 在内存基于完整逐帧快照完成后，输出省略每模式 snapshot.per_frame，仅保留 snapshot 元数据与聚合指标。"
+        ],
+        "timing": {
+          "wait_strategy": "qt_event_loop",
+          "latency_clock": "perf_counter",
+          "wall_clock": "perf_counter",
+          "deadline_clock": "monotonic",
+          "note": "FPS 受轮询量子影响；短样本需结合 min_latency_samples 与重复测量解读。"
+        },
+        "mode_order": [
+          "pipeline",
+          "legacy"
+        ],
+        "memory_execution": "legacy_then_pipeline_same_process"
+      },
+      "modes": {
+        "pipeline": {
+          "mode": "pipeline",
+          "pipeline_enabled": true,
+          "pipeline_fallback_count": 0,
+          "frames_submitted": 240,
+          "frames_processed": 240,
+          "frames_hit": 120,
+          "frames_skipped": 120,
+          "frames_rejected": 0,
+          "wall_time_s": 0.5435891000015545,
+          "fps": 441.50995669212955,
+          "latency_s": {
+            "count": 240,
+            "mean": 0.0021616725001573894,
+            "p50": 0.0020499999991443474,
+            "p95": 0.003749160000006668,
+            "p99": 0.004239386999543057,
+            "min": 0.0008967000030679628,
+            "max": 0.004467700004170183
+          },
+          "memory": {
+            "start_rss_bytes": 626057216,
+            "end_rss_bytes": 626380800,
+            "peak_rss_bytes": 626380800,
+            "delta_rss_bytes": 323584,
+            "sample_count": 5,
+            "scope": "psutil_process_rss",
+            "baseline": "post_warmup",
+            "note": "同进程 warmup 后测量窗 RSS 趋势；不等于内存泄漏证明。"
+          },
+          "profiling": {
+            "stage_latency_s": {
+              "CaptureStage": {
+                "count": 280,
+                "mean": 3.527357148414012e-05,
+                "p50": 3.360000118846074e-05,
+                "p95": 5.180499429116026e-05,
+                "p99": 7.397800152830311e-05,
+                "min": 1.3299999409355223e-05,
+                "max": 0.0001021999996737577
+              },
+              "detect": {
+                "count": 140,
+                "mean": 1.1177857335756666e-05,
+                "p50": 1.0549996659392491e-05,
+                "p95": 1.681500398262869e-05,
+                "p99": 2.0949002282577555e-05,
+                "min": 6.000002031214535e-06,
+                "max": 2.1699997887481004e-05
+              },
+              "track": {
+                "count": 140,
+                "mean": 3.7052142735254684e-05,
+                "p50": 3.6150002415524796e-05,
+                "p95": 5.015500319132114e-05,
+                "p99": 5.968400299025227e-05,
+                "min": 2.149999636458233e-05,
+                "max": 9.520000457996503e-05
+              },
+              "shared_postprocess": {
+                "count": 140,
+                "mean": 0.0013021814286600733,
+                "p50": 0.0010652000019035768,
+                "p95": 0.00233771499733848,
+                "p99": 0.00247472200244374,
+                "min": 0.0006819000045652501,
+                "max": 0.0027644000001600944
+              },
+              "targets": {
+                "count": 140,
+                "mean": 6.55735712436061e-05,
+                "p50": 6.500000017695129e-05,
+                "p95": 9.080499985429924e-05,
+                "p99": 0.00011358200077665946,
+                "min": 3.970000398112461e-05,
+                "max": 0.00012109999806853011
+              },
+              "events": {
+                "count": 140,
+                "mean": 1.9673571711921666e-05,
+                "p50": 1.9800001609837636e-05,
+                "p95": 2.4824999854899933e-05,
+                "p99": 3.429999924264848e-05,
+                "min": 9.10000380827114e-06,
+                "max": 3.4500000765547156e-05
+              }
+            },
+            "worker_latency_s": {
+              "_run_inference": {
+                "count": 140,
+                "mean": 1.4414284773270732e-06,
+                "p50": 1.3000026228837669e-06,
+                "p95": 2.4999972083605826e-06,
+                "p99": 2.883000124711539e-06,
+                "min": 6.999980541877449e-07,
+                "max": 3.2999960239976645e-06
+              },
+              "tracker.update": {
+                "count": 140,
+                "mean": 2.2886428476860083e-05,
+                "p50": 2.2499996703118086e-05,
+                "p95": 3.143999929307027e-05,
+                "p99": 3.7813997769262535e-05,
+                "min": 1.1799995263572782e-05,
+                "max": 6.880000000819564e-05
+              },
+              "tracker.update_appearance": {
+                "count": 140,
+                "mean": 3.6150000336679762e-06,
+                "p50": 3.4999975468963385e-06,
+                "p95": 4.800000169780105e-06,
+                "p99": 5.805000546388321e-06,
+                "min": 2.1999949240125716e-06,
+                "max": 1.6199999663513154e-05
+              },
+              "_postprocess_slot_detections": {
+                "count": 140,
+                "mean": 0.0012634057140530786,
+                "p50": 0.0010324999966542237,
+                "p95": 0.0022851999980048276,
+                "p99": 0.0024190789982822015,
+                "min": 0.0006537000008393079,
+                "max": 0.0027035000020987354
+              }
+            }
+          },
+          "snapshot": {
+            "strategy": "all",
+            "captured_frames": 240,
+            "total_frames": 240,
+            "truncated": false,
+            "per_frame_omitted": true
+          }
+        },
+        "legacy": {
+          "mode": "legacy",
+          "pipeline_enabled": false,
+          "pipeline_fallback_count": 0,
+          "frames_submitted": 240,
+          "frames_processed": 240,
+          "frames_hit": 120,
+          "frames_skipped": 120,
+          "frames_rejected": 0,
+          "wall_time_s": 0.4827119000037783,
+          "fps": 497.1909745712121,
+          "latency_s": {
+            "count": 240,
+            "mean": 0.001934112083411795,
+            "p50": 0.0017643499995756429,
+            "p95": 0.003139245000056689,
+            "p99": 0.0035338379997847356,
+            "min": 0.0007752000019536354,
+            "max": 0.0040389999994658865
+          },
+          "memory": {
+            "start_rss_bytes": 626413568,
+            "end_rss_bytes": 626532352,
+            "peak_rss_bytes": 626532352,
+            "delta_rss_bytes": 118784,
+            "sample_count": 4,
+            "scope": "psutil_process_rss",
+            "baseline": "post_warmup",
+            "note": "同进程 warmup 后测量窗 RSS 趋势；不等于内存泄漏证明。"
+          },
+          "profiling": {
+            "stage_latency_s": {
+              "CaptureStage": {
+                "count": 280,
+                "mean": 2.722357156536808e-05,
+                "p50": 2.3749998945277184e-05,
+                "p95": 4.53150030807592e-05,
+                "p99": 5.224699765676631e-05,
+                "min": 1.170000177808106e-05,
+                "max": 9.289999434258789e-05
+              }
+            },
+            "worker_latency_s": {
+              "_postprocess_slot_detections": {
+                "count": 140,
+                "mean": 0.0010893385712863943,
+                "p50": 0.0009126500044658314,
+                "p95": 0.00222543999843765,
+                "p99": 0.002816997001937121,
+                "min": 0.0005428999938885681,
+                "max": 0.00315250000130618
+              }
+            }
+          },
+          "snapshot": {
+            "strategy": "all",
+            "captured_frames": 240,
+            "total_frames": 240,
+            "truncated": false,
+            "per_frame_omitted": true
+          }
+        }
+      },
+      "comparison": {
+        "ran_both": true,
+        "frames_compared": 240,
+        "lengths_matched": true,
+        "consistent": true,
+        "mismatch_frames": 0,
+        "max_position_delta": 0.0,
+        "position_tolerance": 0.05,
+        "notes": []
+      }
+    },
+    {
+      "schema_version": "1.3",
+      "git": {
+        "revision": "465492823346258a4837e0a5464fbb6f1fcaddcb",
+        "short": "46549282",
+        "branch": "main",
+        "dirty": false,
+        "untracked_count": 16
+      },
+      "config": {
+        "frames": 60,
+        "slots": 4,
+        "stride": 2,
+        "warmup": 10,
+        "duration_s": null,
+        "seed": 20261208,
+        "real_model": null,
+        "inference_stub": true,
+        "tag": "pre-release-strict-4654928",
+        "compact": true,
+        "repeat": 5,
+        "alternate_order": true
+      },
+      "measurement": {
+        "scope": "orchestration",
+        "notes": [
+          "帧时延口径：submit_core_frame 前的 perf_counter → detection_ready 回调内的 perf_counter，含提交锁、队列等待、处理与跨线程信号投递。",
+          "inference_stub=true：YOLO 主推理被桩化为返回 []（无模型文件、无 GPU/摄像头参与）。本结果测量的是采集→管线→调度的编排开销，不代表任何模型推理性能，不得据此得出 VisionCore 性能结论。",
+          "主推理无人时可能触发 person_conf=0 健康回退；该状态与日志保留，解释 FPS/p95 时不得忽略。",
+          "--compact：comparison 在内存基于完整逐帧快照完成后，输出省略每模式 snapshot.per_frame，仅保留 snapshot 元数据与聚合指标。"
+        ],
+        "timing": {
+          "wait_strategy": "qt_event_loop",
+          "latency_clock": "perf_counter",
+          "wall_clock": "perf_counter",
+          "deadline_clock": "monotonic",
+          "note": "FPS 受轮询量子影响；短样本需结合 min_latency_samples 与重复测量解读。"
+        },
+        "mode_order": [
+          "legacy",
+          "pipeline"
+        ],
+        "memory_execution": "legacy_then_pipeline_same_process"
+      },
+      "modes": {
+        "legacy": {
+          "mode": "legacy",
+          "pipeline_enabled": false,
+          "pipeline_fallback_count": 0,
+          "frames_submitted": 240,
+          "frames_processed": 240,
+          "frames_hit": 120,
+          "frames_skipped": 120,
+          "frames_rejected": 0,
+          "wall_time_s": 0.5067912000013166,
+          "fps": 473.5678125416868,
+          "latency_s": {
+            "count": 240,
+            "mean": 0.0020292812499064896,
+            "p50": 0.0019370000009075738,
+            "p95": 0.003208399996947264,
+            "p99": 0.0037234590017760625,
+            "min": 0.0007340999945881777,
+            "max": 0.003941700000723358
+          },
+          "memory": {
+            "start_rss_bytes": 625242112,
+            "end_rss_bytes": 625287168,
+            "peak_rss_bytes": 625287168,
+            "delta_rss_bytes": 45056,
+            "sample_count": 5,
+            "scope": "psutil_process_rss",
+            "baseline": "post_warmup",
+            "note": "同进程 warmup 后测量窗 RSS 趋势；不等于内存泄漏证明。"
+          },
+          "profiling": {
+            "stage_latency_s": {
+              "CaptureStage": {
+                "count": 280,
+                "mean": 3.0186428765383816e-05,
+                "p50": 2.7949998184340075e-05,
+                "p95": 4.805000135092997e-05,
+                "p99": 6.12540008296488e-05,
+                "min": 1.340000017080456e-05,
+                "max": 9.699999645818025e-05
+              }
+            },
+            "worker_latency_s": {
+              "_postprocess_slot_detections": {
+                "count": 140,
+                "mean": 0.001163364285665531,
+                "p50": 0.0010448500033817254,
+                "p95": 0.002155899997160304,
+                "p99": 0.002343193998895003,
+                "min": 0.0005395000043790787,
+                "max": 0.002379999998083804
+              }
+            }
+          },
+          "snapshot": {
+            "strategy": "all",
+            "captured_frames": 240,
+            "total_frames": 240,
+            "truncated": false,
+            "per_frame_omitted": true
+          }
+        },
+        "pipeline": {
+          "mode": "pipeline",
+          "pipeline_enabled": true,
+          "pipeline_fallback_count": 0,
+          "frames_submitted": 240,
+          "frames_processed": 240,
+          "frames_hit": 120,
+          "frames_skipped": 120,
+          "frames_rejected": 0,
+          "wall_time_s": 0.5033728999987943,
+          "fps": 476.78371243381366,
+          "latency_s": {
+            "count": 240,
+            "mean": 0.0020163008331110176,
+            "p50": 0.0018163000022468623,
+            "p95": 0.0035411500055488425,
+            "p99": 0.0045588079970184416,
+            "min": 0.0006348000024445355,
+            "max": 0.0051448000012896955
+          },
+          "memory": {
+            "start_rss_bytes": 625946624,
+            "end_rss_bytes": 626065408,
+            "peak_rss_bytes": 626065408,
+            "delta_rss_bytes": 118784,
+            "sample_count": 5,
+            "scope": "psutil_process_rss",
+            "baseline": "post_warmup",
+            "note": "同进程 warmup 后测量窗 RSS 趋势；不等于内存泄漏证明。"
+          },
+          "profiling": {
+            "stage_latency_s": {
+              "CaptureStage": {
+                "count": 280,
+                "mean": 2.8338571532263555e-05,
+                "p50": 2.4950000806711614e-05,
+                "p95": 5.01000031363219e-05,
+                "p99": 6.587800227862314e-05,
+                "min": 1.1699994502123445e-05,
+                "max": 0.00017329999536741525
+              },
+              "detect": {
+                "count": 140,
+                "mean": 8.223571525637193e-06,
+                "p50": 7.90000194683671e-06,
+                "p95": 1.4420000297832296e-05,
+                "p99": 1.642200135393068e-05,
+                "min": 3.1000017770566046e-06,
+                "max": 1.7300000763498247e-05
+              },
+              "track": {
+                "count": 140,
+                "mean": 2.5497142996755428e-05,
+                "p50": 2.6900001103058457e-05,
+                "p95": 4.1240000791731276e-05,
+                "p99": 5.9966001063003196e-05,
+                "min": 8.600000001024455e-06,
+                "max": 6.399999983841553e-05
+              },
+              "shared_postprocess": {
+                "count": 140,
+                "mean": 0.001080595714250064,
+                "p50": 0.0009351500011689495,
+                "p95": 0.00209746499385801,
+                "p99": 0.0025942009971186035,
+                "min": 0.0005138999986229464,
+                "max": 0.003107199998339638
+              },
+              "targets": {
+                "count": 140,
+                "mean": 4.4835000257340393e-05,
+                "p50": 4.205000004731119e-05,
+                "p95": 7.122999668354168e-05,
+                "p99": 8.895700193534134e-05,
+                "min": 2.269999822601676e-05,
+                "max": 9.729999874252826e-05
+              },
+              "events": {
+                "count": 140,
+                "mean": 1.3980000533462902e-05,
+                "p50": 1.2799999240087345e-05,
+                "p95": 2.1899999410379678e-05,
+                "p99": 2.480800096236631e-05,
+                "min": 7.299997378140688e-06,
+                "max": 3.239999932702631e-05
+              }
+            },
+            "worker_latency_s": {
+              "_run_inference": {
+                "count": 140,
+                "mean": 1.0078568655964254e-06,
+                "p50": 8.999995770864189e-07,
+                "p95": 1.7999991541728377e-06,
+                "p99": 2.083001309074457e-06,
+                "min": 3.9999576983973384e-07,
+                "max": 2.3000029614195228e-06
+              },
+              "tracker.update": {
+                "count": 140,
+                "mean": 1.54485713989873e-05,
+                "p50": 1.635000080568716e-05,
+                "p95": 2.6010001602116968e-05,
+                "p99": 3.7209000438451666e-05,
+                "min": 3.9000005926936865e-06,
+                "max": 4.780000017490238e-05
+              },
+              "tracker.update_appearance": {
+                "count": 140,
+                "mean": 2.618570891042639e-06,
+                "p50": 2.550001227064058e-06,
+                "p95": 4.205002551316282e-06,
+                "p99": 5.487998132593918e-06,
+                "min": 8.999995770864189e-07,
+                "max": 7.599999662488699e-06
+              },
+              "_postprocess_slot_detections": {
+                "count": 140,
+                "mean": 0.0010506314285781367,
+                "p50": 0.0009083500008273404,
+                "p95": 0.0020559100037644377,
+                "p99": 0.0025455650007643257,
+                "min": 0.0004974000039510429,
+                "max": 0.0030783000038354658
+              }
+            }
+          },
+          "snapshot": {
+            "strategy": "all",
+            "captured_frames": 240,
+            "total_frames": 240,
+            "truncated": false,
+            "per_frame_omitted": true
+          }
+        }
+      },
+      "comparison": {
+        "ran_both": true,
+        "frames_compared": 240,
+        "lengths_matched": true,
+        "consistent": true,
+        "mismatch_frames": 0,
+        "max_position_delta": 0.0,
+        "position_tolerance": 0.05,
+        "notes": []
+      }
+    },
+    {
+      "schema_version": "1.3",
+      "git": {
+        "revision": "465492823346258a4837e0a5464fbb6f1fcaddcb",
+        "short": "46549282",
+        "branch": "main",
+        "dirty": false,
+        "untracked_count": 16
+      },
+      "config": {
+        "frames": 60,
+        "slots": 4,
+        "stride": 2,
+        "warmup": 10,
+        "duration_s": null,
+        "seed": 20261208,
+        "real_model": null,
+        "inference_stub": true,
+        "tag": "pre-release-strict-4654928",
+        "compact": true,
+        "repeat": 5,
+        "alternate_order": true
+      },
+      "measurement": {
+        "scope": "orchestration",
+        "notes": [
+          "帧时延口径：submit_core_frame 前的 perf_counter → detection_ready 回调内的 perf_counter，含提交锁、队列等待、处理与跨线程信号投递。",
+          "inference_stub=true：YOLO 主推理被桩化为返回 []（无模型文件、无 GPU/摄像头参与）。本结果测量的是采集→管线→调度的编排开销，不代表任何模型推理性能，不得据此得出 VisionCore 性能结论。",
+          "主推理无人时可能触发 person_conf=0 健康回退；该状态与日志保留，解释 FPS/p95 时不得忽略。",
+          "--compact：comparison 在内存基于完整逐帧快照完成后，输出省略每模式 snapshot.per_frame，仅保留 snapshot 元数据与聚合指标。"
+        ],
+        "timing": {
+          "wait_strategy": "qt_event_loop",
+          "latency_clock": "perf_counter",
+          "wall_clock": "perf_counter",
+          "deadline_clock": "monotonic",
+          "note": "FPS 受轮询量子影响；短样本需结合 min_latency_samples 与重复测量解读。"
+        },
+        "mode_order": [
+          "pipeline",
+          "legacy"
+        ],
+        "memory_execution": "legacy_then_pipeline_same_process"
+      },
+      "modes": {
+        "pipeline": {
+          "mode": "pipeline",
+          "pipeline_enabled": true,
+          "pipeline_fallback_count": 0,
+          "frames_submitted": 240,
+          "frames_processed": 240,
+          "frames_hit": 120,
+          "frames_skipped": 120,
+          "frames_rejected": 0,
+          "wall_time_s": 0.4999478999961866,
+          "fps": 480.05002121587194,
+          "latency_s": {
+            "count": 240,
+            "mean": 0.002016522916589262,
+            "p50": 0.001773949999915203,
+            "p95": 0.0035059649999311655,
+            "p99": 0.003916502999927615,
+            "min": 0.0008435000054305419,
+            "max": 0.004484500001126435
+          },
+          "memory": {
+            "start_rss_bytes": 626745344,
+            "end_rss_bytes": 626835456,
+            "peak_rss_bytes": 626835456,
+            "delta_rss_bytes": 90112,
+            "sample_count": 5,
+            "scope": "psutil_process_rss",
+            "baseline": "post_warmup",
+            "note": "同进程 warmup 后测量窗 RSS 趋势；不等于内存泄漏证明。"
+          },
+          "profiling": {
+            "stage_latency_s": {
+              "CaptureStage": {
+                "count": 280,
+                "mean": 2.3715000107975876e-05,
+                "p50": 2.1100000594742596e-05,
+                "p95": 4.4304995753918774e-05,
+                "p99": 5.2162997017148873e-05,
+                "min": 1.170000177808106e-05,
+                "max": 5.4700001783203334e-05
+              },
+              "detect": {
+                "count": 140,
+                "mean": 8.299999899463728e-06,
+                "p50": 7.3499977588653564e-06,
+                "p95": 1.368500161333938e-05,
+                "p99": 2.8110997518524304e-05,
+                "min": 3.3999967854470015e-06,
+                "max": 3.9999998989515007e-05
+              },
+              "track": {
+                "count": 140,
+                "mean": 2.6205000020646757e-05,
+                "p50": 2.4600001779617742e-05,
+                "p95": 4.7040000572451344e-05,
+                "p99": 5.336100170097779e-05,
+                "min": 1.0900002962443978e-05,
+                "max": 7.219999679364264e-05
+              },
+              "shared_postprocess": {
+                "count": 140,
+                "mean": 0.0010459085715930478,
+                "p50": 0.0008976999997685198,
+                "p95": 0.0020367999986774517,
+                "p99": 0.0022957420007151076,
+                "min": 0.0005577999982051551,
+                "max": 0.0025641000029281713
+              },
+              "targets": {
+                "count": 140,
+                "mean": 4.3914285665128515e-05,
+                "p50": 3.850000211969018e-05,
+                "p95": 7.193000164988915e-05,
+                "p99": 0.00010494800124433813,
+                "min": 2.3699998564552516e-05,
+                "max": 0.00012630000128410757
+              },
+              "events": {
+                "count": 140,
+                "mean": 1.4221428396662564e-05,
+                "p50": 1.21000011858996e-05,
+                "p95": 2.171000487578567e-05,
+                "p99": 3.3455002558184707e-05,
+                "min": 8.39999847812578e-06,
+                "max": 0.00010099999781232327
+              }
+            },
+            "worker_latency_s": {
+              "_run_inference": {
+                "count": 140,
+                "mean": 1.0235715827937902e-06,
+                "p50": 8.999995770864189e-07,
+                "p95": 1.7999991541728377e-06,
+                "p99": 2.1000014385208488e-06,
+                "min": 4.00003045797348e-07,
+                "max": 2.2999956854619086e-06
+              },
+              "tracker.update": {
+                "count": 140,
+                "mean": 1.5690000405551732e-05,
+                "p50": 1.5099998563528061e-05,
+                "p95": 2.5480003023403634e-05,
+                "p99": 3.631300125562115e-05,
+                "min": 6.100002792663872e-06,
+                "max": 3.869999636663124e-05
+              },
+              "tracker.update_appearance": {
+                "count": 140,
+                "mean": 2.8357138944556936e-06,
+                "p50": 2.6999987312592566e-06,
+                "p95": 4.51499799964949e-06,
+                "p99": 6.221999283297916e-06,
+                "min": 1.1999945854768157e-06,
+                "max": 6.999995093792677e-06
+              },
+              "_postprocess_slot_detections": {
+                "count": 140,
+                "mean": 0.0010159235715296484,
+                "p50": 0.0008615000006102491,
+                "p95": 0.0019901150011719434,
+                "p99": 0.002249438999715493,
+                "min": 0.0005431000026874244,
+                "max": 0.0025224999990314245
+              }
+            }
+          },
+          "snapshot": {
+            "strategy": "all",
+            "captured_frames": 240,
+            "total_frames": 240,
+            "truncated": false,
+            "per_frame_omitted": true
+          }
+        },
+        "legacy": {
+          "mode": "legacy",
+          "pipeline_enabled": false,
+          "pipeline_fallback_count": 0,
+          "frames_submitted": 240,
+          "frames_processed": 240,
+          "frames_hit": 120,
+          "frames_skipped": 120,
+          "frames_rejected": 0,
+          "wall_time_s": 0.47611350000079256,
+          "fps": 504.0814847711743,
+          "latency_s": {
+            "count": 240,
+            "mean": 0.0019102254164863552,
+            "p50": 0.0017526999981782865,
+            "p95": 0.003222134997849935,
+            "p99": 0.0037171880006644626,
+            "min": 0.000937699995120056,
+            "max": 0.004553399994620122
+          },
+          "memory": {
+            "start_rss_bytes": 626851840,
+            "end_rss_bytes": 626900992,
+            "peak_rss_bytes": 626900992,
+            "delta_rss_bytes": 49152,
+            "sample_count": 4,
+            "scope": "psutil_process_rss",
+            "baseline": "post_warmup",
+            "note": "同进程 warmup 后测量窗 RSS 趋势；不等于内存泄漏证明。"
+          },
+          "profiling": {
+            "stage_latency_s": {
+              "CaptureStage": {
+                "count": 280,
+                "mean": 2.527821434341604e-05,
+                "p50": 2.2449996322393417e-05,
+                "p95": 4.642000385501888e-05,
+                "p99": 5.574099937803108e-05,
+                "min": 1.1100004485342652e-05,
+                "max": 5.900000542169437e-05
+              }
+            },
+            "worker_latency_s": {
+              "_postprocess_slot_detections": {
+                "count": 140,
+                "mean": 0.0010161292854068702,
+                "p50": 0.0008391999981540721,
+                "p95": 0.002039829994100727,
+                "p99": 0.0022291300022334324,
+                "min": 0.0005269000030239113,
+                "max": 0.0024309999935212545
+              }
+            }
+          },
+          "snapshot": {
+            "strategy": "all",
+            "captured_frames": 240,
+            "total_frames": 240,
+            "truncated": false,
+            "per_frame_omitted": true
+          }
+        }
+      },
+      "comparison": {
+        "ran_both": true,
+        "frames_compared": 240,
+        "lengths_matched": true,
+        "consistent": true,
+        "mismatch_frames": 0,
+        "max_position_delta": 0.0,
+        "position_tolerance": 0.05,
+        "notes": []
+      }
+    },
+    {
+      "schema_version": "1.3",
+      "git": {
+        "revision": "465492823346258a4837e0a5464fbb6f1fcaddcb",
+        "short": "46549282",
+        "branch": "main",
+        "dirty": false,
+        "untracked_count": 16
+      },
+      "config": {
+        "frames": 60,
+        "slots": 4,
+        "stride": 2,
+        "warmup": 10,
+        "duration_s": null,
+        "seed": 20261208,
+        "real_model": null,
+        "inference_stub": true,
+        "tag": "pre-release-strict-4654928",
+        "compact": true,
+        "repeat": 5,
+        "alternate_order": true
+      },
+      "measurement": {
+        "scope": "orchestration",
+        "notes": [
+          "帧时延口径：submit_core_frame 前的 perf_counter → detection_ready 回调内的 perf_counter，含提交锁、队列等待、处理与跨线程信号投递。",
+          "inference_stub=true：YOLO 主推理被桩化为返回 []（无模型文件、无 GPU/摄像头参与）。本结果测量的是采集→管线→调度的编排开销，不代表任何模型推理性能，不得据此得出 VisionCore 性能结论。",
+          "主推理无人时可能触发 person_conf=0 健康回退；该状态与日志保留，解释 FPS/p95 时不得忽略。",
+          "--compact：comparison 在内存基于完整逐帧快照完成后，输出省略每模式 snapshot.per_frame，仅保留 snapshot 元数据与聚合指标。"
+        ],
+        "timing": {
+          "wait_strategy": "qt_event_loop",
+          "latency_clock": "perf_counter",
+          "wall_clock": "perf_counter",
+          "deadline_clock": "monotonic",
+          "note": "FPS 受轮询量子影响；短样本需结合 min_latency_samples 与重复测量解读。"
+        },
+        "mode_order": [
+          "legacy",
+          "pipeline"
+        ],
+        "memory_execution": "legacy_then_pipeline_same_process"
+      },
+      "modes": {
+        "legacy": {
+          "mode": "legacy",
+          "pipeline_enabled": false,
+          "pipeline_fallback_count": 0,
+          "frames_submitted": 240,
+          "frames_processed": 240,
+          "frames_hit": 120,
+          "frames_skipped": 120,
+          "frames_rejected": 0,
+          "wall_time_s": 0.47968970000511035,
+          "fps": 500.3234382506924,
+          "latency_s": {
+            "count": 240,
+            "mean": 0.0019258362499082675,
+            "p50": 0.0017208000026585069,
+            "p95": 0.003095295004095532,
+            "p99": 0.004151895996474188,
+            "min": 0.0008165999970515259,
+            "max": 0.004376699995191302
+          },
+          "memory": {
+            "start_rss_bytes": 627658752,
+            "end_rss_bytes": 627728384,
+            "peak_rss_bytes": 627728384,
+            "delta_rss_bytes": 69632,
+            "sample_count": 4,
+            "scope": "psutil_process_rss",
+            "baseline": "post_warmup",
+            "note": "同进程 warmup 后测量窗 RSS 趋势；不等于内存泄漏证明。"
+          },
+          "profiling": {
+            "stage_latency_s": {
+              "CaptureStage": {
+                "count": 280,
+                "mean": 2.6986071497958618e-05,
+                "p50": 2.354999742237851e-05,
+                "p95": 4.7810000251047316e-05,
+                "p99": 5.3015000448795006e-05,
+                "min": 1.1500000255182385e-05,
+                "max": 0.0001551000023027882
+              }
+            },
+            "worker_latency_s": {
+              "_postprocess_slot_detections": {
+                "count": 140,
+                "mean": 0.0010435300004506384,
+                "p50": 0.0008664500019222032,
+                "p95": 0.002079755003069295,
+                "p99": 0.0024660469989612435,
+                "min": 0.0005165999973542057,
+                "max": 0.002635600001667626
+              }
+            }
+          },
+          "snapshot": {
+            "strategy": "all",
+            "captured_frames": 240,
+            "total_frames": 240,
+            "truncated": false,
+            "per_frame_omitted": true
+          }
+        },
+        "pipeline": {
+          "mode": "pipeline",
+          "pipeline_enabled": true,
+          "pipeline_fallback_count": 0,
+          "frames_submitted": 240,
+          "frames_processed": 240,
+          "frames_hit": 120,
+          "frames_skipped": 120,
+          "frames_rejected": 0,
+          "wall_time_s": 0.5227541000058409,
+          "fps": 459.1068726143294,
+          "latency_s": {
+            "count": 240,
+            "mean": 0.0021000854165625546,
+            "p50": 0.0019222499977331609,
+            "p95": 0.0036603850032406625,
+            "p99": 0.0043846620023396095,
+            "min": 0.0006359000035445206,
+            "max": 0.005068099999334663
+          },
+          "memory": {
+            "start_rss_bytes": 628035584,
+            "end_rss_bytes": 628150272,
+            "peak_rss_bytes": 628150272,
+            "delta_rss_bytes": 114688,
+            "sample_count": 5,
+            "scope": "psutil_process_rss",
+            "baseline": "post_warmup",
+            "note": "同进程 warmup 后测量窗 RSS 趋势；不等于内存泄漏证明。"
+          },
+          "profiling": {
+            "stage_latency_s": {
+              "CaptureStage": {
+                "count": 280,
+                "mean": 3.0033214534341825e-05,
+                "p50": 2.559999848017469e-05,
+                "p95": 4.751999804284424e-05,
+                "p99": 6.298400512605439e-05,
+                "min": 1.2600001355167478e-05,
+                "max": 0.00047030000132508576
+              },
+              "detect": {
+                "count": 140,
+                "mean": 9.00428593532914e-06,
+                "p50": 8.800001523923129e-06,
+                "p95": 1.5415000962093466e-05,
+                "p99": 1.7826997500378628e-05,
+                "min": 2.7999994927085936e-06,
+                "max": 1.9899998733308166e-05
+              },
+              "track": {
+                "count": 140,
+                "mean": 2.9464999949725877e-05,
+                "p50": 2.9650000215042382e-05,
+                "p95": 4.442000354174524e-05,
+                "p99": 7.00080003298353e-05,
+                "min": 1.0600000678095967e-05,
+                "max": 9.770000178832561e-05
+              },
+              "shared_postprocess": {
+                "count": 140,
+                "mean": 0.0012074328572842725,
+                "p50": 0.0009842500003287569,
+                "p95": 0.002317475003656,
+                "p99": 0.002406830999534577,
+                "min": 0.0004976999989594333,
+                "max": 0.0028384000033838674
+              },
+              "targets": {
+                "count": 140,
+                "mean": 4.6833571832394225e-05,
+                "p50": 4.255000385455787e-05,
+                "p95": 8.07450029242318e-05,
+                "p99": 9.468600190302819e-05,
+                "min": 2.319999475730583e-05,
+                "max": 9.919999865815043e-05
+              },
+              "events": {
+                "count": 140,
+                "mean": 1.6065714745699163e-05,
+                "p50": 1.4500001270789653e-05,
+                "p95": 2.70450018433621e-05,
+                "p99": 4.2383002582937476e-05,
+                "min": 8.39999847812578e-06,
+                "max": 5.7999997807201e-05
+              }
+            },
+            "worker_latency_s": {
+              "_run_inference": {
+                "count": 140,
+                "mean": 1.16357155742922e-06,
+                "p50": 1.1000010999850929e-06,
+                "p95": 2.0000006770715117e-06,
+                "p99": 2.6220009749522404e-06,
+                "min": 4.00003045797348e-07,
+                "max": 3.1000017770566046e-06
+              },
+              "tracker.update": {
+                "count": 140,
+                "mean": 1.79392855248547e-05,
+                "p50": 1.7700000171316788e-05,
+                "p95": 2.8649998785112934e-05,
+                "p99": 5.173199868295325e-05,
+                "min": 5.699999746866524e-06,
+                "max": 7.46000005165115e-05
+              },
+              "tracker.update_appearance": {
+                "count": 140,
+                "mean": 3.0857145507720167e-06,
+                "p50": 3.1999989005271345e-06,
+                "p95": 4.704999446403233e-06,
+                "p99": 6.4320008823415085e-06,
+                "min": 1.0000003385357559e-06,
+                "max": 1.0200004908256233e-05
+              },
+              "_postprocess_slot_detections": {
+                "count": 140,
+                "mean": 0.0011748235712730093,
+                "p50": 0.0009540499995637219,
+                "p95": 0.002261190000717761,
+                "p99": 0.0023522400024376107,
+                "min": 0.00048329999845009297,
+                "max": 0.0027765000049839728
+              }
+            }
+          },
+          "snapshot": {
+            "strategy": "all",
+            "captured_frames": 240,
+            "total_frames": 240,
+            "truncated": false,
+            "per_frame_omitted": true
+          }
+        }
+      },
+      "comparison": {
+        "ran_both": true,
+        "frames_compared": 240,
+        "lengths_matched": true,
+        "consistent": true,
+        "mismatch_frames": 0,
+        "max_position_delta": 0.0,
+        "position_tolerance": 0.05,
+        "notes": []
+      }
+    }
+  ],
+  "aggregate": {
+    "strategy": "median_of_independent_runs",
+    "repeat": 5,
+    "modes": {
+      "legacy": {
+        "fps_median": 497.1909745712121,
+        "wall_time_s_median": 0.4827119000037783,
+        "latency_p50_s_median": 0.0017643499995756429,
+        "latency_p95_s_median": 0.003208399996947264,
+        "latency_p99_s_median": 0.0037234590017760625,
+        "memory_delta_rss_bytes_max": 122880,
+        "memory_growth_ratio_max": 0.00019759331344227312
+      },
+      "pipeline": {
+        "fps_median": 459.27160289503314,
+        "wall_time_s_median": 0.5225665999969351,
+        "latency_p50_s_median": 0.0019222499977331609,
+        "latency_p95_s_median": 0.0036489550046098873,
+        "latency_p99_s_median": 0.004239386999543057,
+        "memory_delta_rss_bytes_max": 323584,
+        "memory_growth_ratio_max": 0.0005168601075592426
+      }
+    }
+  }
+}

@@ -48,6 +48,21 @@ TargetManager with the same tracked subset as the Legacy bypass. Entries
 without ``track_id`` (notably hand-gesture outputs) remain visible to the
 GUI but do not create TargetManager lifecycle state. Advanced features can
 be split into dedicated Pipeline stages in subsequent milestones.
+
+C1 gating parity (YOLO-disabled hit frames)
+--------------------------------------------
+When ``InferWorker._should_run_yolo_inference()`` is ``False`` (person /
+skeleton / gesture all disabled -- e.g. a rectangle-only production
+config), the legacy inline hit-frame path never calls
+``_run_inference``, ``tracker.update`` or ``update_appearance``. The
+detector and tracker adapters apply the same gate:
+:meth:`InferWorkerDetectorAdapter.detect` returns ``[]`` without
+invoking the model, and :meth:`InferWorkerTrackerAdapter.update`
+returns ``[]`` without touching the per-slot tracker (no Kalman update,
+no appearance histograms, no redetect callback invocation). The shared
+postprocess stage still runs, so rectangle / hand-gesture outputs, the
+TargetManager single-write contract and the skip-frame ``predict_step``
+path are all unchanged.
 """
 
 from __future__ import annotations
@@ -63,6 +78,7 @@ from visioncore.pipeline.stages.detector_stage import Detector
 from visioncore.pipeline.stages.event_stage import EventBus
 from visioncore.pipeline.stages.target_stage import TargetManager, TargetUpdate
 from visioncore.pipeline.stages.tracker_stage import Tracker
+from visioncore.state.target_state import TargetState as TargetSnapshot
 
 if TYPE_CHECKING:
     from visioncore.core.frame import Frame as CoreFrame
@@ -250,6 +266,9 @@ class InferWorkerDetectorAdapter(Detector):
 
     Calls the exact same inference method as the legacy inline path,
     ensuring the same YOLO/ONNX model is invoked with the same parameters.
+    Mirrors the legacy gate (C1): when
+    ``worker._should_run_yolo_inference()`` is ``False`` the adapter
+    returns ``[]`` without calling the model.
     The raw detection dicts are stored in :attr:`last_raw_detections` for
     later recovery by ``_run_pipeline_mode`` (the tracked dicts, not the
     raw dicts, are what get emitted -- but having the raw dicts available
@@ -278,6 +297,13 @@ class InferWorkerDetectorAdapter(Detector):
         logger.debug("InferWorkerDetectorAdapter.initialize (no-op, worker already init)")
 
     def detect(self, frame: "CoreFrame") -> list[CoreDetection]:
+        # C1 gating parity: legacy hit frames skip _run_inference entirely
+        # when person/skeleton/gesture are all disabled (e.g. a
+        # rectangle-only config). Return empty without touching the model;
+        # the shared postprocess stage still appends rectangle/hand outputs.
+        if not self._worker._should_run_yolo_inference():
+            self.last_raw_detections = []
+            return []
         raw: list[dict] = self._worker._run_inference(self._frame_image)
         self.last_raw_detections = raw
         return [_dict_to_core_detection(d) for d in raw]
@@ -352,6 +378,15 @@ class InferWorkerTrackerAdapter(Tracker):
         logger.debug("InferWorkerTrackerAdapter.initialize slot=%d (no-op)", self._slot_id)
 
     def update(self, detections: list[CoreDetection]) -> list[CoreTrack]:
+        # C1 gating parity: when YOLO inference is disabled the legacy path
+        # never calls tracker.update / update_appearance at all -- the
+        # per-slot tracker state stays frozen and the redetect callback is
+        # never invoked (skip-frame predict_step lives outside this stage
+        # and is unaffected). Return empty tracks without touching the
+        # tracker.
+        if not self._worker._should_run_yolo_inference():
+            self.last_tracked_dicts = []
+            return []
         # Convert core Detections back to dicts for the legacy tracker.
         dicts: list[dict] = [_core_detection_to_dict(d) for d in detections]
         tracker = self._worker._trackers.get(self._slot_id)
@@ -422,7 +457,6 @@ class InferWorkerTargetManagerAdapter(TargetManager):
         # Convert core Tracks to the format detections_to_tracks produces
         # (which is what _bypass_update_targets feeds to update_targets).
         # The existing TargetManager.update_targets takes list[Track].
-        from visioncore.core.track import Track as CoreTrack
         mgr = self._worker._target_mgr
         # update_targets already handles slot_id and timestamp.
         # `updated` is set only AFTER the write completes, so a raising
@@ -432,12 +466,11 @@ class InferWorkerTargetManagerAdapter(TargetManager):
         self.updated = True
         targets = mgr.get_all_targets()
         # Project snapshots for active targets.
-        from visioncore.state.target_state import TargetState as Snapshot
-        snapshots: list[Snapshot] = []
+        snapshots: list[TargetSnapshot] = []
         for t in targets:
             if t.track is not None and t.state.name == "ACTIVE":
                 d = t.track.detection
-                snapshots.append(Snapshot(
+                snapshots.append(TargetSnapshot(
                     target_id=0,  # simplified; real projection would use t.target_id
                     local_id=t.track.track_id,
                     global_id=None,

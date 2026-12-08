@@ -1,8 +1,8 @@
 # CaptureStage 与 CoreFrame 入口契约
 
-> **版本**：1.2.0（2026-12-07）<br>
-> **范围**：`visioncore/pipeline/stages/capture_stage.py`、`ai/inference.py`、`visioncore/pipeline/stages/inferworker_postprocess_stage.py`、`tests/test_capture_stage.py`、`tests/test_core_frame_submission.py`、`tests/test_core_frame_replay_integration.py`、`PROJECT_BIBLE.md`<br>
-> **状态**：已合入 main（PR #38 → `cfde995`）；1.2.0 已移除冗余 arrival_ts 并统一兼容实现，联合相关 219 项通过，全套件 1832 项通过、1 项跳过（2026-12-07）
+> **版本**：1.3.0（2026-12-08）<br>
+> **范围**：`visioncore/pipeline/stages/capture_stage.py`、`visioncore/pipeline/frame_context.py`、`ai/inference.py`、`visioncore/pipeline/stages/inferworker_postprocess_stage.py`、`tests/test_capture_stage.py`、`tests/test_core_frame_submission.py`、`tests/test_frame_context_decision_cache.py`、`tests/test_core_frame_replay_integration.py`、`PROJECT_BIBLE.md`<br>
+> **状态**：1.3.0 待合并；1.2.x 已合入 main（PR #38 → `cfde995`）
 
 ## 目标与背景
 
@@ -64,6 +64,13 @@ FrameSource
   CoreFrame 命中检测，则保留该检测的 source_id 是合法且必要的来源语义。
 - 旧签名插桩兼容通过 `inspect.signature` 预先选择调用，函数体只执行一次；
   不允许通过捕获 TypeError 重试，避免吞异常和重复副作用。
+- 签名选择决策按稳定 callable 弱引用缓存：绑定方法以 `__func__` 为键，
+  普通函数、实例 lambda、partial 等以自身为键；缓存只保存“旧调用 /
+  `**kwargs` 全传 / 声明子集”，不保存帧数据或调用参数。不可弱引用或不可
+  哈希的 callable 回退为每次现算；锁只保护缓存读写，签名分析在锁外执行。
+- 替换 callable / monkeypatch 必须产生新缓存键；不支持原地修改同一
+  callable 的 `__signature__` 后继续沿用旧决策。缓存命中与否都必须保持
+  窄签名筛选、函数体恰好执行一次和内部 TypeError 原样传播。
 
 ## 维护指南
 
@@ -77,3 +84,6 @@ FrameSource
    必须补齐同等 CoreFrame 语义和测试。
 5. 本阶段不代表真实摄像头、MainWindow 显示或 CaptureStage 自动接入生产
    主窗口已落地。
+6. 修改签名缓存键或决策值时，必须运行
+   `tests/test_frame_context_decision_cache.py` 与 CoreFrame 提交/回放测试；
+   不得用捕获函数体 TypeError 后重试来代替签名预选。

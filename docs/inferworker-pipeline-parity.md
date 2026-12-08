@@ -1,8 +1,8 @@
 # InferWorker Legacy 行为基线与 Pipeline 对拍契约
 
-> **版本**：0.8.2（2026-12-08）
-> **范围**：0.7.x 既有契约 + `ai/inference.py`、`gui/settings_dialog.py`、`gui/main_window.py`、`gui/camera_cell.py`、`camera/recorder.py`、`benchmark/benchmark_visioncore_cutover.py` 及接管/录像验收测试
-> **状态**：0.6.x/0.7.x 已合入 main；0.8.2 已合入 main（PR #39 → `41a6f2f`）；默认仍为 Legacy
+> **版本**：0.9.0（2026-12-08）
+> **范围**：0.8.x 既有契约 + `ai/inference.py`、`visioncore/pipeline/adapters.py`、`visioncore/pipeline/frame_context.py`、性能/签名缓存与双模式对拍测试
+> **状态**：0.9.0 待合并；0.8.x 已合入 main（PR #39 → `41a6f2f`）；默认仍为 Legacy
 
 ## 目标与背景
 
@@ -67,6 +67,13 @@ VisionCore Pipeline（C8）正在逐里程碑迁移 Legacy 推理路径。迁移
 - **0.8.2 复审修正**：录制 start/stop/stop_all 由独立控制锁串行化，消除重启
   窗口停止请求丢失；保留字典锁短操作与 5s 总等待预算，明确过渡期
   `is_recording=False`；同步 Pipeline setter docstring 与阈值常量。
+
+- **0.9.0 等价性性能修复**：Detector/Tracker adapter 复用 Legacy 的
+  `_should_run_yolo_inference()` 门控，person/skeleton/gesture 全关时不再执行
+  无消费者的 denoise、无效模型、tracker/appearance/redetect；rectangle-only
+  输出、共享后处理、Target 单写与跳帧预测保持一致。签名选择增加弱引用缓存，
+  函数体仍恰好执行一次，内部 TypeError 不重放。严格性能调查见
+  [VisionCore 性能回归](visioncore-performance-regression.md) §10。
 
 **明确边界**：0.1.0–0.4.0 是 `_process_slot_frame` 级单元契约 + run 级
 单写契约；0.5.0 扩展到真实图像内容驱动的 run 级集成；0.8.0 新增单摄像头
@@ -407,6 +414,7 @@ source_id；裸数组入口继续自增 frame_id、使用到达时刻且不新�
 `source_id` 表示检测来源：裸数组触发跳帧时，复用 CoreFrame 命中检测会
 保留其来源；裸数组命中帧则不得携带该键。旧插桩通过 `inspect.signature`
 选择新/旧调用，函数体只执行一次，内部 TypeError 不得触发回退重试。
+签名决策可按稳定 callable 弱引用缓存，但不得改变窄字段筛选或异常语义。
 
 新的联合回放用 `FileFrameSource → CaptureStage → submit_core_frame`，对
 双 slot、stride=2 的每个信号精确断言 frame_id/timestamp/source_id，而不是
@@ -472,5 +480,7 @@ source_id；裸数组入口继续自增 frame_id、使用到达时刻且不新�
 | 无 track_id 的手部手势 | 仅 GUI / detection_ready；不进入 TargetManager，不建立生命周期 |
 | Pipeline 默认开关 | 保持默认关闭；实验性 UI 开关 + 连续失败下一帧 Legacy 回退 |
 | Pipeline runtime 复用 | 0.4.0 收口：每 slot 懒创建复用，Legacy 零 runtime；生命周期契约 + 11 项测试转绿 |
+| YOLO 关闭的命中帧 | 0.9.0 收口：双模式均不做无消费者 denoise，不调用模型/tracker/appearance/redetect；rectangle 与共享后处理继续执行，跳帧 predict_step 不受影响 |
+| 签名选择缓存 | 0.9.0 收口：弱引用键、不可缓存对象回退；绑定方法/partial/lambda 与 TypeError 单次执行有专项测试 |
 | orphan inference_controller | 仍非生产路径、不接入；本轮仅同步 tick 的断流清扫与单调时钟约束 |
 | `ai/tracker.py` / `rust/` | 未触碰；无需重建 |

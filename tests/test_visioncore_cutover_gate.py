@@ -204,3 +204,170 @@ def test_repeated_gate_rejects_catastrophic_single_run_regression():
         for verdict_item in verdict["repetition_verdicts"]
         for check in verdict_item["checks"]
     )
+
+def test_min_fps_disabled_by_default():
+    report = make_report()
+    for mode in report["modes"].values():
+        mode["fps"] = 1.0
+    verdict = evaluate_report(report)
+    assert verdict["passed"] is True
+    assert all(c["name"] != "min_fps" for c in verdict["checks"])
+    assert verdict["budget"]["min_fps"] is None
+
+
+def test_min_fps_passes_when_both_modes_above_floor():
+    verdict = evaluate_report(make_report(), min_fps=50.0)
+    assert verdict["passed"] is True
+    check = next(c for c in verdict["checks"] if c["name"] == "min_fps")
+    assert check["passed"] is True
+    assert check["actual"] == {"legacy_fps": 100.0, "pipeline_fps": 100.0}
+    assert check["threshold"]["min_fps"] == 50.0
+    assert verdict["budget"]["min_fps"] == 50.0
+
+
+def test_min_fps_catches_slow_legacy_and_pipeline_that_regression_misses():
+    # 两种模式同样慢：相对回归检查通过，但绝对下限必须失败
+    report = make_report()
+    for mode in report["modes"].values():
+        mode["fps"] = 10.0
+    verdict = evaluate_report(report, min_fps=30.0)
+    assert verdict["passed"] is False
+    assert next(c for c in verdict["checks"] if c["name"] == "fps_regression")["passed"] is True
+    check = next(c for c in verdict["checks"] if c["name"] == "min_fps")
+    assert check["passed"] is False
+    assert check["threshold"] == {
+        "min_fps": 30.0,
+        "applies_to": ["legacy", "pipeline"],
+    }
+
+
+def test_min_fps_applies_to_each_mode_independently():
+    for slow_mode in ("legacy", "pipeline"):
+        report = make_report()
+        report["modes"][slow_mode]["fps"] = 40.0
+        # 40 vs 100：legacy 慢时回归检查也会失败，故单独验证 min_fps 检查本身
+        verdict = evaluate_report(report, min_fps=50.0)
+        check = next(c for c in verdict["checks"] if c["name"] == "min_fps")
+        assert verdict["passed"] is False
+        assert check["passed"] is False
+
+
+def test_min_fps_rejects_missing_or_nan_metric():
+    report = make_report()
+    del report["modes"]["pipeline"]["fps"]
+    verdict = evaluate_report(report, min_fps=0.0)
+    check = next(c for c in verdict["checks"] if c["name"] == "min_fps")
+    assert verdict["passed"] is False
+    assert check["passed"] is False
+    assert check["actual"]["pipeline_fps"] is None
+
+    report = make_report()
+    report["modes"]["legacy"]["fps"] = float("nan")
+    verdict = evaluate_report(report, min_fps=0.0)
+    check = next(c for c in verdict["checks"] if c["name"] == "min_fps")
+    assert verdict["passed"] is False
+    assert check["passed"] is False
+
+
+def test_min_fps_rejects_invalid_config():
+    with pytest.raises(ValueError):
+        evaluate_report(make_report(), min_fps=-1.0)
+    with pytest.raises(ValueError):
+        evaluate_report(make_report(), min_fps=float("nan"))
+    with pytest.raises(ValueError):
+        evaluate_report(make_report(), min_fps=float("inf"))
+
+
+def test_repeated_gate_enforces_min_fps_per_run_and_aggregate():
+    runs = [make_report(), make_report()]
+    runs[1]["modes"]["pipeline"]["fps"] = 40.0
+    runs[1]["modes"]["legacy"]["fps"] = 40.0
+    report = {
+        "schema_version": "1.4",
+        "measurement": {"scope": "orchestration"},
+        "config": {"repeat": 2},
+        "git": runs[0]["git"],
+        "repetitions": runs,
+        "aggregate": {"repeat": 2},
+    }
+    verdict = evaluate_report(report, min_fps=50.0)
+    # 逐次门槛保持“每次全过”：median(100, 40)=70 仍高于下限，
+    # 聚合层通过，但单次失败必须让整体 verdict 失败。
+    assert verdict["passed"] is False
+    per_run = [
+        next(c for c in item["checks"] if c["name"] == "min_fps")
+        for item in verdict["repetition_verdicts"]
+    ]
+    assert per_run[0]["passed"] is True
+    assert per_run[1]["passed"] is False
+    aggregate_check = next(
+        c for c in verdict["checks"] if c["name"] == "aggregate_min_fps"
+    )
+    assert aggregate_check["passed"] is True
+    assert aggregate_check["threshold"] == {
+        "min_fps": 50.0,
+        "applies_to": ["legacy", "pipeline"],
+        "scope": "aggregate",
+    }
+    assert verdict["budget"]["min_fps"] == 50.0
+
+    report["repetitions"] = [make_report(), make_report()]
+    verdict = evaluate_report(report, min_fps=50.0)
+    assert verdict["passed"] is True
+    aggregate_check = next(
+        c for c in verdict["checks"] if c["name"] == "aggregate_min_fps"
+    )
+    assert aggregate_check["passed"] is True
+    assert aggregate_check["actual"] == {
+        "legacy_fps_median": 100.0,
+        "pipeline_fps_median": 100.0,
+    }
+
+
+def test_repeated_gate_aggregate_min_fps_uses_report_aggregate_modes():
+    runs = [make_report(), make_report()]
+    report = {
+        "schema_version": "1.4",
+        "measurement": {"scope": "orchestration"},
+        "config": {"repeat": 2},
+        "git": runs[0]["git"],
+        "repetitions": runs,
+        "aggregate": {
+            "repeat": 2,
+            "modes": {
+                "legacy": {"fps_median": 100.0, "latency_p95_s_median": 0.01},
+                "pipeline": {"fps_median": 20.0, "latency_p95_s_median": 0.01},
+            },
+        },
+    }
+    verdict = evaluate_report(report, min_fps=50.0)
+    assert verdict["passed"] is False
+    aggregate_check = next(
+        c for c in verdict["checks"] if c["name"] == "aggregate_min_fps"
+    )
+    assert aggregate_check["passed"] is False
+    assert aggregate_check["actual"]["pipeline_fps_median"] == 20.0
+
+
+def test_repeated_gate_without_min_fps_has_no_aggregate_check():
+    report = {
+        "schema_version": "1.4",
+        "measurement": {"scope": "orchestration"},
+        "config": {"repeat": 2},
+        "git": make_report()["git"],
+        "repetitions": [make_report(), make_report()],
+        "aggregate": {"repeat": 2},
+    }
+    verdict = evaluate_report(report)
+    assert verdict["passed"] is True
+    assert all(c["name"] != "aggregate_min_fps" for c in verdict["checks"])
+
+
+def test_cli_min_fps(tmp_path: Path):
+    source = tmp_path / "report.json"
+    source.write_text(json.dumps(make_report()), encoding="utf-8")
+    assert main([str(source), "--min-fps", "50"]) == 0
+    assert main([str(source), "--min-fps", "150"]) == 1
+    # 负值 / NaN 配置在 CLI 层被拒绝（exit 2，而非静默通过）
+    assert main([str(source), "--min-fps", "-1"]) == 2
+    assert main([str(source), "--min-fps", "nan"]) == 2

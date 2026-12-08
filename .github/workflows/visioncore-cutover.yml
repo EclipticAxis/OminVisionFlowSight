@@ -5,6 +5,7 @@ on:
     paths:
       - "benchmark/**"
       - "visioncore/pipeline/**"
+      - "ai/inference.py"
       - "tests/test_visioncore_cutover_*.py"
       - ".github/workflows/visioncore-cutover.yml"
   push:
@@ -12,6 +13,7 @@ on:
     paths:
       - "benchmark/**"
       - "visioncore/pipeline/**"
+      - "ai/inference.py"
       - "tests/test_visioncore_cutover_*.py"
       - ".github/workflows/visioncore-cutover.yml"
 

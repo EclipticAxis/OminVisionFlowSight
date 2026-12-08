@@ -120,7 +120,9 @@ class _MockWorker:
         self,
         detections: list[dict] | None = None,
         tracker: _MockTrackerBackend | None = None,
+        yolo_enabled: bool = True,
     ) -> None:
+        self._yolo_enabled = yolo_enabled
         self._detector = _MockDetectorBackend(detections)
         self._model = self._detector._model
         self._run_inference = self._detector._run_inference
@@ -129,6 +131,10 @@ class _MockWorker:
         self._event_bus = _MockEventBus()
         if tracker is not None:
             self._trackers[0] = tracker
+
+    def _should_run_yolo_inference(self) -> bool:
+        """Mirror InferWorker's gate (person/skeleton/gesture switch)."""
+        return self._yolo_enabled
 
 
 def _raise_process(frame, slot_id, frame_id, submitted_ts):
@@ -269,6 +275,37 @@ def test_tracker_adapter_with_mock():
     assert trk.call_count == 1
     assert len(adapter.last_tracked_dicts) == 1
     assert adapter.last_tracked_dicts[0]["track_id"] == 1
+
+
+def test_detector_adapter_yolo_disabled_skips_inference():
+    """C1 gating: YOLO-disabled configs never invoke _run_inference."""
+    worker = _MockWorker(yolo_enabled=False)
+    adapter = InferWorkerDetectorAdapter(worker)
+    adapter.set_frame_image("fake_frame")
+    from visioncore.core.frame import Frame as CoreFrame
+    core_frame = CoreFrame(frame_id=1, timestamp=0.0, source_id="s0", image=None)
+    result = adapter.detect(core_frame)
+    assert result == []
+    assert adapter.last_raw_detections == []
+    assert worker._detector.call_count == 0
+
+
+def test_tracker_adapter_yolo_disabled_skips_update_and_appearance():
+    """C1 gating: tracker.update / update_appearance are never invoked."""
+    trk = _MockTrackerBackend()
+    worker = _MockWorker(tracker=trk, yolo_enabled=False)
+    adapter = InferWorkerTrackerAdapter(worker, slot_id=0)
+    adapter.set_frame_image("fake_frame")
+    from visioncore.core.detection import BBox, Detection as CoreDetection
+    dets = [
+        CoreDetection(bbox=BBox(x=0.2, y=0.3, w=0.2, h=0.2),
+                      score=0.9, class_id=0, class_name="person"),
+    ]
+    result = adapter.update(dets)
+    assert result == []
+    assert adapter.last_tracked_dicts == []
+    assert trk.call_count == 0
+    assert trk.appearance_calls == 0
 
 
 def test_target_manager_adapter_construction():

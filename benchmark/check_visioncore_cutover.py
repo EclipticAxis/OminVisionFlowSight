@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -75,11 +76,27 @@ def _evaluate_repetitions(report: dict, **options) -> dict:
         {"legacy_p95_s_median": legacy_p95, "pipeline_p95_s_median": pipeline_p95},
         {"pipeline_max_p95_s": p95_ceiling, "max_regression": options["max_p95_regression"]},
     )
+    # min_fps 与 FPS 回归同层处理：除逐次检查（随 repetition verdict 传播、
+    # 保持每次全过）外，再对 report 顶层 aggregate/median 口径设一次发布级
+    # 下限，两层都须通过，避免相对回归掩盖两种模式都很慢的情况。
+    aggregate_min_fps = None
+    if options.get("min_fps") is not None:
+        min_fps = options["min_fps"]
+        aggregate_min_fps = _check(
+            "aggregate_min_fps",
+            math.isfinite(legacy_fps)
+            and math.isfinite(pipeline_fps)
+            and legacy_fps >= min_fps
+            and pipeline_fps >= min_fps,
+            {"legacy_fps_median": legacy_fps, "pipeline_fps_median": pipeline_fps},
+            {"min_fps": min_fps, "applies_to": ["legacy", "pipeline"], "scope": "aggregate"},
+        )
     passed = (
         schema in SUPPORTED_REPORT_SCHEMAS
         and foundation_pass
         and aggregate_fps["passed"]
         and aggregate_p95["passed"]
+        and (aggregate_min_fps is None or aggregate_min_fps["passed"])
     )
     checks = [
         _check("schema_version", schema in SUPPORTED_REPORT_SCHEMAS, schema,
@@ -100,6 +117,8 @@ def _evaluate_repetitions(report: dict, **options) -> dict:
         aggregate_fps,
         aggregate_p95,
     ]
+    if aggregate_min_fps is not None:
+        checks.append(aggregate_min_fps)
     summary = {
         "total": len(checks),
         "pass": sum(check["status"] == "pass" for check in checks),
@@ -135,6 +154,7 @@ def evaluate_report(
     require_clean_git: bool = True,
     expected_revision: str | None = None,
     min_latency_samples: int = 30,
+    min_fps: float | None = None,
 ) -> dict:
     """Return a machine-readable acceptance verdict for one A/B report."""
     for name, value in (
@@ -148,6 +168,8 @@ def evaluate_report(
         raise ValueError("min_duration 必须 >= 0")
     if min_latency_samples < 1:
         raise ValueError("min_latency_samples 必须 >= 1")
+    if min_fps is not None and (not math.isfinite(min_fps) or min_fps < 0):
+        raise ValueError("min_fps 必须为有限非负浮点数（None 表示不启用）")
 
     if report.get("repetitions"):
         return _evaluate_repetitions(
@@ -160,6 +182,7 @@ def evaluate_report(
             require_clean_git=require_clean_git,
             expected_revision=expected_revision,
             min_latency_samples=min_latency_samples,
+            min_fps=min_fps,
         )
 
     modes = report.get("modes") or {}
@@ -255,6 +278,23 @@ def evaluate_report(
         {"pipeline_min_fps": fps_floor, "max_regression": max_fps_regression},
     ))
 
+    if min_fps is not None:
+        raw_fps = {"legacy": legacy.get("fps"), "pipeline": pipeline.get("fps")}
+        fps_finite = all(
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(value)
+            for value in raw_fps.values()
+        )
+        checks.append(_check(
+            "min_fps",
+            fps_finite
+            and raw_fps["legacy"] >= min_fps
+            and raw_fps["pipeline"] >= min_fps,
+            {"legacy_fps": raw_fps["legacy"], "pipeline_fps": raw_fps["pipeline"]},
+            {"min_fps": min_fps, "applies_to": ["legacy", "pipeline"]},
+        ))
+
     legacy_p95 = (legacy.get("latency_s") or {}).get("p95")
     pipeline_p95 = (pipeline.get("latency_s") or {}).get("p95")
     latency_sample_count = min(
@@ -338,6 +378,7 @@ def evaluate_report(
             "require_clean_git": bool(require_clean_git),
             "expected_revision": expected_revision,
             "min_latency_samples": min_latency_samples,
+            "min_fps": min_fps,
         },
         "source": {
             "schema_version": report.get("schema_version"),
@@ -368,6 +409,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="被测代码 commit SHA（支持短 SHA）")
     parser.add_argument("--min-latency-samples", type=int, default=30,
                         help="p95 最小样本数，不足则证据不合格")
+    parser.add_argument("--min-fps", type=float, default=None,
+                        help="Legacy 与 Pipeline 都必须达到的绝对 FPS 下限"
+                             "（默认不启用；重复测量时逐次与聚合口径都检查）")
     parser.add_argument("--output", help="可选：将 verdict JSON 写入路径")
     args = parser.parse_args(argv)
 
@@ -383,6 +427,7 @@ def main(argv: list[str] | None = None) -> int:
             require_clean_git=args.require_clean_git,
             expected_revision=args.expected_revision,
             min_latency_samples=args.min_latency_samples,
+            min_fps=args.min_fps,
         )
         verdict["source"]["report_path"] = str(args.report)
     except (OSError, ValueError, TypeError) as exc:

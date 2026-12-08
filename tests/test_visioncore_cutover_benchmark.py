@@ -202,13 +202,25 @@ def test_pipeline_stage_and_worker_profiling(report_small):
     assert all(
         item["count"] > 0 for item in profiling["stage_latency_s"].values()
     )
-    assert "_run_inference" in profiling["worker_latency_s"]
-    assert profiling["worker_latency_s"]["_run_inference"]["count"] > 0
+    # C1 门控：inference_stub 配置 person 关闭（rectangle-only），
+    # Pipeline 命中帧与 Legacy 一致——不再调用 _run_inference /
+    # tracker.update / update_appearance；共享后处理仍每命中帧一次。
+    worker = profiling["worker_latency_s"]
+    assert worker.get("_run_inference", {}).get("count", 0) == 0
+    assert worker.get("tracker.update", {}).get("count", 0) == 0
+    assert worker.get("tracker.update_appearance", {}).get("count", 0) == 0
+    assert worker["_postprocess_slot_detections"]["count"] > 0
+    # 双模式对齐：Legacy 同样无推理 / tracker 采样
+    legacy_worker = report_small["modes"]["legacy"]["profiling"]["worker_latency_s"]
+    assert legacy_worker.get("_run_inference", {}).get("count", 0) == 0
+    assert legacy_worker.get("tracker.update", {}).get("count", 0) == 0
 
 
 def test_worker_probe_counts_are_not_nested(report_small):
     mode = report_small["modes"]["pipeline"]
-    assert mode["profiling"]["worker_latency_s"]["_run_inference"]["count"] == (
+    # C1 后 stub 配置（person 关）不再产生 _run_inference 采样；改用
+    # 每命中帧恰好一次的共享后处理探针验证计数不嵌套。
+    assert mode["profiling"]["worker_latency_s"]["_postprocess_slot_detections"]["count"] == (
         mode["frames_hit"] + report_small["config"]["warmup"]
     )
 

@@ -1,8 +1,8 @@
 # VisionCore 接管准备：可逆灰度、性能 A/B 与真实硬件验收
 
-> **版本**：1.0.2（2026-12-08）
+> **版本**：1.0.3（2026-12-08）
 > **范围**：`ai/inference.py`、`gui/settings_dialog.py`、`gui/main_window.py`、`gui/camera_cell.py`、`camera/recorder.py`、`benchmark/benchmark_visioncore_cutover.py` 及对应接管/录像回归测试  
-> **状态**：已合入 main（PR #39 → `41a6f2f`）；Pipeline 默认仍为 Legacy
+> **状态**：1.0.3 证据引用校正版待合并；1.0.x 已合入 main（PR #39 → `41a6f2f`）；Pipeline 默认仍为 Legacy
 
 ---
 
@@ -181,10 +181,15 @@ venv\Scripts\python.exe -m pytest `
 - 编排结果：`benchmark/results/cutover/20261208_visioncore_cutover_orchestration.json`。
   接管报告统一放在 `benchmark/results/cutover/` 子目录，与 MOT schema v2 的
   顶层 `benchmark/results/*.json` 校验隔离。
-- 编排双模式各 240 帧一致：双模式均 384.00 FPS，Legacy p95 2.81ms，Pipeline
-  p95 2.90ms；只表示本次编排测量。
-- 真实 `yolo26n` 30 帧：双模式均 83.57 FPS，Legacy p95 12.75ms，Pipeline
-  p95 14.32ms；几何一致。5 帧小样本也保留在结果目录，显示小样本波动，
+- 编排双模式各 240 帧一致：PR #39 当时记录为双模式均 384.00 FPS、Legacy/
+  Pipeline p95 2.81/2.90ms；但同名 JSON 后被 PR #40 重测覆盖，现存文件为
+  384.00/349.34 FPS、p95 2.71/4.85ms，严格 verdict 未通过。1.0.3 明确该证据
+  覆盖关系：上述 PR #39 原始数字仅作历史记录，不得再引用现存同名文件作为其
+  证明，也不得把任一短跑结果当作当前接管签收。
+- 真实 `yolo26n` 30 帧：现存 JSON 为双模式均 76.92 FPS，Legacy/Pipeline
+  p95 14.86/16.34ms，几何一致；1.0.3 按
+  `20261208_visioncore_cutover_yolo26n_30f.json` 校正此前文字中的
+  83.57 FPS 与 12.75/14.32ms。5 帧小样本也保留在结果目录，显示小样本波动，
   不得单独用作性能结论。
 - 10 秒编排 soak 冒烟：Legacy 3836 帧（hit=1920 / skipped=1916），Pipeline
   3776 帧（hit=1888 / skipped=1888）；1024 帧有界前缀几何一致，时延样本有界。
