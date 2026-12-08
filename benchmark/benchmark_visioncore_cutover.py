@@ -119,7 +119,6 @@ MAX_SLOTS = 4
 # soak 必须有界内存：时延用确定性蓄水池，几何对比保留固定前缀。
 SOAK_LATENCY_SAMPLE_LIMIT = 4096
 SOAK_SNAPSHOT_PREFIX_LIMIT = 1024
-WAIT_INTERVAL_S = 0.002
 # 检出框归一化容差（与回放对拍测试一致）
 POS_TOL = 0.05
 
@@ -387,17 +386,24 @@ def build_worker(cfg: BenchmarkConfig):
 # 单模式回放运行
 # ---------------------------------------------------------------------------
 
-def _wait_until(predicate, timeout_s: float = 5.0) -> bool:
-    """有界轮询：处理 Qt 事件 + 短 sleep，直到 predicate 为真或超时。"""
-    from PyQt6.QtCore import QCoreApplication
+def _wait_for_detection(
+    pending: dict[int, int], wait_loops: dict[int, object], slot: int, timeout_s: float,
+) -> bool:
+    """用 Qt 事件循环等待 detection_ready，回调负责唤醒对应 slot。"""
+    from PyQt6.QtCore import QEventLoop, QTimer
 
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        QCoreApplication.processEvents()
-        if predicate():
-            return True
-        time.sleep(WAIT_INTERVAL_S)
-    return predicate()
+    loop = QEventLoop()
+    wait_loops[slot] = loop
+    if pending[slot] == 0:
+        wait_loops.pop(slot, None)
+        return True
+    timer = QTimer()
+    timer.setSingleShot(True)
+    timer.timeout.connect(loop.quit)
+    timer.start(max(1, int(timeout_s * 1000)))
+    loop.exec()
+    wait_loops.pop(slot, None)
+    return pending[slot] == 0
 
 
 def run_mode(mode: str, cfg: BenchmarkConfig, paths: dict[int, Path],
@@ -443,10 +449,14 @@ def run_mode(mode: str, cfg: BenchmarkConfig, paths: dict[int, Path],
     counters = {"processed": 0, "submitted": 0,
                 "attempts": 0, "rejected": 0}
     pending: dict[int, int] = {s: 0 for s in slot_ids}
+    wait_loops: dict[int, object] = {}
     measuring = {"active": False}  # False = warmup 窗，丢弃时延/快照/相位计数
 
     def _on_detection(slot_id, detections):
         nonlocal latency_population
+        wait_loop = wait_loops.pop(slot_id, None)
+        if wait_loop is not None:
+            wait_loop.quit()
         t1 = time.perf_counter()
         pending[slot_id] -= 1
         if not measuring["active"]:
@@ -510,9 +520,8 @@ def run_mode(mode: str, cfg: BenchmarkConfig, paths: dict[int, Path],
             else:
                 slot_skip[slot] += 1
         # 有界等待该帧信号：保证逐帧背靠背，队列不积压
-        assert _wait_until(
-            lambda: pending[slot] == 0,
-            timeout_s=60.0 if cfg.real_model else 5.0,
+        assert _wait_for_detection(
+            pending, wait_loops, slot, timeout_s=60.0 if cfg.real_model else 5.0,
         ), (
             f"[{mode}] slot{slot} 第 {counters['attempts']} 次提交"
             f"（frame_id={fid}）未在超时内产出信号"
@@ -754,8 +763,7 @@ def run_benchmark(cfg: BenchmarkConfig, workdir: Path | None = None) -> dict:
             "scope": scope,
             "notes": notes,
             "timing": {
-                "wait_strategy": "event_polling",
-                "wait_interval_s": WAIT_INTERVAL_S,
+                "wait_strategy": "qt_event_loop",
                 "latency_clock": "perf_counter",
                 "wall_clock": "monotonic",
                 "note": "FPS 受轮询量子影响；短样本需结合 min_latency_samples 与重复测量解读。",

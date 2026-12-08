@@ -97,6 +97,9 @@ PR 头 SHA 执行 gate 并上传 artifact。入库历史证据则记录“被测
 递归矛盾。Legacy 先跑、Pipeline 后跑且同进程，内存只比较各模式 warmup 后
 start→end，不做绝对 RSS 高低比较。
 
+逐帧等待使用 Qt 事件循环并由 `detection_ready` 显式唤醒，不再以 2ms 轮询
+量化帧时延；`measurement.timing.wait_strategy=qt_event_loop` 记录该口径。
+
 ## 6. 当前证据与未签收项
 
 - 基线：`1896 passed, 2 skipped in 41.20s`。
