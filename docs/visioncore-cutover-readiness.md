@@ -113,7 +113,7 @@ generation 内计数和回退；MainWindow 落盘前也检查 Worker 当前实�
 venv\Scripts\python.exe benchmark\benchmark_visioncore_cutover.py `
   --frames 60 --slots 4 --stride 2 --warmup 10 `
   --tag local-cutover-orchestration `
-  --output benchmark/results/20261208_visioncore_cutover_orchestration.json
+  --output benchmark/results/cutover/20261208_visioncore_cutover_orchestration.json
 ```
 
 真实模型与 soak：
@@ -159,7 +159,9 @@ venv\Scripts\python.exe -m pytest `
 - 基线（main `7023e8b`）：`1832 passed, 1 skipped`。
 - 回退/推理/设置/基准联合专项：`96 passed`。
 - 录像合成回归：`6 passed`；默认无硬件时 E2E 为 collection skip。
-- 编排结果：`benchmark/results/20261208_visioncore_cutover_orchestration.json`。
+- 编排结果：`benchmark/results/cutover/20261208_visioncore_cutover_orchestration.json`。
+  接管报告统一放在 `benchmark/results/cutover/` 子目录，与 MOT schema v2 的
+  顶层 `benchmark/results/*.json` 校验隔离。
 - 编排双模式各 240 帧一致：Legacy 384.00 FPS / p95 2.73ms，Pipeline
   374.41 FPS / p95 2.89ms；只表示本次编排测量。
 - 真实 `yolo26n` 30 帧：Legacy 80.00 FPS / p95 14.82ms，Pipeline 76.73 FPS /
@@ -199,7 +201,7 @@ venv\Scripts\python.exe -m pytest `
   `tests/test_camera_recorder_e2e_regressions.py`、
   `tests/test_visioncore_real_camera_e2e.py`、
   `tests/_visioncore_e2e_support.py`；
-- 结果：`benchmark/results/20261208_visioncore_cutover_orchestration.json`、
-  `benchmark/results/20261208_visioncore_cutover_yolo26n.json`、
-  `benchmark/results/20261208_visioncore_cutover_yolo26n_30f.json`、
-  `benchmark/results/20261208_visioncore_cutover_soak_10s.json`。
+- 结果：`benchmark/results/cutover/20261208_visioncore_cutover_orchestration.json`、
+  `benchmark/results/cutover/20261208_visioncore_cutover_yolo26n.json`、
+  `benchmark/results/cutover/20261208_visioncore_cutover_yolo26n_30f.json`、
+  `benchmark/results/cutover/20261208_visioncore_cutover_soak_10s.json`。

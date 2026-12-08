@@ -23,10 +23,10 @@ JSON 中 ``measurement.scope == "orchestration"`` 明确标注这一点；
     venv\Scripts\python.exe benchmark\benchmark_visioncore_cutover.py
     venv\Scripts\python.exe benchmark\benchmark_visioncore_cutover.py \
         --frames 120 --slots 4 --stride 2 --warmup 10 \
-        --output benchmark/results/cutover_ab.json
+        --output benchmark/results/cutover/cutover_ab.json
     # soak：按持续时间循环回放（源 loop=True），忽略 --frames
     venv\Scripts\python.exe benchmark\benchmark_visioncore_cutover.py \
-        --duration 300 --output benchmark/results/cutover_soak.json
+        --duration 300 --output benchmark/results/cutover/cutover_soak.json
     # 真实模型（显式 opt-in；数字含模型推理，硬件相关）
     venv\Scripts\python.exe benchmark\benchmark_visioncore_cutover.py \
         --real-model models/yolo26s.pt --frames 60
