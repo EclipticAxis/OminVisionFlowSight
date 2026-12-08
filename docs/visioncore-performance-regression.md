@@ -1,6 +1,6 @@
 # VisionCore 编排性能回归调查与重复测量契约
 
-> **版本**：0.2.0（2026-12-08）
+> **版本**：0.2.1（2026-12-09）
 > **范围**：`ai/inference.py`、`visioncore/pipeline/`、`benchmark/benchmark_visioncore_cutover.py`、`benchmark/check_visioncore_cutover.py`、重复 A/B 与分阶段耗时测试、性能验收 CI
 > **状态**：0.2.0 待合并（基于 main `4654928`）；0.1.x 已合入 main（PR #41 → `b1de891`）；默认仍为 Legacy；A3/A4 与严格性能复测未完成
 
@@ -177,7 +177,25 @@ Worker 方法按 `(id(instance), method)` 去重，禁止多 slot 嵌套包装�
 也不是 A3/A4**：未覆盖真实多摄像头、真实模型长稳或 7200 秒 soak。后续在
 发布提交上重跑同一命令时不得关闭 `require_clean_git` 或忽略 provenance。
 
-### 10.4 维护指南
+### 10.4 清洁提交严格复测（0.2.1）
+
+在功能提交 `4a7967be059d867eff3689c01ee1f555327fef3d` 的干净工作区
+（`git.dirty=false`）重跑同一 5 次 × 4 slot × 600 帧门禁，并显式传入
+`--expected-revision`、`--require-memory --min-duration 1 --min-fps 15`：
+
+- FPS 中位数：Legacy 418.03、Pipeline 397.83，回退约 **4.83%**；
+- p95 中位数：Legacy 3.875ms、Pipeline 4.182ms，增加约 **7.91%**；
+- 最大 RSS 增长率：Legacy 约 0.110%、Pipeline 约 0.090%；
+- 顶层聚合 FPS/p95/min-FPS 与 git provenance 均通过，但第 3、4 次（1-based）
+  各有 FPS 和 p95 失败，其余 3 次全部通过；R1 `repetition_foundation` 因此
+  正确判 FAIL，不能挑选 3 次成功运行或仅用聚合中位数签收。
+
+证据为 `benchmark/results/cutover/20261208_clean_strict_4a7967b.json` 与对应
+`_verdict.json`，测量代码提交为 `4a7967b`，证据存储提交不参与测量。
+本次补全了 clean/revision 证据链，但**严格性能仍未签收**；A3/A4 仍须真实
+多路、长时 soak 与 PR 头 CI artifact，不得以先前 dirty 开发复测替代。
+
+### 10.5 维护指南
 
 - 修改 C1 门控必须运行 `test_inferworker_migration.py`、
   `test_inferworker_pipeline_contract.py`、failover/resilience 与真实帧/文件回放；

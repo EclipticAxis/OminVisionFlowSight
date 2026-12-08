@@ -1,0 +1,1179 @@
+{
+  "schema_version": "1.1",
+  "passed": false,
+  "summary": {
+    "total": 5,
+    "pass": 4,
+    "fail": 1,
+    "not_measured": 0,
+    "repetitions_total": 5
+  },
+  "budget": {
+    "max_fps_regression": 0.05,
+    "max_p95_regression": 0.1,
+    "max_memory_growth": 0.1,
+    "require_memory": true,
+    "min_duration_s": 1.0,
+    "require_clean_git": true,
+    "expected_revision": "4a7967be059d867eff3689c01ee1f555327fef3d",
+    "min_latency_samples": 30,
+    "min_fps": 15.0
+  },
+  "source": {
+    "schema_version": "1.4",
+    "scope": "orchestration",
+    "config": {
+      "frames": 600,
+      "slots": 4,
+      "stride": 2,
+      "warmup": 50,
+      "duration_s": null,
+      "seed": 20261208,
+      "real_model": null,
+      "inference_stub": true,
+      "tag": "clean-strict-4a7967b",
+      "compact": true,
+      "repeat": 5,
+      "alternate_order": true
+    },
+    "git": {
+      "revision": "4a7967be059d867eff3689c01ee1f555327fef3d",
+      "short": "4a7967be",
+      "branch": "codex/visioncore-pre-release-hardening",
+      "dirty": false,
+      "untracked_count": 16
+    },
+    "aggregate": {
+      "strategy": "median_of_independent_runs",
+      "repeat": 5,
+      "modes": {
+        "legacy": {
+          "fps_median": 418.032646398892,
+          "wall_time_s_median": 5.741178399999626,
+          "latency_p50_s_median": 0.0021733000030508265,
+          "latency_p95_s_median": 0.003875270002754404,
+          "latency_p99_s_median": 0.004528399999981045,
+          "memory_delta_rss_bytes_max": 1273856,
+          "memory_growth_ratio_max": 0.0011013488867877088
+        },
+        "pipeline": {
+          "fps_median": 397.8292908874258,
+          "wall_time_s_median": 6.0327383000039845,
+          "latency_p50_s_median": 0.002266550000058487,
+          "latency_p95_s_median": 0.004181660002723216,
+          "latency_p99_s_median": 0.005240784996640284,
+          "memory_delta_rss_bytes_max": 1040384,
+          "memory_growth_ratio_max": 0.000897548702618086
+        }
+      }
+    },
+    "report_path": "benchmark/results/cutover/20261208_clean_strict_4a7967b.json"
+  },
+  "checks": [
+    {
+      "name": "schema_version",
+      "passed": true,
+      "status": "pass",
+      "actual": "1.4",
+      "threshold": [
+        "1.3",
+        "1.4"
+      ]
+    },
+    {
+      "name": "repetition_foundation",
+      "passed": false,
+      "status": "fail",
+      "actual": {
+        "repeat": 5,
+        "failed_checks": [
+          "fps_regression",
+          "p95_latency_regression",
+          "fps_regression",
+          "p95_latency_regression"
+        ]
+      },
+      "threshold": "每次所有检查均须通过；中位数仅作汇总，不能掩盖单次失败"
+    },
+    {
+      "name": "aggregate_fps_regression",
+      "passed": true,
+      "status": "pass",
+      "actual": {
+        "legacy_fps_median": 418.032646398892,
+        "pipeline_fps_median": 397.8292908874258
+      },
+      "threshold": {
+        "pipeline_min_fps": 397.1310140789474,
+        "max_regression": 0.05
+      }
+    },
+    {
+      "name": "aggregate_p95_latency_regression",
+      "passed": true,
+      "status": "pass",
+      "actual": {
+        "legacy_p95_s_median": 0.003875270002754404,
+        "pipeline_p95_s_median": 0.004181660002723216
+      },
+      "threshold": {
+        "pipeline_max_p95_s": 0.004262797003029845,
+        "max_regression": 0.1
+      }
+    },
+    {
+      "name": "aggregate_min_fps",
+      "passed": true,
+      "status": "pass",
+      "actual": {
+        "legacy_fps_median": 418.032646398892,
+        "pipeline_fps_median": 397.8292908874258
+      },
+      "threshold": {
+        "min_fps": 15.0,
+        "applies_to": [
+          "legacy",
+          "pipeline"
+        ],
+        "scope": "aggregate"
+      }
+    }
+  ],
+  "repetition_verdicts": [
+    {
+      "schema_version": "1.1",
+      "passed": true,
+      "summary": {
+        "total": 12,
+        "pass": 12,
+        "fail": 0,
+        "not_measured": 0
+      },
+      "budget": {
+        "max_fps_regression": 0.05,
+        "max_p95_regression": 0.1,
+        "max_memory_growth": 0.1,
+        "require_memory": true,
+        "min_duration_s": 1.0,
+        "require_clean_git": true,
+        "expected_revision": "4a7967be059d867eff3689c01ee1f555327fef3d",
+        "min_latency_samples": 30,
+        "min_fps": 15.0
+      },
+      "source": {
+        "schema_version": "1.3",
+        "scope": "orchestration",
+        "config": {
+          "frames": 600,
+          "slots": 4,
+          "stride": 2,
+          "warmup": 50,
+          "duration_s": null,
+          "seed": 20261208,
+          "real_model": null,
+          "inference_stub": true,
+          "tag": "clean-strict-4a7967b",
+          "compact": true,
+          "repeat": 5,
+          "alternate_order": true
+        },
+        "git": {
+          "revision": "4a7967be059d867eff3689c01ee1f555327fef3d",
+          "short": "4a7967be",
+          "branch": "codex/visioncore-pre-release-hardening",
+          "dirty": false,
+          "untracked_count": 16
+        }
+      },
+      "checks": [
+        {
+          "name": "schema_version",
+          "passed": true,
+          "status": "pass",
+          "actual": "1.3",
+          "threshold": [
+            "1.3",
+            "1.4"
+          ]
+        },
+        {
+          "name": "git_provenance",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "dirty": false,
+            "revision": "4a7967be059d867eff3689c01ee1f555327fef3d",
+            "expected_revision": "4a7967be059d867eff3689c01ee1f555327fef3d"
+          },
+          "threshold": {
+            "require_clean_git": true
+          }
+        },
+        {
+          "name": "comparison_consistent",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "consistent": true,
+            "frames_compared": 2400
+          },
+          "threshold": null
+        },
+        {
+          "name": "frame_accounting",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "legacy": {
+              "submitted": 2400,
+              "processed": 2400,
+              "hit": 1200,
+              "skipped": 1200,
+              "valid": true
+            },
+            "pipeline": {
+              "submitted": 2400,
+              "processed": 2400,
+              "hit": 1200,
+              "skipped": 1200,
+              "valid": true
+            }
+          },
+          "threshold": null
+        },
+        {
+          "name": "pipeline_mode_and_fallback",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "legacy_enabled": false,
+            "pipeline_enabled": true,
+            "pipeline_fallback_count": 0
+          },
+          "threshold": 0
+        },
+        {
+          "name": "fps_regression",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "legacy_fps": 408.05932121569697,
+            "pipeline_fps": 417.3420652422691
+          },
+          "threshold": {
+            "pipeline_min_fps": 387.6563551549121,
+            "max_regression": 0.05
+          }
+        },
+        {
+          "name": "min_fps",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "legacy_fps": 408.05932121569697,
+            "pipeline_fps": 417.3420652422691
+          },
+          "threshold": {
+            "min_fps": 15.0,
+            "applies_to": [
+              "legacy",
+              "pipeline"
+            ]
+          }
+        },
+        {
+          "name": "latency_sample_count",
+          "passed": true,
+          "status": "pass",
+          "actual": 2400,
+          "threshold": {
+            "min_latency_samples": 30
+          }
+        },
+        {
+          "name": "p95_latency_regression",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "legacy_p95_s": 0.0041127250002318755,
+            "pipeline_p95_s": 0.00399925999845436
+          },
+          "threshold": {
+            "pipeline_max_p95_s": 0.004523997500255063,
+            "max_regression": 0.1
+          }
+        },
+        {
+          "name": "memory_growth_legacy",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "start_rss_bytes": 1156632576,
+            "end_rss_bytes": 1157906432,
+            "growth": 0.0011013488867877088,
+            "scope": "psutil_process_rss"
+          },
+          "threshold": {
+            "max_growth": 0.1,
+            "require_memory": true
+          }
+        },
+        {
+          "name": "memory_growth_pipeline",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "start_rss_bytes": 1159139328,
+            "end_rss_bytes": 1160179712,
+            "growth": 0.000897548702618086,
+            "scope": "psutil_process_rss"
+          },
+          "threshold": {
+            "max_growth": 0.1,
+            "require_memory": true
+          }
+        },
+        {
+          "name": "minimum_duration",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "legacy_s": 5.881497800000943,
+            "pipeline_s": 5.750678399999742
+          },
+          "threshold": {
+            "min_duration_s": 1.0
+          }
+        }
+      ]
+    },
+    {
+      "schema_version": "1.1",
+      "passed": true,
+      "summary": {
+        "total": 12,
+        "pass": 12,
+        "fail": 0,
+        "not_measured": 0
+      },
+      "budget": {
+        "max_fps_regression": 0.05,
+        "max_p95_regression": 0.1,
+        "max_memory_growth": 0.1,
+        "require_memory": true,
+        "min_duration_s": 1.0,
+        "require_clean_git": true,
+        "expected_revision": "4a7967be059d867eff3689c01ee1f555327fef3d",
+        "min_latency_samples": 30,
+        "min_fps": 15.0
+      },
+      "source": {
+        "schema_version": "1.3",
+        "scope": "orchestration",
+        "config": {
+          "frames": 600,
+          "slots": 4,
+          "stride": 2,
+          "warmup": 50,
+          "duration_s": null,
+          "seed": 20261208,
+          "real_model": null,
+          "inference_stub": true,
+          "tag": "clean-strict-4a7967b",
+          "compact": true,
+          "repeat": 5,
+          "alternate_order": true
+        },
+        "git": {
+          "revision": "4a7967be059d867eff3689c01ee1f555327fef3d",
+          "short": "4a7967be",
+          "branch": "codex/visioncore-pre-release-hardening",
+          "dirty": false,
+          "untracked_count": 16
+        }
+      },
+      "checks": [
+        {
+          "name": "schema_version",
+          "passed": true,
+          "status": "pass",
+          "actual": "1.3",
+          "threshold": [
+            "1.3",
+            "1.4"
+          ]
+        },
+        {
+          "name": "git_provenance",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "dirty": false,
+            "revision": "4a7967be059d867eff3689c01ee1f555327fef3d",
+            "expected_revision": "4a7967be059d867eff3689c01ee1f555327fef3d"
+          },
+          "threshold": {
+            "require_clean_git": true
+          }
+        },
+        {
+          "name": "comparison_consistent",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "consistent": true,
+            "frames_compared": 2400
+          },
+          "threshold": null
+        },
+        {
+          "name": "frame_accounting",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "legacy": {
+              "submitted": 2400,
+              "processed": 2400,
+              "hit": 1200,
+              "skipped": 1200,
+              "valid": true
+            },
+            "pipeline": {
+              "submitted": 2400,
+              "processed": 2400,
+              "hit": 1200,
+              "skipped": 1200,
+              "valid": true
+            }
+          },
+          "threshold": null
+        },
+        {
+          "name": "pipeline_mode_and_fallback",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "legacy_enabled": false,
+            "pipeline_enabled": true,
+            "pipeline_fallback_count": 0
+          },
+          "threshold": 0
+        },
+        {
+          "name": "fps_regression",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "legacy_fps": 418.032646398892,
+            "pipeline_fps": 400.93072727225723
+          },
+          "threshold": {
+            "pipeline_min_fps": 397.1310140789474,
+            "max_regression": 0.05
+          }
+        },
+        {
+          "name": "min_fps",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "legacy_fps": 418.032646398892,
+            "pipeline_fps": 400.93072727225723
+          },
+          "threshold": {
+            "min_fps": 15.0,
+            "applies_to": [
+              "legacy",
+              "pipeline"
+            ]
+          }
+        },
+        {
+          "name": "latency_sample_count",
+          "passed": true,
+          "status": "pass",
+          "actual": 2400,
+          "threshold": {
+            "min_latency_samples": 30
+          }
+        },
+        {
+          "name": "p95_latency_regression",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "legacy_p95_s": 0.003875270002754404,
+            "pipeline_p95_s": 0.004164569994827616
+          },
+          "threshold": {
+            "pipeline_max_p95_s": 0.004262797003029845,
+            "max_regression": 0.1
+          }
+        },
+        {
+          "name": "memory_growth_legacy",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "start_rss_bytes": 1163993088,
+            "end_rss_bytes": 1164570624,
+            "growth": 0.0004961678947701792,
+            "scope": "psutil_process_rss"
+          },
+          "threshold": {
+            "max_growth": 0.1,
+            "require_memory": true
+          }
+        },
+        {
+          "name": "memory_growth_pipeline",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "start_rss_bytes": 1163276288,
+            "end_rss_bytes": 1163956224,
+            "growth": 0.000584500867948578,
+            "scope": "psutil_process_rss"
+          },
+          "threshold": {
+            "max_growth": 0.1,
+            "require_memory": true
+          }
+        },
+        {
+          "name": "minimum_duration",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "legacy_s": 5.741178399999626,
+            "pipeline_s": 5.986071500003163
+          },
+          "threshold": {
+            "min_duration_s": 1.0
+          }
+        }
+      ]
+    },
+    {
+      "schema_version": "1.1",
+      "passed": false,
+      "summary": {
+        "total": 12,
+        "pass": 10,
+        "fail": 2,
+        "not_measured": 0
+      },
+      "budget": {
+        "max_fps_regression": 0.05,
+        "max_p95_regression": 0.1,
+        "max_memory_growth": 0.1,
+        "require_memory": true,
+        "min_duration_s": 1.0,
+        "require_clean_git": true,
+        "expected_revision": "4a7967be059d867eff3689c01ee1f555327fef3d",
+        "min_latency_samples": 30,
+        "min_fps": 15.0
+      },
+      "source": {
+        "schema_version": "1.3",
+        "scope": "orchestration",
+        "config": {
+          "frames": 600,
+          "slots": 4,
+          "stride": 2,
+          "warmup": 50,
+          "duration_s": null,
+          "seed": 20261208,
+          "real_model": null,
+          "inference_stub": true,
+          "tag": "clean-strict-4a7967b",
+          "compact": true,
+          "repeat": 5,
+          "alternate_order": true
+        },
+        "git": {
+          "revision": "4a7967be059d867eff3689c01ee1f555327fef3d",
+          "short": "4a7967be",
+          "branch": "codex/visioncore-pre-release-hardening",
+          "dirty": false,
+          "untracked_count": 16
+        }
+      },
+      "checks": [
+        {
+          "name": "schema_version",
+          "passed": true,
+          "status": "pass",
+          "actual": "1.3",
+          "threshold": [
+            "1.3",
+            "1.4"
+          ]
+        },
+        {
+          "name": "git_provenance",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "dirty": false,
+            "revision": "4a7967be059d867eff3689c01ee1f555327fef3d",
+            "expected_revision": "4a7967be059d867eff3689c01ee1f555327fef3d"
+          },
+          "threshold": {
+            "require_clean_git": true
+          }
+        },
+        {
+          "name": "comparison_consistent",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "consistent": true,
+            "frames_compared": 2400
+          },
+          "threshold": null
+        },
+        {
+          "name": "frame_accounting",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "legacy": {
+              "submitted": 2400,
+              "processed": 2400,
+              "hit": 1200,
+              "skipped": 1200,
+              "valid": true
+            },
+            "pipeline": {
+              "submitted": 2400,
+              "processed": 2400,
+              "hit": 1200,
+              "skipped": 1200,
+              "valid": true
+            }
+          },
+          "threshold": null
+        },
+        {
+          "name": "pipeline_mode_and_fallback",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "legacy_enabled": false,
+            "pipeline_enabled": true,
+            "pipeline_fallback_count": 0
+          },
+          "threshold": 0
+        },
+        {
+          "name": "fps_regression",
+          "passed": false,
+          "status": "fail",
+          "actual": {
+            "legacy_fps": 433.2276666987239,
+            "pipeline_fps": 397.8292908874258
+          },
+          "threshold": {
+            "pipeline_min_fps": 411.5662833637877,
+            "max_regression": 0.05
+          }
+        },
+        {
+          "name": "min_fps",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "legacy_fps": 433.2276666987239,
+            "pipeline_fps": 397.8292908874258
+          },
+          "threshold": {
+            "min_fps": 15.0,
+            "applies_to": [
+              "legacy",
+              "pipeline"
+            ]
+          }
+        },
+        {
+          "name": "latency_sample_count",
+          "passed": true,
+          "status": "pass",
+          "actual": 2400,
+          "threshold": {
+            "min_latency_samples": 30
+          }
+        },
+        {
+          "name": "p95_latency_regression",
+          "passed": false,
+          "status": "fail",
+          "actual": {
+            "legacy_p95_s": 0.0036894150060106756,
+            "pipeline_p95_s": 0.004181660002723216
+          },
+          "threshold": {
+            "pipeline_max_p95_s": 0.004058356506611744,
+            "max_regression": 0.1
+          }
+        },
+        {
+          "name": "memory_growth_legacy",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "start_rss_bytes": 1162125312,
+            "end_rss_bytes": 1162342400,
+            "growth": 0.00018680257435094917,
+            "scope": "psutil_process_rss"
+          },
+          "threshold": {
+            "max_growth": 0.1,
+            "require_memory": true
+          }
+        },
+        {
+          "name": "memory_growth_pipeline",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "start_rss_bytes": 1163251712,
+            "end_rss_bytes": 1163718656,
+            "growth": 0.00040141269097913006,
+            "scope": "psutil_process_rss"
+          },
+          "threshold": {
+            "max_growth": 0.1,
+            "require_memory": true
+          }
+        },
+        {
+          "name": "minimum_duration",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "legacy_s": 5.539812399998482,
+            "pipeline_s": 6.0327383000039845
+          },
+          "threshold": {
+            "min_duration_s": 1.0
+          }
+        }
+      ]
+    },
+    {
+      "schema_version": "1.1",
+      "passed": false,
+      "summary": {
+        "total": 12,
+        "pass": 10,
+        "fail": 2,
+        "not_measured": 0
+      },
+      "budget": {
+        "max_fps_regression": 0.05,
+        "max_p95_regression": 0.1,
+        "max_memory_growth": 0.1,
+        "require_memory": true,
+        "min_duration_s": 1.0,
+        "require_clean_git": true,
+        "expected_revision": "4a7967be059d867eff3689c01ee1f555327fef3d",
+        "min_latency_samples": 30,
+        "min_fps": 15.0
+      },
+      "source": {
+        "schema_version": "1.3",
+        "scope": "orchestration",
+        "config": {
+          "frames": 600,
+          "slots": 4,
+          "stride": 2,
+          "warmup": 50,
+          "duration_s": null,
+          "seed": 20261208,
+          "real_model": null,
+          "inference_stub": true,
+          "tag": "clean-strict-4a7967b",
+          "compact": true,
+          "repeat": 5,
+          "alternate_order": true
+        },
+        "git": {
+          "revision": "4a7967be059d867eff3689c01ee1f555327fef3d",
+          "short": "4a7967be",
+          "branch": "codex/visioncore-pre-release-hardening",
+          "dirty": false,
+          "untracked_count": 16
+        }
+      },
+      "checks": [
+        {
+          "name": "schema_version",
+          "passed": true,
+          "status": "pass",
+          "actual": "1.3",
+          "threshold": [
+            "1.3",
+            "1.4"
+          ]
+        },
+        {
+          "name": "git_provenance",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "dirty": false,
+            "revision": "4a7967be059d867eff3689c01ee1f555327fef3d",
+            "expected_revision": "4a7967be059d867eff3689c01ee1f555327fef3d"
+          },
+          "threshold": {
+            "require_clean_git": true
+          }
+        },
+        {
+          "name": "comparison_consistent",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "consistent": true,
+            "frames_compared": 2400
+          },
+          "threshold": null
+        },
+        {
+          "name": "frame_accounting",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "legacy": {
+              "submitted": 2400,
+              "processed": 2400,
+              "hit": 1200,
+              "skipped": 1200,
+              "valid": true
+            },
+            "pipeline": {
+              "submitted": 2400,
+              "processed": 2400,
+              "hit": 1200,
+              "skipped": 1200,
+              "valid": true
+            }
+          },
+          "threshold": null
+        },
+        {
+          "name": "pipeline_mode_and_fallback",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "legacy_enabled": false,
+            "pipeline_enabled": true,
+            "pipeline_fallback_count": 0
+          },
+          "threshold": 0
+        },
+        {
+          "name": "fps_regression",
+          "passed": false,
+          "status": "fail",
+          "actual": {
+            "legacy_fps": 443.9546309448752,
+            "pipeline_fps": 394.24107746627243
+          },
+          "threshold": {
+            "pipeline_min_fps": 421.7568993976314,
+            "max_regression": 0.05
+          }
+        },
+        {
+          "name": "min_fps",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "legacy_fps": 443.9546309448752,
+            "pipeline_fps": 394.24107746627243
+          },
+          "threshold": {
+            "min_fps": 15.0,
+            "applies_to": [
+              "legacy",
+              "pipeline"
+            ]
+          }
+        },
+        {
+          "name": "latency_sample_count",
+          "passed": true,
+          "status": "pass",
+          "actual": 2400,
+          "threshold": {
+            "min_latency_samples": 30
+          }
+        },
+        {
+          "name": "p95_latency_regression",
+          "passed": false,
+          "status": "fail",
+          "actual": {
+            "legacy_p95_s": 0.0035961600027803794,
+            "pipeline_p95_s": 0.004321880004499688
+          },
+          "threshold": {
+            "pipeline_max_p95_s": 0.0039557760030584175,
+            "max_regression": 0.1
+          }
+        },
+        {
+          "name": "memory_growth_legacy",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "start_rss_bytes": 1163804672,
+            "end_rss_bytes": 1164443648,
+            "growth": 0.0005490405867695297,
+            "scope": "psutil_process_rss"
+          },
+          "threshold": {
+            "max_growth": 0.1,
+            "require_memory": true
+          }
+        },
+        {
+          "name": "memory_growth_pipeline",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "start_rss_bytes": 1163636736,
+            "end_rss_bytes": 1163767808,
+            "growth": 0.00011263996395521154,
+            "scope": "psutil_process_rss"
+          },
+          "threshold": {
+            "max_growth": 0.1,
+            "require_memory": true
+          }
+        },
+        {
+          "name": "minimum_duration",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "legacy_s": 5.405957799994212,
+            "pipeline_s": 6.087645699997665
+          },
+          "threshold": {
+            "min_duration_s": 1.0
+          }
+        }
+      ]
+    },
+    {
+      "schema_version": "1.1",
+      "passed": true,
+      "summary": {
+        "total": 12,
+        "pass": 12,
+        "fail": 0,
+        "not_measured": 0
+      },
+      "budget": {
+        "max_fps_regression": 0.05,
+        "max_p95_regression": 0.1,
+        "max_memory_growth": 0.1,
+        "require_memory": true,
+        "min_duration_s": 1.0,
+        "require_clean_git": true,
+        "expected_revision": "4a7967be059d867eff3689c01ee1f555327fef3d",
+        "min_latency_samples": 30,
+        "min_fps": 15.0
+      },
+      "source": {
+        "schema_version": "1.3",
+        "scope": "orchestration",
+        "config": {
+          "frames": 600,
+          "slots": 4,
+          "stride": 2,
+          "warmup": 50,
+          "duration_s": null,
+          "seed": 20261208,
+          "real_model": null,
+          "inference_stub": true,
+          "tag": "clean-strict-4a7967b",
+          "compact": true,
+          "repeat": 5,
+          "alternate_order": true
+        },
+        "git": {
+          "revision": "4a7967be059d867eff3689c01ee1f555327fef3d",
+          "short": "4a7967be",
+          "branch": "codex/visioncore-pre-release-hardening",
+          "dirty": false,
+          "untracked_count": 16
+        }
+      },
+      "checks": [
+        {
+          "name": "schema_version",
+          "passed": true,
+          "status": "pass",
+          "actual": "1.3",
+          "threshold": [
+            "1.3",
+            "1.4"
+          ]
+        },
+        {
+          "name": "git_provenance",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "dirty": false,
+            "revision": "4a7967be059d867eff3689c01ee1f555327fef3d",
+            "expected_revision": "4a7967be059d867eff3689c01ee1f555327fef3d"
+          },
+          "threshold": {
+            "require_clean_git": true
+          }
+        },
+        {
+          "name": "comparison_consistent",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "consistent": true,
+            "frames_compared": 2400
+          },
+          "threshold": null
+        },
+        {
+          "name": "frame_accounting",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "legacy": {
+              "submitted": 2400,
+              "processed": 2400,
+              "hit": 1200,
+              "skipped": 1200,
+              "valid": true
+            },
+            "pipeline": {
+              "submitted": 2400,
+              "processed": 2400,
+              "hit": 1200,
+              "skipped": 1200,
+              "valid": true
+            }
+          },
+          "threshold": null
+        },
+        {
+          "name": "pipeline_mode_and_fallback",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "legacy_enabled": false,
+            "pipeline_enabled": true,
+            "pipeline_fallback_count": 0
+          },
+          "threshold": 0
+        },
+        {
+          "name": "fps_regression",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "legacy_fps": 393.7737737838549,
+            "pipeline_fps": 381.89105097046235
+          },
+          "threshold": {
+            "pipeline_min_fps": 374.08508509466213,
+            "max_regression": 0.05
+          }
+        },
+        {
+          "name": "min_fps",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "legacy_fps": 393.7737737838549,
+            "pipeline_fps": 381.89105097046235
+          },
+          "threshold": {
+            "min_fps": 15.0,
+            "applies_to": [
+              "legacy",
+              "pipeline"
+            ]
+          }
+        },
+        {
+          "name": "latency_sample_count",
+          "passed": true,
+          "status": "pass",
+          "actual": 2400,
+          "threshold": {
+            "min_latency_samples": 30
+          }
+        },
+        {
+          "name": "p95_latency_regression",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "legacy_p95_s": 0.004278344995691441,
+            "pipeline_p95_s": 0.004471679997368477
+          },
+          "threshold": {
+            "pipeline_max_p95_s": 0.004706179495260585,
+            "max_regression": 0.1
+          }
+        },
+        {
+          "name": "memory_growth_legacy",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "start_rss_bytes": 1165254656,
+            "end_rss_bytes": 1165975552,
+            "growth": 0.0006186596176964771,
+            "scope": "psutil_process_rss"
+          },
+          "threshold": {
+            "max_growth": 0.1,
+            "require_memory": true
+          }
+        },
+        {
+          "name": "memory_growth_pipeline",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "start_rss_bytes": 1166548992,
+            "end_rss_bytes": 1167400960,
+            "growth": 0.0007303319499160821,
+            "scope": "psutil_process_rss"
+          },
+          "threshold": {
+            "max_growth": 0.1,
+            "require_memory": true
+          }
+        },
+        {
+          "name": "minimum_duration",
+          "passed": true,
+          "status": "pass",
+          "actual": {
+            "legacy_s": 6.094870100001572,
+            "pipeline_s": 6.284514899998612
+          },
+          "threshold": {
+            "min_duration_s": 1.0
+          }
+        }
+      ]
+    }
+  ]
+}
