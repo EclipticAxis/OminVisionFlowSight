@@ -28,12 +28,10 @@ def _check(name: str, passed: bool, actual, threshold=None, *, status=None) -> d
 def _evaluate_repetitions(report: dict, **options) -> dict:
     verdicts = [evaluate_report(item, **options) for item in report["repetitions"]]
     schema = report.get("schema_version")
-    per_run_excluded = {"fps_regression", "p95_latency_regression"}
     foundation_pass = all(
         check["passed"]
         for verdict in verdicts
         for check in verdict["checks"]
-        if check["name"] not in per_run_excluded
     )
     aggregate = report.get("aggregate") or {}
     aggregate_modes = aggregate.get("modes") or {}
@@ -94,10 +92,10 @@ def _evaluate_repetitions(report: dict, **options) -> dict:
                     check["name"]
                     for verdict in verdicts
                     for check in verdict["checks"]
-                    if not check["passed"] and check["name"] not in per_run_excluded
+                    if not check["passed"]
                 ],
             },
-            "每次功能/provenance/内存/样本检查均须通过；性能按中位数",
+            "每次所有检查均须通过；中位数仅作汇总，不能掩盖单次失败",
         ),
         aggregate_fps,
         aggregate_p95,

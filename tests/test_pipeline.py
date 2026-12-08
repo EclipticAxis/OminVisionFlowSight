@@ -656,13 +656,18 @@ def test_run_avoids_context_summary_when_debug_disabled():
     pipeline.add_stage(DummyStage("b"))
     context = CountingContext.empty()
 
-    pipeline.initialize()
-    pipeline.run(context)
-    assert context.summary_calls == 0
+    previous_level = pipeline._logger.level
+    try:
+        pipeline._logger.setLevel(logging.WARNING)
+        pipeline.initialize()
+        pipeline.run(context)
+        assert context.summary_calls == 0
 
-    pipeline._logger.setLevel(logging.DEBUG)
-    pipeline.run(context)
-    assert context.summary_calls >= 2
+        pipeline._logger.setLevel(logging.DEBUG)
+        pipeline.run(context)
+        assert context.summary_calls >= 2
+    finally:
+        pipeline._logger.setLevel(previous_level)
 
 
 def test_exception_does_not_prevent_context_manager_teardown():

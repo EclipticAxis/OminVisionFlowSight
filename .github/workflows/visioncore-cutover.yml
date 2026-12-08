@@ -4,12 +4,14 @@ on:
   pull_request:
     paths:
       - "benchmark/**"
+      - "visioncore/pipeline/**"
       - "tests/test_visioncore_cutover_*.py"
       - ".github/workflows/visioncore-cutover.yml"
   push:
     branches: [main]
     paths:
       - "benchmark/**"
+      - "visioncore/pipeline/**"
       - "tests/test_visioncore_cutover_*.py"
       - ".github/workflows/visioncore-cutover.yml"
 

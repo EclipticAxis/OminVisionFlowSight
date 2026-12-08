@@ -330,6 +330,7 @@ class Profiler:
         self.stage_values: dict[str, list[float]] = {}
         self.worker_values: dict[str, list[float]] = {}
         self._originals: list[tuple[object, str, object]] = []
+        self._wrapped: set[tuple[int, str]] = set()
         self._pipeline_original = None
 
     @staticmethod
@@ -337,8 +338,10 @@ class Profiler:
         values.setdefault(name, []).append(float(duration))
 
     def _wrap(self, obj: object, name: str, bucket: dict[str, list[float]], label: str) -> None:
+        key = (id(obj), name)
+        if key in self._wrapped:
+            return
         original = getattr(obj, name)
-        self._originals.append((obj, name, original))
 
         def timed(*args, **kwargs):
             start = time.perf_counter()
@@ -350,8 +353,27 @@ class Profiler:
         try:
             setattr(obj, name, timed)
         except (AttributeError, TypeError):
-            # 某些扩展对象不允许实例级包装，跳过该探针而不是改变后端。
-            self._originals.pop()
+            target = type(obj)
+            class_original = getattr(target, name)
+            profiler = self
+
+            def timed_class(self, *args, **kwargs):
+                start = time.perf_counter()
+                try:
+                    return class_original(self, *args, **kwargs)
+                finally:
+                    profiler._record(bucket, label, time.perf_counter() - start)
+
+            try:
+                setattr(target, name, timed_class)
+            except (AttributeError, TypeError):
+                return
+            key = (id(target), name)
+            self._originals.append((target, name, class_original))
+            self._wrapped.add(key)
+        else:
+            self._wrapped.add(key)
+            self._originals.append((obj, name, original))
 
     def instrument_worker(self, worker, slot: int) -> None:
         for name in ("_run_inference", "_postprocess_slot_detections", "_denoise_frame"):
@@ -367,35 +389,25 @@ class Profiler:
     def instrument_pipeline(self) -> None:
         from visioncore.pipeline import Pipeline
 
-        self._pipeline_original = Pipeline.run
+        self._pipeline_original = Pipeline.add_stage
         profiler = self
 
-        def profiled_run(pipeline, context):
-            if pipeline._shutdown:
-                raise RuntimeError("cannot run() after shutdown")
-            if not pipeline._initialized:
-                raise RuntimeError("cannot run() before initialize")
-            for stage in pipeline._stages:
-                start = time.perf_counter()
-                try:
-                    stage.process(context)
-                finally:
-                    profiler._record(
-                        profiler.stage_values, stage.name,
-                        time.perf_counter() - start,
-                    )
-            return context
+        def profiled_add_stage(pipeline, stage):
+            # 只包装 Stage.process；生产 Pipeline.run（含 DEBUG 守卫）原样执行。
+            profiler._wrap(stage, "process", profiler.stage_values, stage.name)
+            return profiler._pipeline_original(pipeline, stage)
 
-        Pipeline.run = profiled_run
+        Pipeline.add_stage = profiled_add_stage
 
     def restore(self) -> None:
         from visioncore.pipeline import Pipeline
 
         if self._pipeline_original is not None:
-            Pipeline.run = self._pipeline_original
+            Pipeline.add_stage = self._pipeline_original
         for obj, name, original in reversed(self._originals):
             setattr(obj, name, original)
         self._originals.clear()
+        self._wrapped.clear()
 
     def report(self) -> dict:
         return {
@@ -651,7 +663,7 @@ def run_mode(mode: str, cfg: BenchmarkConfig, paths: dict[int, Path],
         measuring["active"] = True
         wall0 = time.perf_counter()
         if soak:
-            deadline = wall0 + float(cfg.duration_s)
+            deadline = time.monotonic() + float(cfg.duration_s)
             while time.monotonic() < deadline:
                 for slot in slot_ids:
                     _submit(slot)
@@ -914,6 +926,22 @@ def _aggregate_repetitions(reports: list[dict]) -> dict:
             "memory_growth_ratio_max": max(growths) if growths else None,
         }
     comparisons = [report["comparison"] for report in reports]
+    for mode, aggregate in aggregate_modes.items():
+        top = base["modes"][mode]
+        # 顶层也使用聚合值，避免末次运行与 aggregate 同名不同义。
+        top["fps"] = aggregate["fps_median"]
+        top["wall_time_s"] = aggregate["wall_time_s_median"]
+        top["latency_s"]["p50"] = aggregate["latency_p50_s_median"]
+        top["latency_s"]["p95"] = aggregate["latency_p95_s_median"]
+        top["latency_s"]["p99"] = aggregate["latency_p99_s_median"]
+        top["latency_s"]["aggregation"] = "median_of_independent_runs"
+        top["pipeline_fallback_count"] = sum(
+            report["modes"][mode]["pipeline_fallback_count"] for report in reports
+        )
+        top["memory"]["delta_rss_bytes_max"] = aggregate["memory_delta_rss_bytes_max"]
+        top["memory"]["growth_ratio_max"] = aggregate["memory_growth_ratio_max"]
+        top["memory"]["aggregation"] = "max_growth_across_runs"
+        top["frame_accounting"] = "last_run_only"
     base["comparison"] = {
         "ran_both": True,
         "frames_compared": sum(item["frames_compared"] for item in comparisons),

@@ -1,6 +1,6 @@
 # VisionBata（VisionDataPlatform）项目白皮书
 
-> **版本**：1.2.9
+> **版本**：1.3.0
 > **最后更新**：2026-12-08
 > **文档类型**：项目全量技术白皮书（PROJECT BIBLE）  
 > **目标读者**：新开发者、AI Agent、项目维护者  
@@ -944,6 +944,7 @@ MainWindow.closeEvent()
 | 2026-12-08 | VisionCore 生产验收分层与自动门槛（[设计](docs/visioncore-production-acceptance.md) 0.1.0）：新增 A2 required label/bbox/stable track/Target/Cell 语义、多设备 `VDP_E2E_DEVICES` 验收入口、warmup 后 RSS 采样与 FPS/p95/内存/时长 gate；单摄像头 A2 双模式通过，A3 多路因缺第二块摄像头未签收；真实模型 30 帧与 10 秒 soak gate 通过，60 帧编排 gate 因 FPS/p95 回归保留失败证据；全套件 1913 项通过、2 项跳过 | ✅ 已合入 main（PR #40 → `c5a9635`） |
 | 2026-12-08 | PR #40 审查修正（[设计](docs/visioncore-production-acceptance.md) 0.2.0）：开发依赖声明 psutil；gate 默认校验 schema、clean/revision provenance 与 p95 最小样本，CI 在干净 PR 头执行 benchmark→gate→artifact；required label 跨模式断言恢复无条件执行；稳定 track 排除 predicted_only 并拆分 observed/pass/verified；旧证据保留、新证据按被测代码 commit 单独留痕。全套件 1918 项通过、2 项跳过，真实 A2 复跑 2 项通过、1 项跳过 | ✅ 已合入 main（PR #40 → `c5a9635`） |
 | 2026-12-08 | VisionCore 编排性能回归调查（[设计](docs/visioncore-performance-regression.md) 0.1.0）：新增 Stage/Worker 分阶段耗时、独立重复 A/B 与中位数聚合；功能/provenance 每次校验，FPS/p95 按重复中位数判定；墙钟与帧时延统一 perf_counter、detection_ready 事件唤醒；CI 改为 3 次重复；非 DEBUG 不再逐 Stage 计算 context.summary。最终 5 次干净提交验收通过：FPS 回归约 2.71%、p95 增幅约 1.00%，共享后处理成本两路基本相同；全套件 1922 项通过、2 项跳过 | 🧪 本地 `codex/visioncore-performance-regression` 分支，未合入 main |
+| 2026-12-08 | 性能门禁复审修正（[设计](docs/visioncore-performance-regression.md) §8）：每次独立 A/B 的全部检查必须通过，禁止中位数吸收灾难性回退；探针只包装 `Pipeline.add_stage`/Stage.process 与 Worker 方法去重，生产 `Pipeline.run` 原样测量；soak 时钟纪元分离、顶层聚合字段一致、logger 级别恢复、CI 覆盖 `visioncore/pipeline/**`；父提交自指证据移除，当前签收以 PR 头 CI artifact 为准。全套件 1925 项通过、2 项跳过 | 🧪 本地复审修正，未合入 main |
 
 ### 11.3 已知问题
 

@@ -181,3 +181,26 @@ def test_repeated_gate_requires_every_run_to_pass():
 
     report["repetitions"] = [make_report(), make_report()]
     assert evaluate_report(report)["passed"] is True
+
+
+def test_repeated_gate_rejects_catastrophic_single_run_regression():
+    runs = []
+    for fps in (100.0, 100.0, 20.0):
+        item = make_report()
+        item["modes"]["pipeline"]["fps"] = fps
+        runs.append(item)
+    report = {
+        "schema_version": "1.4",
+        "measurement": {"scope": "orchestration"},
+        "config": {"repeat": 3},
+        "git": runs[0]["git"],
+        "repetitions": runs,
+        "aggregate": {"repeat": 3},
+    }
+    verdict = evaluate_report(report)
+    assert verdict["passed"] is False
+    assert any(
+        check["name"] == "fps_regression" and not check["passed"]
+        for verdict_item in verdict["repetition_verdicts"]
+        for check in verdict_item["checks"]
+    )
