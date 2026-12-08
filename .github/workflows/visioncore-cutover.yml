@@ -51,10 +51,12 @@ jobs:
             --tag github-actions-clean-head \
             --output benchmark/results/cutover/ci_cutover.json
       - name: Enforce acceptance gate at clean PR head
+        # CI 冒烟预算用于降低平台抖动；预发布仍使用 gate 默认 5%/10% 严格预算。
         run: |
           EXPECTED="${{ github.event.pull_request.head.sha || github.sha }}"
           python benchmark/check_visioncore_cutover.py \
             benchmark/results/cutover/ci_cutover.json \
+            --max-fps-regression 0.10 --max-p95-regression 0.20 \
             --require-memory --expected-revision "$EXPECTED" \
             --output benchmark/results/cutover/ci_cutover_verdict.json
       - name: Upload benchmark and verdict

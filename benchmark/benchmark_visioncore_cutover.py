@@ -145,6 +145,7 @@ class BenchmarkConfig:
     compact: bool = False           # True → 省略每模式 snapshot.per_frame，
                                     # 只提交聚合摘要（comparison 不受影响）
     repeat: int = 1                 # 独立 A/B 次数；>1 时强制 compact
+    alternate_order: bool = True    # 重复时交替首发，降低同进程顺序偏差
 
     def validate(self) -> None:
         if not 1 <= self.slots <= MAX_SLOTS:
@@ -161,6 +162,8 @@ class BenchmarkConfig:
             raise ValueError("compact 必须是 bool")
         if self.repeat < 1:
             raise ValueError("repeat 必须 >= 1")
+        if not isinstance(self.alternate_order, bool):
+            raise ValueError("alternate_order 必须是 bool")
 
 
 # ---------------------------------------------------------------------------
@@ -354,6 +357,9 @@ class Profiler:
             setattr(obj, name, timed)
         except (AttributeError, TypeError):
             target = type(obj)
+            class_key = (id(target), name)
+            if class_key in self._wrapped:
+                return
             class_original = getattr(target, name)
             profiler = self
 
@@ -368,9 +374,8 @@ class Profiler:
                 setattr(target, name, timed_class)
             except (AttributeError, TypeError):
                 return
-            key = (id(target), name)
             self._originals.append((target, name, class_original))
-            self._wrapped.add(key)
+            self._wrapped.add(class_key)
         else:
             self._wrapped.add(key)
             self._originals.append((obj, name, original))
@@ -783,7 +788,10 @@ def compare_runs(legacy: dict, pipeline: dict,
 # 顶层入口
 # ---------------------------------------------------------------------------
 
-def _run_benchmark_once(cfg: BenchmarkConfig, workdir: Path | None = None) -> dict:
+def _run_benchmark_once(
+    cfg: BenchmarkConfig, workdir: Path | None = None,
+    mode_order: list[str] | None = None,
+) -> dict:
     """按配置跑一次（或双模式）基准，返回完整 JSON 结构。"""
     cfg.validate()
     from PyQt6.QtWidgets import QApplication
@@ -839,7 +847,9 @@ def _run_benchmark_once(cfg: BenchmarkConfig, workdir: Path | None = None) -> di
         for slot in range(cfg.slots)
     }
 
-    modes_to_run = ["legacy", "pipeline"]
+    modes_to_run = mode_order or ["legacy", "pipeline"]
+    if sorted(modes_to_run) != ["legacy", "pipeline"]:
+        raise ValueError(f"非法 mode_order: {modes_to_run}")
     results: dict[str, dict] = {}
     try:
         for mode in modes_to_run:
@@ -871,6 +881,7 @@ def _run_benchmark_once(cfg: BenchmarkConfig, workdir: Path | None = None) -> di
             "tag": cfg.tag,
             "compact": cfg.compact,
             "repeat": cfg.repeat,
+            "alternate_order": cfg.alternate_order,
         },
         "measurement": {
             "scope": scope,
@@ -882,6 +893,7 @@ def _run_benchmark_once(cfg: BenchmarkConfig, workdir: Path | None = None) -> di
                 "deadline_clock": "monotonic",
                 "note": "FPS 受轮询量子影响；短样本需结合 min_latency_samples 与重复测量解读。",
             },
+            "mode_order": modes_to_run,
             "memory_execution": "legacy_then_pipeline_same_process",
         },
         "modes": results,
@@ -976,8 +988,14 @@ def run_benchmark(cfg: BenchmarkConfig, workdir: Path | None = None) -> dict:
         for index in range(cfg.repeat):
             run_dir = root / f"run_{index + 1:02d}"
             run_dir.mkdir(parents=True, exist_ok=True)
+            order = (
+                ["pipeline", "legacy"]
+                if cfg.alternate_order and index % 2 == 1
+                else ["legacy", "pipeline"]
+            )
             reports.append(_run_benchmark_once(
                 dataclass_replace(cfg, compact=True), workdir=run_dir,
+                mode_order=order,
             ))
     finally:
         if workdir is None:

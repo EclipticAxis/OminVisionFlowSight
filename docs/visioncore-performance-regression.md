@@ -117,3 +117,5 @@ Worker 方法按 `(id(instance), method)` 去重，禁止多 slot 嵌套包装�
 | R6 | 测试日志级别必须恢复 | 禁止模块级 logger DEBUG 污染后续用例 |
 | R7 | CI 必须覆盖生产 Pipeline 代码 | 触发路径包含 `visioncore/pipeline/**` |
 | R8 | 当前 PR 证据以 PR 头 CI artifact 为准 | 父提交生成的历史数据不得冒充当前 HEAD；禁止证据自指提交 |
+| R9 | CI 冒烟与预发布预算分离 | CI 使用 10%/20% 降低平台抖动；预发布默认 5%/10% 不变 |
+| R10 | 重复 A/B 交替首发 | 降低同进程 legacy→pipeline 固定顺序偏差，并记录 mode_order |

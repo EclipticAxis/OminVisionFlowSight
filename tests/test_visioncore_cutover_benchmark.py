@@ -213,6 +213,30 @@ def test_worker_probe_counts_are_not_nested(report_small):
     )
 
 
+def test_stage_probe_counts_are_not_nested(report_small):
+    mode = report_small["modes"]["pipeline"]
+    expected = mode["frames_hit"] + report_small["config"]["warmup"]
+    for name in ("detect", "track", "shared_postprocess", "targets", "events"):
+        assert mode["profiling"]["stage_latency_s"][name]["count"] == expected
+
+
+def test_slots_only_stage_probe_does_not_nest():
+    class SlotsStage:
+        __slots__ = ()
+
+        def process(self):
+            return object()
+
+    first, second = SlotsStage(), SlotsStage()
+    profiler = bvc.Profiler()
+    for stage in (first, second):
+        profiler._wrap(stage, "process", profiler.stage_values, "slots")
+    first.process()
+    second.process()
+    assert len(profiler.stage_values["slots"]) == 2
+    profiler.restore()
+
+
 def test_repeat_aggregates_independent_runs(qapp, tmp_path):
     cfg = bvc.BenchmarkConfig(frames=2, slots=1, stride=1, warmup=1, repeat=2)
     report = bvc.run_benchmark(cfg, workdir=tmp_path)
@@ -227,6 +251,8 @@ def test_repeat_aggregates_independent_runs(qapp, tmp_path):
     )
     assert report["comparison"]["consistent"] is True
     json.dumps(report)  # 不得因 repetitions 自引用而循环
+    assert report["repetitions"][0]["measurement"]["mode_order"] == ["legacy", "pipeline"]
+    assert report["repetitions"][1]["measurement"]["mode_order"] == ["pipeline", "legacy"]
     for repetition in report["repetitions"]:
         assert repetition["modes"]["pipeline"]["snapshot"]["per_frame_omitted"] is True
 
