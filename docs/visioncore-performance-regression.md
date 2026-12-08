@@ -2,7 +2,7 @@
 
 > **版本**：0.1.0（2026-12-08）
 > **范围**：`benchmark/benchmark_visioncore_cutover.py`、`benchmark/check_visioncore_cutover.py`、重复 A/B 与分阶段耗时测试、性能验收 CI
-> **状态**：本地 `codex/visioncore-performance-regression` 分支验证完成；未合入 main；默认仍为 Legacy
+> **状态**：已合入 main（PR #41 → `b1de891`）；默认仍为 Legacy；A3/A4 与后续所有权迁移未完成
 
 ---
 
