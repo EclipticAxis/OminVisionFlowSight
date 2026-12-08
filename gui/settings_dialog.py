@@ -23,6 +23,7 @@ from gui.animations import AnimationHelper
 from gui.safe_widgets import WheelFocusComboBox, WheelFocusDoubleSpinBox, WheelFocusSpinBox
 from gui.squircle import squircle_asset_url  # noqa: F401  (保留引用：URL 契约)
 from gui.theme import COLORS as C, RADIUS, squircle_border_image
+from visioncore.pipeline.policy import PIPELINE_FAILURE_THRESHOLD
 
 
 class SettingsDialog(QDialog):
@@ -81,6 +82,7 @@ class SettingsDialog(QDialog):
     _KEY_AI_OCR_ENABLED = "ai/ocr_enabled"
     _KEY_AI_TCM_ENABLED = "ai/tcm_enabled"
     _KEY_PIPELINE_ENABLED = "ai/pipeline_enabled"
+    _KEY_PIPELINE_AUTO_FALLBACK = "ai/pipeline_auto_fallback"
 
     _DEFAULT_DIR = str(Path.cwd() / "recordings")
     _RECOMMENDED_CONF = 0.25
@@ -151,6 +153,8 @@ class SettingsDialog(QDialog):
         self._ai_oru_enabled = self.load_ai_oru_enabled()
         self._ai_ocr_enabled = self.load_ai_ocr_enabled()
         self._ai_tcm_enabled = self.load_ai_tcm_enabled()
+        self._ai_pipeline_enabled = self.load_pipeline_enabled()
+        self._ai_pipeline_auto_fallback = self.load_pipeline_auto_fallback()
         self._reset_confirming = False
         self._reset_confirm_timer = QTimer(self)
         self._reset_confirm_timer.setSingleShot(True)
@@ -259,6 +263,7 @@ class SettingsDialog(QDialog):
         layout.addLayout(self._create_spin_row("ReID 跳帧", self._ai_reid_stride, 1, 10, 1, "_reid_stride_spin"))
         layout.addLayout(self._create_denoise_row())
         layout.addLayout(self._create_reset_ai_row())
+        layout.addLayout(self._create_pipeline_group())
 
         layout.addSpacing(6)
 
@@ -652,6 +657,44 @@ class SettingsDialog(QDialog):
         row.addWidget(self._reset_ai_btn)
         return row
 
+    def _create_pipeline_group(self) -> QVBoxLayout:
+        """Pipeline 推理（实验性）开关组：默认 Legacy，失败可自动回退。
+
+        开关经 MainWindow._apply_ai_settings 透传到
+        ``InferWorker.set_pipeline_enabled`` / ``set_pipeline_auto_fallback``；
+        QSettings 键见 _KEY_PIPELINE_ENABLED / _KEY_PIPELINE_AUTO_FALLBACK。
+        """
+        group = QVBoxLayout()
+        group.setSpacing(4)
+
+        header = QLabel("Pipeline 推理（实验性）")
+        header.setStyleSheet(f"color: {C['TEXT_SECONDARY']}; font-size: 9pt; font-weight: 600;")
+        group.addWidget(header)
+
+        hint = QLabel("实验性功能，默认关闭（Legacy 模式）；连续失败可自动回退 Legacy")
+        hint.setStyleSheet(f"color: {C['TEXT_SECONDARY']}; font-size: 8pt;")
+        group.addWidget(hint)
+
+        self._pipeline_check = QCheckBox("启用 Pipeline 推理（实验性）")
+        self._pipeline_check.setChecked(bool(self._ai_pipeline_enabled))
+        self._pipeline_check.setToolTip(
+            "实验性推理管线。默认关闭（Legacy 模式），不要翻转默认模式。"
+        )
+        self._pipeline_check.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._pipeline_check.setFixedHeight(28)
+        group.addWidget(self._pipeline_check)
+
+        self._pipeline_auto_fallback_check = QCheckBox("Pipeline 失败后自动回退 Legacy（实验性）")
+        self._pipeline_auto_fallback_check.setChecked(bool(self._ai_pipeline_auto_fallback))
+        self._pipeline_auto_fallback_check.setToolTip(
+            f"开启后，连续 {PIPELINE_FAILURE_THRESHOLD} 个 Pipeline 推理帧失败时自动关闭 Pipeline，"
+            "后续帧回退 Legacy 推理并提示。"
+        )
+        self._pipeline_auto_fallback_check.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._pipeline_auto_fallback_check.setFixedHeight(28)
+        group.addWidget(self._pipeline_auto_fallback_check)
+        return group
+
     def _create_version_info(self) -> QFrame:
         card = QFrame()
         card.setObjectName("versionInfo")
@@ -821,6 +864,9 @@ class SettingsDialog(QDialog):
         # 跟踪增强推荐 = 全部关闭（与 opt-in 默认一致）
         for attr_name, *_ in self._TRACKER_ENHANCEMENTS:
             getattr(self, attr_name).setChecked(False)
+        # Pipeline 推荐 = Legacy（实验性默认关闭），自动回退保持默认开启
+        self._pipeline_check.setChecked(False)
+        self._pipeline_auto_fallback_check.setChecked(True)
         # 推荐恢复 = 启用随仓库模型：走与默认加载相同的"默认模型发现"逻辑，
         # 避免把推荐路径退化为回填 ""（= 恢复成关闭）。
         default_reid = self._default_reid_model_path()
@@ -874,6 +920,10 @@ class SettingsDialog(QDialog):
             bool(self._head_classifier_combo.currentData()),
             self._head_classifier_combo.currentData() or "",
             self._head_classifier_stride_spin.value(),
+        )
+        self.save_pipeline_enabled(self._pipeline_check.isChecked())
+        self.save_pipeline_auto_fallback(
+            self._pipeline_auto_fallback_check.isChecked()
         )
         self._animate_close("accept")
 
@@ -936,6 +986,8 @@ class SettingsDialog(QDialog):
             "oru_enabled": bool(self._oru_check.isChecked()),
             "ocr_enabled": bool(self._ocr_check.isChecked()),
             "tcm_enabled": bool(self._tcm_check.isChecked()),
+            "pipeline_enabled": bool(self._pipeline_check.isChecked()),
+            "pipeline_auto_fallback": bool(self._pipeline_auto_fallback_check.isChecked()),
         }
 
     def _save_settings(self, path: str) -> None:
@@ -1499,6 +1551,20 @@ class SettingsDialog(QDialog):
         """持久化 Pipeline 模式开关（C8）。"""
         SettingsDialog._save_bool(
             SettingsDialog._KEY_PIPELINE_ENABLED, bool(enabled)
+        )
+
+    @staticmethod
+    def load_pipeline_auto_fallback() -> bool:
+        """加载 Pipeline 失败自动回退 Legacy 开关。默认 True。"""
+        return SettingsDialog._load_bool(
+            SettingsDialog._KEY_PIPELINE_AUTO_FALLBACK, True
+        )
+
+    @staticmethod
+    def save_pipeline_auto_fallback(enabled: bool) -> None:
+        """持久化 Pipeline 失败自动回退 Legacy 开关。"""
+        SettingsDialog._save_bool(
+            SettingsDialog._KEY_PIPELINE_AUTO_FALLBACK, bool(enabled)
         )
 
     @staticmethod

@@ -47,6 +47,7 @@ from visioncore.target_manager import TargetManager, detections_to_tracks
 from visioncore.pipeline.frame_context import (
     invoke_with_frame_context as _invoke_with_frame_context,
 )
+from visioncore.pipeline.policy import PIPELINE_FAILURE_THRESHOLD
 
 if TYPE_CHECKING:
     # VisionCore 类型引用 —— 仅用于类型检查，不影响运行时。
@@ -433,6 +434,7 @@ class InferWorker(QThread):
     model_ready = pyqtSignal(str, bool, str)
     error_occurred = pyqtSignal(int, str)
     processing_recovered = pyqtSignal(int)
+    pipeline_fallback_occurred = pyqtSignal(int, str)
 
     def __init__(self, model_path: str | None = None, conf: float = 0.25, infer_stride: int = 2, backend: str = "auto", parent=None):
         super().__init__(parent)
@@ -572,6 +574,19 @@ class InferWorker(QThread):
         # 共享后处理 Stage → TargetStage → EventStage）处理，使用 visioncore.pipeline.adapters
         # 中的适配器包装现有后端。Legacy 代码路径完全不变。
         self._pipeline_enabled: bool = False
+        # 可逆灰度：连续多个 Pipeline 推理帧失败后，从下一帧开始回退 Legacy。
+        # 失败帧绝不重复执行 Legacy，避免 Tracker / TargetManager 在同一帧双写。
+        self._pipeline_auto_fallback: bool = True
+        self._pipeline_failure_threshold: int = PIPELINE_FAILURE_THRESHOLD
+        self._pipeline_consecutive_failures: int = 0
+        self._pipeline_fallback_count: int = 0
+        self._pipeline_last_error: str | None = None
+        # 用户每次显式设置模式都推进代次，迟到失败不得覆盖更新的选择。
+        self._pipeline_generation: int = 0
+        # run() 每帧重置的审计字段；仅用于当前帧，不跨帧残留。
+        self._pipeline_frame_attempted: bool = False
+        self._pipeline_frame_error: Exception | None = None
+        self._pipeline_frame_generation: int = 0
         # 跟踪后端模式（"auto" / "python" / "rust"），默认 "auto"：
         # DetectionTracker.__new__ 解析——omintrack 可用即 Rust，否则 Python。
         # 运行中切换不重建既有 tracker，仅对新接入/重置的 slot 生效。
@@ -600,6 +615,11 @@ class InferWorker(QThread):
         两种模式调用**相同的后端方法**（同一个 YOLO 模型、同一个
         DetectionTracker、同一个 TargetManager），仅组织方式不同。
 
+        仅当目标值与当前实际模式不同时，本方法才清空 Pipeline 连续失败计数
+        并推进 generation；重复下发当前值为 no-op。自动回退后重新设为
+        ``True`` 因而等价于一次显式重试。自动回退只影响后续帧，不在失败帧
+        重复执行 Legacy。
+
         0.4.0 生命周期收口：切换开关不改变 runtime cache 内容——
         ``enabled=False``（Legacy）保留已创建的 Pipeline runtime cache
         但完全不使用（Legacy 不创建、不触碰任何 runtime），
@@ -609,8 +629,92 @@ class InferWorker(QThread):
         ``_make_redetect_callback`` 工厂，计数与 ROI 行为完全一致
         （接缝对齐第 4 步，见 docs/inferworker-pipeline-parity.md）。
         """
-        self._pipeline_enabled = bool(enabled)
-        logging.info("Pipeline mode %s", "ENABLED" if enabled else "disabled (legacy)")
+        normalized = bool(enabled)
+        if normalized == self._pipeline_enabled:
+            # 保存其他 AI 参数时 MainWindow 也会透传当前值；重复设置不得
+            # 重置失败窗口或作废在途 generation。
+            return
+        self._pipeline_generation += 1
+        self._pipeline_enabled = normalized
+        self._pipeline_consecutive_failures = 0
+        self._pipeline_last_error = None
+        logging.info("Pipeline mode %s", "ENABLED" if normalized else "disabled (legacy)")
+
+    @property
+    def pipeline_enabled(self) -> bool:
+        """当前实际模式；供 MainWindow 忽略迟到回退通知。"""
+        return self._pipeline_enabled
+
+    def set_pipeline_auto_fallback(self, enabled: bool) -> None:
+        """设置 Pipeline 连续失败后的自动 Legacy 回退（默认开启）。
+
+        自动回退阈值由 ``PIPELINE_FAILURE_THRESHOLD`` 单点定义。任一成功
+        Pipeline 推理帧会清零计数；跳帧和 Legacy 帧不参与计数。
+        """
+        normalized = bool(enabled)
+        if normalized == self._pipeline_auto_fallback:
+            return
+        self._pipeline_auto_fallback = normalized
+        if normalized:
+            # 关闭期间累计的失败属于旧策略窗口，不能在开启瞬间立即触发。
+            self._pipeline_consecutive_failures = 0
+            self._pipeline_last_error = None
+        logging.info("Pipeline auto fallback %s", "ENABLED" if normalized else "disabled")
+
+    def _note_pipeline_frame_success(self, expected_generation: int) -> None:
+        """记录一个成功的 Pipeline 推理帧，清零连续失败计数。"""
+        if expected_generation != self._pipeline_generation:
+            return
+        count = self._pipeline_consecutive_failures
+        if count:
+            logging.info("Pipeline processing recovered after %d consecutive failure(s)", count)
+        self._pipeline_consecutive_failures = 0
+        self._pipeline_last_error = None
+
+    def _record_pipeline_frame_failure(
+        self, slot_id: int, frame_id: int, exc: Exception,
+        expected_generation: int,
+    ) -> None:
+        """记录 Pipeline 推理帧失败，达到阈值后从下一帧回退 Legacy。
+
+        计数是 Worker 级的保守策略：多 slot 共用模型与调度，连续失败达到
+        阈值时整体切回 Legacy，而不是让不同 slot 长期运行不同语义。当前帧
+        仍沿用原有失败返回/异常防火带，绝不同帧重放 Legacy。
+        """
+        if expected_generation != self._pipeline_generation:
+            logging.info(
+                "Ignore stale Pipeline failure from generation %d (current=%d)",
+                expected_generation, self._pipeline_generation,
+            )
+            return
+        count = self._pipeline_consecutive_failures + 1
+        self._pipeline_consecutive_failures = count
+        self._pipeline_last_error = f"{type(exc).__name__}: {exc}"
+        if (
+            count == 1
+            or count % self._failure_report_interval == 0
+            or count == self._pipeline_failure_threshold
+        ):
+            logging.warning(
+                "Pipeline inference frame failed (slot=%d frame=%d consecutive=%d): %s",
+                slot_id, frame_id, count, self._pipeline_last_error,
+            )
+        if not (
+            self._pipeline_auto_fallback
+            and self._pipeline_enabled
+            and count >= self._pipeline_failure_threshold
+        ):
+            return
+
+        self._pipeline_enabled = False
+        self._pipeline_fallback_count += 1
+        reason = (
+            f"VisionCore Pipeline 连续 {count} 个推理帧失败，所有采集位将从"
+            f"下一帧开始自动回退 Legacy。触发采集位 {slot_id + 1}，帧 {frame_id}，"
+            f"最后错误：{self._pipeline_last_error}"
+        )
+        logging.error(reason)
+        self.pipeline_fallback_occurred.emit(slot_id, reason)
 
     def set_tracker_backend(self, mode: str) -> None:
         """切换跟踪后端模式（"auto" / "python" / "rust"，默认 "auto"）。
@@ -731,6 +835,7 @@ class InferWorker(QThread):
         try:
             runtime = self._get_or_create_pipeline_runtime(slot_id)
         except Exception as e:
+            self._pipeline_frame_error = e
             logging.warning("Pipeline mode error (falling back to empty): %s", e)
             self._pipeline_target_updated = False
             return []
@@ -783,7 +888,9 @@ class InferWorker(QThread):
                 # 共享后处理异常：与接缝对齐前"pipeline.run 之后再做后处理"
                 # 的行为一致——原样上抛，由 run() 的单槽位单帧防火带兜底；
                 # runtime 保持存活、不淘汰，下一帧继续复用。
+                self._pipeline_frame_error = e
                 raise
+            self._pipeline_frame_error = e
             logging.warning("Pipeline mode error (falling back to empty): %s", e)
             # TargetStage 前失败时 adapter.updated 为 False -> run() 尾部
             # 仍会执行一次 bypass（过期清理语义，单写契约）。
@@ -2399,10 +2506,14 @@ class InferWorker(QThread):
         # 单写标志只描述当前帧。若上一帧在 TargetStage 写入后、后处理途中
         # 异常退出，run() 不会消费该标志；开始新帧前必须清除，避免抑制 bypass。
         self._pipeline_target_updated = False
+        self._pipeline_frame_attempted = False
+        self._pipeline_frame_error = None
+        self._pipeline_frame_generation = self._pipeline_generation
         # --- 跳帧调度：只有命中帧才跑推理，跳帧用卡尔曼预测填充 ---
         should_infer = (frame_id % self._infer_stride) == 0
         if self._pipeline_enabled and should_infer:
             # --- Pipeline Mode (C8) ---
+            self._pipeline_frame_attempted = True
             detections = _invoke_with_frame_context(
                 self._run_pipeline_mode,
                 slot_id, frame_id, submitted_ts, frame,
@@ -2680,6 +2791,9 @@ class InferWorker(QThread):
                     break
 
                 # --- 单槽位单帧异常防火带：任何处理异常只跳过该帧，不得退出线程 ---
+                self._pipeline_frame_attempted = False
+                self._pipeline_frame_error = None
+                self._pipeline_frame_generation = self._pipeline_generation
                 try:
                     detections = _invoke_with_frame_context(
                         self._process_slot_frame,
@@ -2689,12 +2803,35 @@ class InferWorker(QThread):
                         source_id=source_id,
                     )
                 except Exception as exc:  # noqa: BLE001 —— 防火带必须兜住所有异常
+                    if (
+                        self._pipeline_frame_attempted
+                        and self._pipeline_frame_error is not None
+                    ):
+                        self._record_pipeline_frame_failure(
+                            slot_id, frame_id, self._pipeline_frame_error,
+                            self._pipeline_frame_generation,
+                        )
                     self._record_slot_failure(slot_id, frame_id, exc)
                     continue
-                self._clear_slot_failure(slot_id)
-                # 成功处理时刻（monotonic），仅供 tick 活跃判定，
-                # 与写入 Target.last_seen 的 submitted_ts 严格分离。
-                self._slot_last_success_mono[slot_id] = time.monotonic()
+                pipeline_frame_failed = (
+                    self._pipeline_frame_attempted
+                    and self._pipeline_frame_error is not None
+                )
+                if self._pipeline_frame_attempted:
+                    if self._pipeline_frame_error is not None:
+                        self._record_pipeline_frame_failure(
+                            slot_id, frame_id, self._pipeline_frame_error,
+                            self._pipeline_frame_generation,
+                        )
+                    else:
+                        self._note_pipeline_frame_success(
+                            self._pipeline_frame_generation,
+                        )
+                if not pipeline_frame_failed:
+                    self._clear_slot_failure(slot_id)
+                    # 成功处理时刻（monotonic），仅供 tick 活跃判定，
+                    # 与写入 Target.last_seen 的 submitted_ts 严格分离。
+                    self._slot_last_success_mono[slot_id] = time.monotonic()
 
                 self.detection_ready.emit(slot_id, detections)
                 # VisionCore 旁路：更新 TargetManager（不影响现有输出）。

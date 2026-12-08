@@ -1,0 +1,541 @@
+"""真实摄像头 E2E 验收测试的支持设施（仅被 tests/test_visioncore_real_camera_e2e.py 使用）。
+
+本模块刻意**不在模块级导入 gui.*/ai.*/av**（torch 链很重，默认跳过路径
+不得为此付出 import 成本）；MainWindow / SettingsDialog / av 全部延迟到
+函数内部导入。
+
+设计要点（与 tests/test_inferworker_real_frame_integration.py 对齐）：
+
+- 真实链路零替身：SingleCameraWorker(dshow) → MainWindow 信号槽调度 →
+  InferWorker.submit_frame（Legacy / Pipeline 双模式）→ detection_ready →
+  CameraCell.update_frame / update_detections；UI 驱动走真实控件信号
+  （combo.currentIndexChanged / QCheckBox.toggled / QPushButton.clicked），
+  不直接调用内部方法替代信号路径。
+- 用户文件零接触：所有 SettingsDialog.save_* 打桩为 no-op（QSettings 不写
+  用户注册表/INI），录像输出目录重定向到 pytest tmp 目录（仅新增文件，
+  用后即弃）；摄像头只读打开。
+- 有界等待：wait_until 轮询 + processEvents，无任何无界 sleep。
+- 可诊断：全流程日志捕获（ListLogHandler），断言消息附带日志尾部、
+  设备清单、模式、计数统计。
+"""
+from __future__ import annotations
+
+import logging
+import os
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+# 必须在任何 PyQt6 import 之前设置（同现有 Qt 集成测试约定）。
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from PyQt6.QtCore import QCoreApplication  # noqa: E402
+
+# ---------------------------------------------------------------------------
+# 环境变量契约
+# ---------------------------------------------------------------------------
+# VDP_E2E_CAMERA=1        主开关；未设置则整个测试模块在 collection 期跳过。
+# VDP_E2E_DEVICE=<name>   指定 DirectShow 设备名（默认取枚举第一个可用设备）。
+# VDP_E2E_MODEL=<path>    指定检测模型（默认 models/yolo26s.pt，缺失时走
+#                         InferWorker 自动回退，即空串）。
+# VDP_E2E_TIMEOUT_S=<n>   各环节有界等待秒数（默认 60，含模型加载余量）。
+# VDP_E2E_RECORD=0        关闭录像启停子用例（默认开启，输出到 pytest tmp）。
+
+
+def e2e_enabled() -> bool:
+    return os.environ.get("VDP_E2E_CAMERA", "0") == "1"
+
+
+def e2e_timeout_s() -> float:
+    try:
+        return max(10.0, float(os.environ.get("VDP_E2E_TIMEOUT_S", "60")))
+    except ValueError:
+        return 60.0
+
+
+def e2e_record_enabled() -> bool:
+    return os.environ.get("VDP_E2E_RECORD", "1") != "0"
+
+
+def e2e_require_detection() -> bool:
+    """是否要求画面必须检出真实目标（默认开启）。
+
+    验收语义：E2E 不止验证链路通（detection_ready 也会发出空列表），
+    还要求真实检测内容到达 CameraCell。空画面（无人/无目标）时
+    用 VDP_E2E_REQUIRE_DETECTION=0 显式放宽。
+    """
+    return os.environ.get("VDP_E2E_REQUIRE_DETECTION", "1") != "0"
+
+
+def e2e_model_path() -> str:
+    override = os.environ.get("VDP_E2E_MODEL", "").strip()
+    if override:
+        return override
+    for candidate in (PROJECT_ROOT / "models" / "yolo26s.pt",):
+        if candidate.exists():
+            return str(candidate)
+    return ""  # InferWorker 自动回退（_resolve_artifact_path）
+
+
+# ---------------------------------------------------------------------------
+# 基础设施
+# ---------------------------------------------------------------------------
+
+
+class SignalSpy:
+    """极简信号记录器（等价 QSignalSpy），线程安全（Qt queued 连接投递到主线程）。"""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple] = []
+
+    def __call__(self, *args) -> None:
+        self.calls.append(args)
+
+    @property
+    def count(self) -> int:
+        return len(self.calls)
+
+
+class ListLogHandler(logging.Handler):
+    """捕获根日志用于失败诊断（E2E 断言消息附带日志尾部）。"""
+
+    def __init__(self, capacity: int = 500) -> None:
+        super().__init__(level=logging.INFO)
+        self.capacity = capacity
+        self.records: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(self.format(record))
+        if len(self.records) > self.capacity:
+            del self.records[: len(self.records) - self.capacity]
+
+    def tail(self, n: int = 30) -> str:
+        return "\n".join(self.records[-n:])
+
+
+def wait_until(predicate, timeout_s: float, interval_s: float = 0.02) -> bool:
+    """有界轮询：驱动 Qt 事件循环 + 短 sleep，直到 predicate 为真或超时。"""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        QCoreApplication.processEvents()
+        if predicate():
+            return True
+        time.sleep(interval_s)
+    QCoreApplication.processEvents()
+    return predicate()
+
+
+def resolve_target_device() -> tuple[str, list[str]]:
+    """枚举并验证真实摄像头，返回 (目标设备名, 全部已验证设备名)。
+
+    走与 MainWindow _ctor 相同的 camera.enumerator.scan_cameras 路径
+    （含 PyAV 真实拉流 + 亮度验证），失败时给出完整设备清单便于诊断。
+    """
+    from camera.enumerator import scan_cameras
+
+    infos = scan_cameras()
+    names = [info.name for info in infos]
+    requested = os.environ.get("VDP_E2E_DEVICE", "").strip()
+    if requested:
+        if requested not in names:
+            raise RuntimeError(
+                f"VDP_E2E_DEVICE={requested!r} 不在已验证设备列表中: {names}"
+            )
+        return requested, names
+    if not names:
+        raise RuntimeError("scan_cameras() 未验证到任何可用摄像头（0 个设备）")
+    return names[0], names
+
+
+# ---------------------------------------------------------------------------
+# QSettings 隔离：加载项固定为验收所需默认值，所有 save_* 打桩 no-op
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class E2ESettings:
+    """一次 E2E 运行的设置覆盖（全部只影响本进程内存，不写用户配置）。"""
+
+    recording_dir: Path
+    pipeline_enabled: bool
+    model_path: str
+
+
+def patch_settings_dialog(monkeypatch, settings: E2ESettings) -> None:
+    """把 SettingsDialog 的加载项固定为 E2E 默认值、所有保存项打桩为 no-op。
+
+    加载项覆盖原则：只固定与验收确定性/用户文件安全相关的键（输出目录、
+    Pipeline 开关、模型、stride、各检测特性开关），其余读取项保持真实
+    实现（只读，无副作用）。save_* 全量打桩，杜绝 QSettings 写用户配置。
+    """
+    from gui.settings_dialog import SettingsDialog
+
+    overrides = {
+        "load_output_dir": lambda: str(settings.recording_dir),
+        "load_pipeline_enabled": lambda: settings.pipeline_enabled,
+        "load_ai_model_path": lambda: settings.model_path,
+        "load_ai_conf": lambda: 0.25,
+        "load_ai_stride": lambda: 1,
+        "load_ai_person_enabled": lambda: True,
+        "load_ai_skeleton_enabled": lambda: False,
+        "load_ai_depth_enabled": lambda: False,
+        "load_ai_gesture_mode": lambda: "off",
+        "load_ai_rectangle_enabled": lambda: False,
+        "load_ai_head_classifier_enabled": lambda: False,
+    }
+    for name, fn in overrides.items():
+        if hasattr(SettingsDialog, name):
+            monkeypatch.setattr(SettingsDialog, name, staticmethod(fn))
+
+    blocked_saves = [
+        name
+        for name in dir(SettingsDialog)
+        if name.startswith("save_") and callable(getattr(SettingsDialog, name, None))
+    ]
+    for name in blocked_saves:
+        monkeypatch.setattr(SettingsDialog, name, staticmethod(lambda *a, **k: None))
+
+
+# ---------------------------------------------------------------------------
+# E2E 场景运行器：真实 MainWindow 全链路
+# ---------------------------------------------------------------------------
+
+SLOT_ID = 0
+
+
+def snapshot_targets(target_manager) -> list[dict]:
+    """TargetManager 终态的可比快照（剔除 last_seen 等时钟字段）。"""
+    snap = []
+    for target in target_manager.get_all_targets():
+        snap.append(
+            {
+                "target_id": target.target_id,
+                "state": target.state.name,
+                "slot_id": target.slot_id,
+                "track_id": target.track.track_id if target.track else None,
+                "label": target.track.detection.class_name if target.track else None,
+                "source": target.source,
+            }
+        )
+    return sorted(snap, key=lambda d: d["target_id"])
+
+
+@dataclass
+class E2EReport:
+    """一次 E2E 运行的可诊断结果汇总。"""
+
+    mode: str
+    device_name: str = ""
+    frames_to_cell: int = 0
+    cell_frame_size: tuple[int, int] = (0, 0)
+    detection_ready_count: int = 0
+    cell_detection_updates: int = 0
+    labels_seen: set[str] = field(default_factory=set)
+    infer_errors: list[tuple] = field(default_factory=list)
+    pipeline_fallback_count: int = 0
+    camera_errors: list[tuple] = field(default_factory=list)
+    targets: list[dict] = field(default_factory=list)
+    recorded_file: str | None = None
+    recorded_frame_count: int = 0
+    record_start_error: str | None = None
+    recorder_stop_error: str | None = None
+    elapsed_s: float = 0.0
+
+    def summary(self) -> str:
+        return (
+            f"mode={self.mode} device={self.device_name!r} "
+            f"frames_to_cell={self.frames_to_cell} "
+            f"detection_ready={self.detection_ready_count} "
+            f"cell_det_updates={self.cell_detection_updates} "
+            f"labels={sorted(self.labels_seen)} "
+            f"targets={len(self.targets)} "
+            f"recorded={self.recorded_file}({self.recorded_frame_count}f) "
+            f"record_start_error={self.record_start_error} "
+            f"recorder_stop_error={self.recorder_stop_error} "
+            f"pipeline_fallbacks={self.pipeline_fallback_count} "
+            f"infer_errors={self.infer_errors} camera_errors={self.camera_errors} "
+            f"elapsed={self.elapsed_s:.1f}s"
+        )
+
+
+def _require(condition: bool, message: str, logs: ListLogHandler) -> None:
+    """带日志尾部诊断的断言。"""
+    assert condition, f"{message}\n--- 日志尾部 ---\n{logs.tail()}"
+
+
+def run_e2e_scenario(
+    qapp,
+    monkeypatch,
+    *,
+    settings: E2ESettings,
+    device_name: str,
+    enable_ai: bool,
+    enable_recording: bool,
+    min_frames: int = 10,
+    min_detections: int = 3,
+    timeout_s: float = 60.0,
+) -> E2EReport:
+    """跑一遍完整真实链路并返回诊断报告。
+
+    链路（全部真实生产代码，零 mock）：
+        MainWindow 构造（scan_cameras + InferWorker 线程启动 + 真实模型加载）
+        → combo.setCurrentIndex 触发 currentIndexChanged → _on_camera_selected
+        → CameraCapture.start_camera → SingleCameraWorker(dshow) 采帧
+        → frame_ready → CameraCell.update_frame（显示）
+        → [enable_ai] _ai_toggle.setChecked → _on_ai_toggled → frame_ready 直连
+          submit_frame → InferWorker run（Legacy 或 Pipeline）→ detection_ready
+          → CameraCell.update_detections（叠加显示）
+        → [enable_recording] _record_btn.click ×2 → VideoRecorder 启停 + mp4 落盘
+        → combo 复位"未分配"→ 摄像头断开
+        → 最终诊断快照（零 infer 错误、Pipeline 零 Legacy 回退且开关
+          保持开启，防"实际回退 Legacy 却通过 parity"假阳性）
+        → window.close() → closeEvent 全子系统收口
+
+    清理断言（finally 中执行，失败即测试失败）：
+        InferWorker QThread 退出、CameraCapture 无残留 worker、
+        VideoRecorder 无残留录制线程。
+    """
+    from gui.camera_cell import CameraCell
+    from gui.main_window import MainWindow
+
+    mode = "pipeline" if settings.pipeline_enabled else "legacy"
+    report = E2EReport(mode=mode, device_name=device_name)
+    logs = ListLogHandler()
+    logging.getLogger().addHandler(logs)
+    start = time.monotonic()
+
+    patch_settings_dialog(monkeypatch, settings)
+
+    window: MainWindow | None = None
+    try:
+        # 1. 构造主窗口：真实模型加载 + InferWorker 线程启动 + 设备枚举。
+        window = MainWindow()
+        window.show()
+        _require(window._infer_worker.isRunning(), "InferWorker 线程未在构造后运行", logs)
+
+        # 2. 通过真实下拉框信号选择摄像头（combo.currentIndexChanged 路径）。
+        combo = window._combos[SLOT_ID]
+        idx = combo.findData(device_name)
+        _require(idx >= 0, f"设备 {device_name!r} 不在 slot {SLOT_ID} 下拉列表", logs)
+        combo.setCurrentIndex(idx)
+        QCoreApplication.processEvents()
+
+        camera_worker = window._camera_capture.get_worker(SLOT_ID)
+        _require(camera_worker is not None, "CameraCapture 未为 slot 创建 worker", logs)
+        _require(
+            wait_until(lambda: camera_worker.isRunning(), 10.0),
+            "SingleCameraWorker 线程 10s 内未进入运行", logs,
+        )
+
+        frame_spy = SignalSpy()
+        camera_worker.frame_ready.connect(frame_spy)
+        cam_error_spy = SignalSpy()
+        camera_worker.error_occurred.connect(cam_error_spy)
+
+        # InferWorker 诊断 spy：挂在任何运行阶段之前，且错误/回退快照
+        # 延迟到所有阶段结束后再取（见步骤 7），避免漏记后续错误。
+        infer_error_spy = SignalSpy()
+        window._infer_worker.error_occurred.connect(infer_error_spy)
+        fallback_spy = SignalSpy()
+        window._infer_worker.pipeline_fallback_occurred.connect(fallback_spy)
+
+        cell = window._cells[SLOT_ID]
+        _require(
+            wait_until(
+                lambda: frame_spy.count >= min_frames and cell._current_frame is not None,
+                timeout_s,
+            ),
+            f"摄像头 {timeout_s:.0f}s 内未送达 {min_frames} 帧到 CameraCell", logs,
+        )
+        report.frames_to_cell = frame_spy.count
+        report.cell_frame_size = (cell._current_frame.width(), cell._current_frame.height())
+        _require(report.cell_frame_size[0] > 0, "CameraCell 未持有可显示 QImage", logs)
+
+        # 3. [可选] 启用 AI：走真实 toggled 信号 → 信号槽直连 submit_frame。
+        if enable_ai:
+            detect_spy = SignalSpy()
+            window._infer_worker.detection_ready.connect(detect_spy)
+
+            cell_det_calls: list[int] = []
+            real_update_detections = CameraCell.update_detections
+
+            def _spy_update_detections(self, slot_id, detections):
+                if slot_id == SLOT_ID:
+                    cell_det_calls.append(len(detections))
+                return real_update_detections(self, slot_id, detections)
+
+            monkeypatch.setattr(
+                CameraCell, "update_detections", _spy_update_detections
+            )
+
+            window._ai_toggle.setChecked(True)
+            QCoreApplication.processEvents()
+            _require(window._is_ai_enabled, "AI 开关未生效", logs)
+
+            _require(
+                wait_until(lambda: detect_spy.count >= min_detections, timeout_s),
+                f"AI 启用后 {timeout_s:.0f}s 内 detection_ready 未达 {min_detections} 次"
+                f"（模型冷启动可能较慢，可调大 VDP_E2E_TIMEOUT_S）",
+                logs,
+            )
+            # 额外有界采样窗口：凑满 min_detections+12 次 emission 或
+            # 任一 emission 携带真实检出标签即提前结束，避免刚凑够
+            # min_detections 就停导致空画面误判。
+            wait_until(
+                lambda: detect_spy.count >= min_detections + 12
+                or any(
+                    det.get("label")
+                    for (_s, dets) in detect_spy.calls
+                    for det in dets
+                ),
+                min(timeout_s, 15.0),
+            )
+            report.detection_ready_count = detect_spy.count
+            report.cell_detection_updates = len(cell_det_calls)
+            report.labels_seen = {
+                det.get("label")
+                for (_slot, detections) in detect_spy.calls
+                for det in detections
+                if det.get("label")
+            }
+
+        # 4. [可选] 录像启停：真实 clicked 信号 → VideoRecorder（输出重定向 tmp）。
+        if enable_recording:
+            recorder = window._video_recorder
+            before = set(settings.recording_dir.glob("*.mp4"))
+            frames_before = frame_spy.count
+
+            # 真实按钮 → clicked → _on_record_toggled：覆盖 Qt 派发、
+            # CameraCell 录制动画状态与 VideoRecorder 启动的完整路径。
+            window._record_btn.click()
+            QCoreApplication.processEvents()
+            _require(window._is_recording, "录制开关未生效", logs)
+            _require(
+                wait_until(lambda: recorder.is_recording(SLOT_ID), 10.0),
+                "VideoRecorder 10s 内未进入录制态", logs,
+            )
+            _require(
+                wait_until(lambda: frame_spy.count >= frames_before + min_frames, timeout_s),
+                f"录制期间 {timeout_s:.0f}s 内未推入 {min_frames} 帧", logs,
+            )
+
+            # 停止同样走真实按钮路径；stop_all 等待编码 flush 与容器关闭。
+            window._record_btn.click()
+            QCoreApplication.processEvents()
+            _require(
+                wait_until(lambda: not recorder.is_recording(SLOT_ID), 10.0),
+                "VideoRecorder 10s 内未退出录制态（录制线程可能卡住）", logs,
+            )
+
+            new_files = sorted(set(settings.recording_dir.glob("*.mp4")) - before)
+            _require(len(new_files) == 1, f"录制应恰好产出 1 个 mp4，实际: {new_files}", logs)
+            recorded = new_files[0]
+            _require(recorded.stat().st_size > 0, f"录像文件为空: {recorded}", logs)
+
+            # 真实可解码校验：PyAV 重新打开产物，轮询（容器 finalize 在线程
+            # 池内异步完成）直到至少解出 1 帧。
+            import av
+
+            decoded = 0
+            decode_deadline = time.monotonic() + 10.0
+            while time.monotonic() < decode_deadline and decoded < 1:
+                try:
+                    container = av.open(str(recorded))
+                    try:
+                        for _frame in container.decode(container.streams.video[0]):
+                            decoded += 1
+                            break
+                    finally:
+                        container.close()
+                except Exception:
+                    time.sleep(0.2)
+            _require(decoded >= 1, f"录像文件无法解码出任何帧: {recorded}", logs)
+            report.recorded_file = str(recorded)
+            report.recorded_frame_count = decoded
+
+        # 5. 断开摄像头：combo 复位"未分配"（真实信号路径）。
+        combo.setCurrentIndex(0)
+        QCoreApplication.processEvents()
+        _require(
+            wait_until(
+                lambda: (window._camera_capture.get_worker(SLOT_ID) is None)
+                or (not camera_worker.isRunning()),
+                10.0,
+            ),
+            "摄像头断开后 worker 10s 内未停止", logs,
+        )
+        report.camera_errors = list(cam_error_spy.calls)
+
+        # 6. TargetManager 终态快照（断开 + 短暂事件处理后取，双模式可比）。
+        wait_until(lambda: False, 0.5)  # 有界 settle：驱动事件循环 0.5s
+        report.targets = snapshot_targets(window._infer_worker.target_manager)
+
+        # 7. 最终诊断快照：必须在采集/AI/录像/断开全部阶段结束之后才记录，
+        #    否则后续阶段的 error_occurred / fallback 会漏记导致假阳性。
+        report.infer_errors = list(infer_error_spy.calls)
+        report.pipeline_fallback_count = fallback_spy.count
+
+        # Pipeline 模式防假阳性：parity 的前提是 Pipeline 真实跑完——
+        # 必须零 Legacy 回退（信号与内部计数双证），且收口前开关仍开启；
+        # 否则实际按 Legacy 处理却通过 Pipeline parity 即假阳性。
+        if settings.pipeline_enabled:
+            _require(
+                fallback_spy.count == 0,
+                f"Pipeline 模式发生 Legacy 回退: {list(fallback_spy.calls)} | {report.summary()}",
+                logs,
+            )
+            _require(
+                getattr(window._infer_worker, "_pipeline_fallback_count", 0) == 0,
+                "Pipeline 模式内部回退计数非零（实际曾回退 Legacy） | "
+                f"{report.summary()}",
+                logs,
+            )
+            _require(
+                window._infer_worker._pipeline_enabled is True,
+                "Pipeline 开关运行中被关闭（parity 前提已失效） | " f"{report.summary()}",
+                logs,
+            )
+
+        _require(
+            not report.camera_errors,
+            f"SingleCameraWorker 上报错误: {report.camera_errors}", logs,
+        )
+        if enable_ai:
+            _require(
+                not report.infer_errors,
+                f"InferWorker 上报错误: {report.infer_errors}", logs,
+            )
+
+    finally:
+        # 7. 收口：closeEvent 停止 recorder / camera / infer / depth 全子系统。
+        if window is not None:
+            window.close()
+            QCoreApplication.processEvents()
+            _require(
+                not window._infer_worker.isRunning(),
+                "closeEvent 后 InferWorker QThread 仍在运行", logs,
+            )
+            _require(
+                window._camera_capture.get_all_workers() == [],
+                f"closeEvent 后 CameraCapture 残留 worker: {window._camera_capture.get_all_workers()}",
+                logs,
+            )
+            _require(
+                not window._video_recorder._recorders,
+                f"closeEvent 后 VideoRecorder 残留录制: {list(window._video_recorder._recorders)}",
+                logs,
+            )
+            window.deleteLater()
+            QCoreApplication.processEvents()
+        logging.getLogger().removeHandler(logs)
+
+    report.elapsed_s = time.monotonic() - start
+    return report
+
+
+

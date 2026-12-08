@@ -1,0 +1,97 @@
+{
+  "schema_version": "1.2",
+  "git": {
+    "revision": "8ce8b5cab56ecfc5ca9ff9c55db94ec90fa9b7e1",
+    "short": "8ce8b5ca",
+    "branch": "codex/visioncore-cutover-readiness",
+    "dirty": true
+  },
+  "config": {
+    "frames": 30,
+    "slots": 1,
+    "stride": 1,
+    "warmup": 5,
+    "duration_s": null,
+    "seed": 20261208,
+    "real_model": "models/yolo26n.pt",
+    "inference_stub": false,
+    "tag": "local-cutover-yolo26n-cpu-30f-compact",
+    "compact": true
+  },
+  "measurement": {
+    "scope": "model_inference",
+    "notes": [
+      "帧时延口径：submit_core_frame 前的 perf_counter → detection_ready 回调内的 perf_counter，含提交锁、队列等待、处理与跨线程信号投递。",
+      "inference_stub=false：使用真实模型 models/yolo26n.pt，数字包含当前硬件上的完整推理耗时；跨硬件/跨后端不可直接比较，本工具不声称 GPU 结论。",
+      "--compact：comparison 在内存基于完整逐帧快照完成后，输出省略每模式 snapshot.per_frame，仅保留 snapshot 元数据与聚合指标。"
+    ]
+  },
+  "modes": {
+    "legacy": {
+      "mode": "legacy",
+      "pipeline_enabled": false,
+      "pipeline_fallback_count": 0,
+      "frames_submitted": 30,
+      "frames_processed": 30,
+      "frames_hit": 30,
+      "frames_skipped": 0,
+      "frames_rejected": 0,
+      "wall_time_s": 0.35900000000037835,
+      "fps": 83.56545960993978,
+      "latency_s": {
+        "count": 30,
+        "mean": 0.011934106666800896,
+        "p50": 0.012204350000502018,
+        "p95": 0.012750349999896571,
+        "p99": 0.014469641999858143,
+        "min": 0.009750800001711468,
+        "max": 0.015156999999817344
+      },
+      "snapshot": {
+        "strategy": "all",
+        "captured_frames": 30,
+        "total_frames": 30,
+        "truncated": false,
+        "per_frame_omitted": true
+      }
+    },
+    "pipeline": {
+      "mode": "pipeline",
+      "pipeline_enabled": true,
+      "pipeline_fallback_count": 0,
+      "frames_submitted": 30,
+      "frames_processed": 30,
+      "frames_hit": 30,
+      "frames_skipped": 0,
+      "frames_rejected": 0,
+      "wall_time_s": 0.35900000000037835,
+      "fps": 83.56545960993978,
+      "latency_s": {
+        "count": 30,
+        "mean": 0.011944430000100207,
+        "p50": 0.012072700001226622,
+        "p95": 0.014319840000189286,
+        "p99": 0.014593556999298016,
+        "min": 0.009991599999921164,
+        "max": 0.014636099998824648
+      },
+      "snapshot": {
+        "strategy": "all",
+        "captured_frames": 30,
+        "total_frames": 30,
+        "truncated": false,
+        "per_frame_omitted": true
+      }
+    }
+  },
+  "comparison": {
+    "ran_both": true,
+    "frames_compared": 30,
+    "lengths_matched": true,
+    "consistent": true,
+    "mismatch_frames": 0,
+    "max_position_delta": 0.0,
+    "position_tolerance": 0.05,
+    "notes": []
+  }
+}

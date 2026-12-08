@@ -9,7 +9,7 @@ import threading
 from typing import TYPE_CHECKING
 
 import numpy as np
-from PyQt6.QtCore import QEasingCurve, QPointF, QRectF, Qt, QTimer, QVariantAnimation, pyqtSignal
+from PyQt6.QtCore import QAbstractAnimation, QEasingCurve, QPointF, QRectF, Qt, QTimer, QVariantAnimation, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QImage, QLinearGradient, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import QWidget
 
@@ -308,7 +308,7 @@ class CameraCell(QWidget):
         if recording is not None:
             self._is_recording = recording
             if recording:
-                if not self._record_breathe_anim.isActive():
+                if self._record_breathe_anim.state() != QAbstractAnimation.State.Running:
                     self._record_breathe_anim.start()
             else:
                 self._record_breathe_anim.stop()

@@ -1,0 +1,106 @@
+{
+  "schema_version": "1.2",
+  "git": {
+    "revision": "8ce8b5cab56ecfc5ca9ff9c55db94ec90fa9b7e1",
+    "short": "8ce8b5ca",
+    "branch": "codex/visioncore-cutover-readiness",
+    "dirty": true
+  },
+  "config": {
+    "frames": 60,
+    "slots": 4,
+    "stride": 2,
+    "warmup": 5,
+    "duration_s": 10.0,
+    "seed": 20261208,
+    "real_model": null,
+    "inference_stub": true,
+    "tag": "local-cutover-orchestration-soak-10s-compact",
+    "compact": true
+  },
+  "measurement": {
+    "scope": "orchestration",
+    "notes": [
+      "帧时延口径：submit_core_frame 前的 perf_counter → detection_ready 回调内的 perf_counter，含提交锁、队列等待、处理与跨线程信号投递。",
+      "inference_stub=true：YOLO 主推理被桩化为返回 []（无模型文件、无 GPU/摄像头参与）。本结果测量的是采集→管线→调度的编排开销，不代表任何模型推理性能，不得据此得出 VisionCore 性能结论。",
+      "soak 模式：源 loop=True 循环回放，测量窗按 --duration 10.0s 截止，frames 参数被忽略。FPS/帧数使用全量；时延百分位使用至多 4096 个确定性蓄水池样本，几何一致性使用至多 1024 帧前缀。",
+      "--compact：comparison 在内存基于完整逐帧快照完成后，输出省略每模式 snapshot.per_frame，仅保留 snapshot 元数据与聚合指标。"
+    ]
+  },
+  "modes": {
+    "legacy": {
+      "mode": "legacy",
+      "pipeline_enabled": false,
+      "pipeline_fallback_count": 0,
+      "frames_submitted": 3836,
+      "frames_processed": 3836,
+      "frames_hit": 1920,
+      "frames_skipped": 1916,
+      "frames_rejected": 0,
+      "wall_time_s": 10.0,
+      "fps": 383.6,
+      "latency_s": {
+        "count": 3836,
+        "mean": 0.002536264702825856,
+        "p50": 0.0024802500001896988,
+        "p95": 0.0028220250005688285,
+        "p99": 0.005082360000687914,
+        "min": 0.0020230000009178184,
+        "max": 0.0057434000009379815,
+        "sampling": "deterministic_reservoir",
+        "sample_size": 3836,
+        "population_count": 3836
+      },
+      "snapshot": {
+        "strategy": "prefix",
+        "captured_frames": 1024,
+        "total_frames": 3836,
+        "truncated": true,
+        "per_frame_omitted": true
+      }
+    },
+    "pipeline": {
+      "mode": "pipeline",
+      "pipeline_enabled": true,
+      "pipeline_fallback_count": 0,
+      "frames_submitted": 3776,
+      "frames_processed": 3776,
+      "frames_hit": 1888,
+      "frames_skipped": 1888,
+      "frames_rejected": 0,
+      "wall_time_s": 10.0,
+      "fps": 377.6,
+      "latency_s": {
+        "count": 3776,
+        "mean": 0.0025809392743392978,
+        "p50": 0.0024795500003165216,
+        "p95": 0.0037999249993845297,
+        "p99": 0.005173474999537575,
+        "min": 0.00042039999971166253,
+        "max": 0.006491000000096392,
+        "sampling": "deterministic_reservoir",
+        "sample_size": 3776,
+        "population_count": 3776
+      },
+      "snapshot": {
+        "strategy": "prefix",
+        "captured_frames": 1024,
+        "total_frames": 3776,
+        "truncated": true,
+        "per_frame_omitted": true
+      }
+    }
+  },
+  "comparison": {
+    "ran_both": true,
+    "frames_compared": 1024,
+    "lengths_matched": false,
+    "consistent": true,
+    "mismatch_frames": 0,
+    "max_position_delta": 0.0,
+    "position_tolerance": 0.05,
+    "notes": [
+      "两模式总信号帧数不同 legacy=3836 pipeline=3776，几何快照只对比重叠前缀 1024 帧"
+    ]
+  }
+}

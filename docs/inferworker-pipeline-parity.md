@@ -1,8 +1,8 @@
 # InferWorker Legacy 行为基线与 Pipeline 对拍契约
 
-> **版本**：0.7.2（2026-12-07）
-> **范围**：0.5.x 既有文件 + `visioncore/source/file_source.py`、`tests/test_file_frame_source.py`、`tests/test_file_source_replay_integration.py`、`docs/file-frame-source.md`、`docs/inferworker-pipeline-parity.md`（本文件）、`PROJECT_BIBLE.md`；不改 `ai/tracker.py`、`rust/`
-> **状态**：0.6.x 已合入 main（PR #37 → `c57f17b`）；0.7.x 已合入 main（PR #38 → `cfde995`）；0.7.2 冗余时间与兼容层收敛完成，联合相关 219 项通过，全套件 1832 项通过、1 项跳过（2026-12-07）
+> **版本**：0.8.2（2026-12-08）
+> **范围**：0.7.x 既有契约 + `ai/inference.py`、`gui/settings_dialog.py`、`gui/main_window.py`、`gui/camera_cell.py`、`camera/recorder.py`、`benchmark/benchmark_visioncore_cutover.py` 及接管/录像验收测试
+> **状态**：0.6.x/0.7.x 已合入 main；0.8.x 位于本地 `codex/visioncore-cutover-readiness` 分支，未合入 main；0.8.2 为 PR #39 复审修正，默认仍为 Legacy
 
 ## 目标与背景
 
@@ -55,11 +55,23 @@ VisionCore Pipeline（C8）正在逐里程碑迁移 Legacy 推理路径。迁移
   PipelineContext；submit_core_frame 保留 frame_id/timestamp/source_id，
   另用 arrival_ts 计算 throttle/latency，裸数组入口保持旧 schema。
 
+- **0.8.0 接管准备**：新增实验性灰度开关、连续 3 个 Pipeline 推理帧失败后的
+  下一帧 Legacy 回退、generation 防迟到覆盖、性能 A/B 与有界 soak、真实摄像头
+  MainWindow E2E；同步修复录制动画 Qt6 状态查询与池化 RecorderThread 停止契约。
+  详见 [VisionCore 接管准备](visioncore-cutover-readiness.md)。
+
+- **0.8.1 审查修正**：真实 `_run_pipeline_mode` 三类故障变异验证、多 slot 独立
+  相位计数、重复设置幂等、聚合摘要、git dirty 未知态，以及 Recorder 停止预算/
+  锁外等待；明确失败帧活动时刻与 TargetManager.tick 的关系，orphan controller 不接入。
+
+- **0.8.2 复审修正**：录制 start/stop/stop_all 由独立控制锁串行化，消除重启
+  窗口停止请求丢失；保留字典锁短操作与 5s 总等待预算，明确过渡期
+  `is_recording=False`；同步 Pipeline setter docstring 与阈值常量。
+
 **明确边界**：0.1.0–0.4.0 是 `_process_slot_frame` 级单元契约 + run 级
-单写契约；0.5.0 扩展到真实图像内容驱动的 run 级集成，但仍**不是**
-摄像头采集→推理→MainWindow 显示的完整端到端测试（该缺口仍记录在
-PROJECT_BIBLE §12.2）。不涉及 GUI 主窗口、不启用 Pipeline 默认开关、
-不接入 orphan `inference_controller`。
+单写契约；0.5.0 扩展到真实图像内容驱动的 run 级集成；0.8.0 新增单摄像头
+真实 MainWindow E2E，但真实目标语义、多摄像头并发和长时性能门槛仍未完成。
+Pipeline 默认开关保持关闭，不接入 orphan `inference_controller`。
 
 ## 测试架构
 
@@ -422,7 +434,8 @@ source_id；裸数组入口继续自增 frame_id、使用到达时刻且不新�
   retirement 由 inference thread 执行。
 - 事件名单（`events`）是顺序契约的单一事实源；改名需全文件同步。
 - 不引入真实模型 / 摄像头 / 网络依赖；`_debug_emit_reports` 必须保持 20。
-- 默认开关：`pipeline_enabled` 必须保持默认 `False`（Legacy），本步不加 UI 开关。
+- 默认开关：`pipeline_enabled` 必须保持默认 `False`（Legacy）；实验性 UI
+  开关与自动回退契约见 `docs/visioncore-cutover-readiness.md`。
 
 ## 当前差距（对拍已转绿；以下为剩余差距）
 
@@ -440,8 +453,8 @@ source_id；裸数组入口继续自增 frame_id、使用到达时刻且不新�
 懒创建并复用已 initialize 的 `_SlotPipelineRuntime`（详见上文 0.4.0
 契约），生命周期（retirement / stop / 异常淘汰）契约化并转绿。
 
-1. **端到端（采集→推理→显示）**：0.5.0 已覆盖真实图像的 InferWorker run
-   级链路，但真实摄像头与 MainWindow 显示仍未接入该集成测试（PROJECT_BIBLE §12.2）。
+1. **端到端（采集→推理→显示）**：0.8.0 已覆盖单摄像头真实 MainWindow、
+   双模式与录制按钮；真实目标语义、多摄像头并发和长时 soak 仍需验收。
 2. **全套件回归**：本阶段最终全套件结果由 PROJECT_BIBLE §11.2 / §12.2
    和本文件状态头统一记录；后续改动仍须保持 `pytest tests/` 全绿。
 
@@ -451,13 +464,13 @@ source_id；裸数组入口继续自增 frame_id、使用到达时刻且不新�
 |------|------|
 | 真实图像 run 级对拍 | 0.5.0 已覆盖：单 slot、矩形链路、Qt 信号、TargetManager 终态与单写 |
 | 文件回放对拍 | 0.6.0 已覆盖：FileFrameSource、双 slot、stride=2、单路 EOF 隔离、真实 tick 断流 |
-| 端到端（采集→推理→显示） | 真实摄像头 / MainWindow 不在本契约范围，缺口仍在 §12.2 |
+| 端到端（采集→推理→显示） | 0.8.0 单摄像头真实链已通过；真实目标语义与多摄像头并发仍未覆盖 |
 | Pipeline 对拍 | 11 scenario × 2 模式全部转绿（契约 #1–#7 + 共享后处理 3 项，#9 slot 信号为 run 级） |
 | TargetManager 单写 | run 级 5 项证明通过（契约 #8） |
 | 后处理最终检测入 TargetManager | 0.5.0 收口：共享后处理位于 Target/Event 前，矩形轨追加项双模式同源单写 |
 | 同 slot 跨 source track_id | 0.5.1 收口：使用 `(slot_id, source, track_id)`，person/rectangle 同数值 ID 不覆盖、可独立过期 |
 | 无 track_id 的手部手势 | 仅 GUI / detection_ready；不进入 TargetManager，不建立生命周期 |
-| Pipeline 默认开关 | 保持默认关闭；无 UI 开关 |
+| Pipeline 默认开关 | 保持默认关闭；实验性 UI 开关 + 连续失败下一帧 Legacy 回退 |
 | Pipeline runtime 复用 | 0.4.0 收口：每 slot 懒创建复用，Legacy 零 runtime；生命周期契约 + 11 项测试转绿 |
 | orphan inference_controller | 仍非生产路径、不接入；本轮仅同步 tick 的断流清扫与单调时钟约束 |
 | `ai/tracker.py` / `rust/` | 未触碰；无需重建 |
