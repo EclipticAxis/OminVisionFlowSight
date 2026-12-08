@@ -3,3 +3,5 @@
 # 开发 / 测试 / Rust 扩展构建依赖
 pytest>=8.0.0
 maturin>=1.0.0
+# VisionCore 接管验收：进程 RSS 采样（仅 benchmark/开发验收使用）
+psutil>=5.9.0

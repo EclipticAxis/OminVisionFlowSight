@@ -1,0 +1,126 @@
+{
+  "schema_version": "1.3",
+  "git": {
+    "revision": "d94622b3828535e6536919444e282c6ab82fc778",
+    "short": "d94622b3",
+    "branch": "codex/visioncore-acceptance-gates",
+    "dirty": false,
+    "untracked_count": 10
+  },
+  "config": {
+    "frames": 60,
+    "slots": 4,
+    "stride": 2,
+    "warmup": 10,
+    "duration_s": null,
+    "seed": 20261208,
+    "real_model": null,
+    "inference_stub": true,
+    "tag": "acceptance-memory-d94622b",
+    "compact": true
+  },
+  "measurement": {
+    "scope": "orchestration",
+    "notes": [
+      "帧时延口径：submit_core_frame 前的 perf_counter → detection_ready 回调内的 perf_counter，含提交锁、队列等待、处理与跨线程信号投递。",
+      "inference_stub=true：YOLO 主推理被桩化为返回 []（无模型文件、无 GPU/摄像头参与）。本结果测量的是采集→管线→调度的编排开销，不代表任何模型推理性能，不得据此得出 VisionCore 性能结论。",
+      "--compact：comparison 在内存基于完整逐帧快照完成后，输出省略每模式 snapshot.per_frame，仅保留 snapshot 元数据与聚合指标。"
+    ],
+    "timing": {
+      "wait_strategy": "event_polling",
+      "wait_interval_s": 0.002,
+      "latency_clock": "perf_counter",
+      "wall_clock": "monotonic",
+      "note": "FPS 受轮询量子影响；短样本需结合 min_latency_samples 与重复测量解读。"
+    },
+    "memory_execution": "legacy_then_pipeline_same_process"
+  },
+  "modes": {
+    "legacy": {
+      "mode": "legacy",
+      "pipeline_enabled": false,
+      "pipeline_fallback_count": 0,
+      "frames_submitted": 240,
+      "frames_processed": 240,
+      "frames_hit": 120,
+      "frames_skipped": 120,
+      "frames_rejected": 0,
+      "wall_time_s": 0.6720000000022992,
+      "fps": 357.1428571416352,
+      "latency_s": {
+        "count": 240,
+        "mean": 0.002698835833355891,
+        "p50": 0.0024868000000424217,
+        "p95": 0.004697720000513072,
+        "p99": 0.005720040998312466,
+        "min": 0.002038200000242796,
+        "max": 0.006427000000257976
+      },
+      "memory": {
+        "start_rss_bytes": 620331008,
+        "end_rss_bytes": 620429312,
+        "peak_rss_bytes": 620429312,
+        "delta_rss_bytes": 98304,
+        "sample_count": 5,
+        "scope": "psutil_process_rss",
+        "baseline": "post_warmup",
+        "note": "同进程 warmup 后测量窗 RSS 趋势；不等于内存泄漏证明。"
+      },
+      "snapshot": {
+        "strategy": "all",
+        "captured_frames": 240,
+        "total_frames": 240,
+        "truncated": false,
+        "per_frame_omitted": true
+      }
+    },
+    "pipeline": {
+      "mode": "pipeline",
+      "pipeline_enabled": true,
+      "pipeline_fallback_count": 0,
+      "frames_submitted": 240,
+      "frames_processed": 240,
+      "frames_hit": 120,
+      "frames_skipped": 120,
+      "frames_rejected": 0,
+      "wall_time_s": 0.7190000000009604,
+      "fps": 333.796940194269,
+      "latency_s": {
+        "count": 240,
+        "mean": 0.0028767133334592168,
+        "p50": 0.002500150001651491,
+        "p95": 0.005141454999284178,
+        "p99": 0.005402641000109724,
+        "min": 0.0020924999989802018,
+        "max": 0.005463699999381788
+      },
+      "memory": {
+        "start_rss_bytes": 621662208,
+        "end_rss_bytes": 621731840,
+        "peak_rss_bytes": 621731840,
+        "delta_rss_bytes": 69632,
+        "sample_count": 5,
+        "scope": "psutil_process_rss",
+        "baseline": "post_warmup",
+        "note": "同进程 warmup 后测量窗 RSS 趋势；不等于内存泄漏证明。"
+      },
+      "snapshot": {
+        "strategy": "all",
+        "captured_frames": 240,
+        "total_frames": 240,
+        "truncated": false,
+        "per_frame_omitted": true
+      }
+    }
+  },
+  "comparison": {
+    "ran_both": true,
+    "frames_compared": 240,
+    "lengths_matched": true,
+    "consistent": true,
+    "mismatch_frames": 0,
+    "max_position_delta": 0.0,
+    "position_tolerance": 0.05,
+    "notes": []
+  }
+}

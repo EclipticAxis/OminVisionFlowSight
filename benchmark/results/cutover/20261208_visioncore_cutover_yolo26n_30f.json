@@ -1,9 +1,9 @@
 {
-  "schema_version": "1.2",
+  "schema_version": "1.3",
   "git": {
-    "revision": "8ce8b5cab56ecfc5ca9ff9c55db94ec90fa9b7e1",
-    "short": "8ce8b5ca",
-    "branch": "codex/visioncore-cutover-readiness",
+    "revision": "b91cebc7cc01e79e8500474012e11b88acfeb6ec",
+    "short": "b91cebc7",
+    "branch": "codex/visioncore-acceptance-gates",
     "dirty": true
   },
   "config": {
@@ -15,7 +15,7 @@
     "seed": 20261208,
     "real_model": "models/yolo26n.pt",
     "inference_stub": false,
-    "tag": "local-cutover-yolo26n-cpu-30f-compact",
+    "tag": "acceptance-yolo26n-memory-post-warmup",
     "compact": true
   },
   "measurement": {
@@ -36,16 +36,26 @@
       "frames_hit": 30,
       "frames_skipped": 0,
       "frames_rejected": 0,
-      "wall_time_s": 0.35900000000037835,
-      "fps": 83.56545960993978,
+      "wall_time_s": 0.3899999999994179,
+      "fps": 76.92307692319173,
       "latency_s": {
         "count": 30,
-        "mean": 0.011934106666800896,
-        "p50": 0.012204350000502018,
-        "p95": 0.012750349999896571,
-        "p99": 0.014469641999858143,
-        "min": 0.009750800001711468,
-        "max": 0.015156999999817344
+        "mean": 0.012848733333339624,
+        "p50": 0.012431649999598449,
+        "p95": 0.014862514999276755,
+        "p99": 0.01698871199952919,
+        "min": 0.00975530000141589,
+        "max": 0.017849199999545817
+      },
+      "memory": {
+        "start_rss_bytes": 1510678528,
+        "end_rss_bytes": 1510727680,
+        "peak_rss_bytes": 1510727680,
+        "delta_rss_bytes": 49152,
+        "sample_count": 5,
+        "scope": "psutil_process_rss",
+        "baseline": "post_warmup",
+        "note": "同进程 warmup 后测量窗 RSS 趋势；不等于内存泄漏证明。"
       },
       "snapshot": {
         "strategy": "all",
@@ -64,16 +74,26 @@
       "frames_hit": 30,
       "frames_skipped": 0,
       "frames_rejected": 0,
-      "wall_time_s": 0.35900000000037835,
-      "fps": 83.56545960993978,
+      "wall_time_s": 0.3900000000012369,
+      "fps": 76.92307692283296,
       "latency_s": {
         "count": 30,
-        "mean": 0.011944430000100207,
-        "p50": 0.012072700001226622,
-        "p95": 0.014319840000189286,
-        "p99": 0.014593556999298016,
-        "min": 0.009991599999921164,
-        "max": 0.014636099998824648
+        "mean": 0.01309986333338505,
+        "p50": 0.01255715000024793,
+        "p95": 0.016342324999914126,
+        "p99": 0.017099466999134165,
+        "min": 0.009869400000752648,
+        "max": 0.017324999998891144
+      },
+      "memory": {
+        "start_rss_bytes": 1521598464,
+        "end_rss_bytes": 1521602560,
+        "peak_rss_bytes": 1521602560,
+        "delta_rss_bytes": 4096,
+        "sample_count": 5,
+        "scope": "psutil_process_rss",
+        "baseline": "post_warmup",
+        "note": "同进程 warmup 后测量窗 RSS 趋势；不等于内存泄漏证明。"
       },
       "snapshot": {
         "strategy": "all",

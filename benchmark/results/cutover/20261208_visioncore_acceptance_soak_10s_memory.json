@@ -1,0 +1,135 @@
+{
+  "schema_version": "1.3",
+  "git": {
+    "revision": "d94622b3828535e6536919444e282c6ab82fc778",
+    "short": "d94622b3",
+    "branch": "codex/visioncore-acceptance-gates",
+    "dirty": false,
+    "untracked_count": 12
+  },
+  "config": {
+    "frames": 60,
+    "slots": 4,
+    "stride": 2,
+    "warmup": 5,
+    "duration_s": 10.0,
+    "seed": 20261208,
+    "real_model": null,
+    "inference_stub": true,
+    "tag": "acceptance-soak-memory-d94622b",
+    "compact": true
+  },
+  "measurement": {
+    "scope": "orchestration",
+    "notes": [
+      "帧时延口径：submit_core_frame 前的 perf_counter → detection_ready 回调内的 perf_counter，含提交锁、队列等待、处理与跨线程信号投递。",
+      "inference_stub=true：YOLO 主推理被桩化为返回 []（无模型文件、无 GPU/摄像头参与）。本结果测量的是采集→管线→调度的编排开销，不代表任何模型推理性能，不得据此得出 VisionCore 性能结论。",
+      "soak 模式：源 loop=True 循环回放，测量窗按 --duration 10.0s 截止，frames 参数被忽略。FPS/帧数使用全量；时延百分位使用至多 4096 个确定性蓄水池样本，几何一致性使用至多 1024 帧前缀。",
+      "--compact：comparison 在内存基于完整逐帧快照完成后，输出省略每模式 snapshot.per_frame，仅保留 snapshot 元数据与聚合指标。"
+    ],
+    "timing": {
+      "wait_strategy": "event_polling",
+      "wait_interval_s": 0.002,
+      "latency_clock": "perf_counter",
+      "wall_clock": "monotonic",
+      "note": "FPS 受轮询量子影响；短样本需结合 min_latency_samples 与重复测量解读。"
+    },
+    "memory_execution": "legacy_then_pipeline_same_process"
+  },
+  "modes": {
+    "legacy": {
+      "mode": "legacy",
+      "pipeline_enabled": false,
+      "pipeline_fallback_count": 0,
+      "frames_submitted": 3364,
+      "frames_processed": 3364,
+      "frames_hit": 1684,
+      "frames_skipped": 1680,
+      "frames_rejected": 0,
+      "wall_time_s": 10.015999999999622,
+      "fps": 335.8626198083194,
+      "latency_s": {
+        "count": 3364,
+        "mean": 0.0028675538347404193,
+        "p50": 0.002502249999452033,
+        "p95": 0.005177605000244511,
+        "p99": 0.0054708680000840094,
+        "min": 0.002062100000330247,
+        "max": 0.007134100000257604,
+        "sampling": "deterministic_reservoir",
+        "sample_size": 3364,
+        "population_count": 3364
+      },
+      "memory": {
+        "start_rss_bytes": 615903232,
+        "end_rss_bytes": 616701952,
+        "peak_rss_bytes": 616701952,
+        "delta_rss_bytes": 798720,
+        "sample_count": 43,
+        "scope": "psutil_process_rss",
+        "baseline": "post_warmup",
+        "note": "同进程 warmup 后测量窗 RSS 趋势；不等于内存泄漏证明。"
+      },
+      "snapshot": {
+        "strategy": "prefix",
+        "captured_frames": 1024,
+        "total_frames": 3364,
+        "truncated": true,
+        "per_frame_omitted": true
+      }
+    },
+    "pipeline": {
+      "mode": "pipeline",
+      "pipeline_enabled": true,
+      "pipeline_fallback_count": 0,
+      "frames_submitted": 3232,
+      "frames_processed": 3232,
+      "frames_hit": 1616,
+      "frames_skipped": 1616,
+      "frames_rejected": 0,
+      "wall_time_s": 10.0,
+      "fps": 323.2,
+      "latency_s": {
+        "count": 3232,
+        "mean": 0.0029591330135955636,
+        "p50": 0.0025262500003009336,
+        "p95": 0.005239735002214729,
+        "p99": 0.005603173002491531,
+        "min": 0.00044210000123712234,
+        "max": 0.007106200002453988,
+        "sampling": "deterministic_reservoir",
+        "sample_size": 3232,
+        "population_count": 3232
+      },
+      "memory": {
+        "start_rss_bytes": 617684992,
+        "end_rss_bytes": 618283008,
+        "peak_rss_bytes": 618283008,
+        "delta_rss_bytes": 598016,
+        "sample_count": 43,
+        "scope": "psutil_process_rss",
+        "baseline": "post_warmup",
+        "note": "同进程 warmup 后测量窗 RSS 趋势；不等于内存泄漏证明。"
+      },
+      "snapshot": {
+        "strategy": "prefix",
+        "captured_frames": 1024,
+        "total_frames": 3232,
+        "truncated": true,
+        "per_frame_omitted": true
+      }
+    }
+  },
+  "comparison": {
+    "ran_both": true,
+    "frames_compared": 1024,
+    "lengths_matched": false,
+    "consistent": true,
+    "mismatch_frames": 0,
+    "max_position_delta": 0.0,
+    "position_tolerance": 0.05,
+    "notes": [
+      "两模式总信号帧数不同 legacy=3364 pipeline=3232，几何快照只对比重叠前缀 1024 帧"
+    ]
+  }
+}

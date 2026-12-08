@@ -179,6 +179,21 @@ def test_report_mode_blocks_schema(report_small):
     assert report_small["modes"]["pipeline"]["pipeline_fallback_count"] == 0
 
 
+def test_report_includes_bounded_memory_measurements(report_small):
+    for mode in ("legacy", "pipeline"):
+        memory = report_small["modes"][mode]["memory"]
+        assert memory["sample_count"] >= 2
+        assert memory["start_rss_bytes"] > 0
+        assert memory["end_rss_bytes"] > 0
+        assert memory["peak_rss_bytes"] >= memory["end_rss_bytes"]
+        assert memory["delta_rss_bytes"] == (
+            memory["end_rss_bytes"] - memory["start_rss_bytes"]
+        )
+        assert memory["scope"]
+        assert memory["baseline"] == "post_warmup"
+        assert "不等于内存泄漏证明" in memory["note"]
+
+
 def test_benchmark_restores_inferworker_class_patches(qapp, tmp_path):
     from ai.inference import InferWorker
 
@@ -427,7 +442,7 @@ def test_compact_mode_omits_per_frame_but_keeps_comparison(qapp, tmp_path):
     cfg = bvc.BenchmarkConfig(frames=6, slots=2, stride=2, warmup=1,
                               compact=True)
     report = bvc.run_benchmark(cfg, workdir=tmp_path)
-    assert report["schema_version"] == "1.2"
+    assert report["schema_version"] == bvc.SCHEMA_VERSION
     assert report["config"]["compact"] is True
     assert any("--compact" in n for n in report["measurement"]["notes"])
     cmp_res = report["comparison"]
