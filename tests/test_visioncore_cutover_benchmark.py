@@ -194,6 +194,69 @@ def test_report_includes_bounded_memory_measurements(report_small):
         assert "不等于内存泄漏证明" in memory["note"]
 
 
+def test_pipeline_stage_and_worker_profiling(report_small):
+    profiling = report_small["modes"]["pipeline"]["profiling"]
+    assert {
+        "detect", "track", "shared_postprocess", "targets", "events",
+    } <= set(profiling["stage_latency_s"])
+    assert all(
+        item["count"] > 0 for item in profiling["stage_latency_s"].values()
+    )
+    assert "_run_inference" in profiling["worker_latency_s"]
+    assert profiling["worker_latency_s"]["_run_inference"]["count"] > 0
+
+
+def test_worker_probe_counts_are_not_nested(report_small):
+    mode = report_small["modes"]["pipeline"]
+    assert mode["profiling"]["worker_latency_s"]["_run_inference"]["count"] == (
+        mode["frames_hit"] + report_small["config"]["warmup"]
+    )
+
+
+def test_stage_probe_counts_are_not_nested(report_small):
+    mode = report_small["modes"]["pipeline"]
+    expected = mode["frames_hit"] + report_small["config"]["warmup"]
+    for name in ("detect", "track", "shared_postprocess", "targets", "events"):
+        assert mode["profiling"]["stage_latency_s"][name]["count"] == expected
+
+
+def test_slots_only_stage_probe_does_not_nest():
+    class SlotsStage:
+        __slots__ = ()
+
+        def process(self):
+            return object()
+
+    first, second = SlotsStage(), SlotsStage()
+    profiler = bvc.Profiler()
+    for stage in (first, second):
+        profiler._wrap(stage, "process", profiler.stage_values, "slots")
+    first.process()
+    second.process()
+    assert len(profiler.stage_values["slots"]) == 2
+    profiler.restore()
+
+
+def test_repeat_aggregates_independent_runs(qapp, tmp_path):
+    cfg = bvc.BenchmarkConfig(frames=2, slots=1, stride=1, warmup=1, repeat=2)
+    report = bvc.run_benchmark(cfg, workdir=tmp_path)
+    assert report["schema_version"] == "1.4"
+    assert report["config"]["repeat"] == 2
+    assert len(report["repetitions"]) == 2
+    assert report["aggregate"]["repeat"] == 2
+    assert report["aggregate"]["strategy"] == "median_of_independent_runs"
+    assert report["aggregate"]["modes"]["pipeline"]["fps_median"] > 0
+    assert report["modes"]["pipeline"]["fps"] == (
+        report["aggregate"]["modes"]["pipeline"]["fps_median"]
+    )
+    assert report["comparison"]["consistent"] is True
+    json.dumps(report)  # 不得因 repetitions 自引用而循环
+    assert report["repetitions"][0]["measurement"]["mode_order"] == ["legacy", "pipeline"]
+    assert report["repetitions"][1]["measurement"]["mode_order"] == ["pipeline", "legacy"]
+    for repetition in report["repetitions"]:
+        assert repetition["modes"]["pipeline"]["snapshot"]["per_frame_omitted"] is True
+
+
 def test_benchmark_restores_inferworker_class_patches(qapp, tmp_path):
     from ai.inference import InferWorker
 
@@ -405,7 +468,7 @@ def test_soak_duration_mode_runs_and_reports(qapp, tmp_path):
         m = report["modes"][mode]
         # 0.5s 内应处理相当多帧（编排开销毫秒级），且按 duration 截止
         assert m["frames_processed"] > 10
-        assert m["wall_time_s"] >= 0.5
+        assert m["wall_time_s"] >= cfg.duration_s - 0.05
         assert m["latency_s"]["count"] == m["frames_processed"]
     # soak 双模式帧数可能不同（时间截止），但重叠前缀必须一致
     assert report["comparison"]["consistent"] is True
@@ -431,7 +494,19 @@ def test_soak_metrics_and_snapshots_are_bounded(qapp, tmp_path, monkeypatch):
         assert snapshot["total_frames"] == total
         assert snapshot["strategy"] == "prefix"
         assert snapshot["truncated"] is True
+        assert m["wall_time_s"] < 1.0  # deadline 与 wall 不得混用时间纪元
     assert report["comparison"]["frames_compared"] == 4
+
+
+def test_profiler_preserves_production_pipeline_run(qapp, tmp_path):
+    from visioncore.pipeline import Pipeline
+
+    original_run = Pipeline.run
+    original_add_stage = Pipeline.add_stage
+    cfg = bvc.BenchmarkConfig(frames=2, slots=1, stride=1, warmup=1)
+    bvc.run_benchmark(cfg, workdir=tmp_path)
+    assert Pipeline.run is original_run
+    assert Pipeline.add_stage is original_add_stage
 
 
 # ---------------------------------------------------------------------------

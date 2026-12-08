@@ -159,3 +159,48 @@ def test_latency_sample_minimum():
     check = next(c for c in verdict["checks"] if c["name"] == "latency_sample_count")
     assert check["status"] == "not_measured"
     assert verdict["summary"]["total"] == len(verdict["checks"])
+
+
+def test_repeated_gate_requires_every_run_to_pass():
+    first = make_report()
+    second = make_report()
+    second["modes"]["pipeline"]["fps"] = 80.0
+    report = {
+        "schema_version": "1.4",
+        "measurement": {"scope": "orchestration"},
+        "config": {"repeat": 2},
+        "git": first["git"],
+        "repetitions": [first, second],
+        "aggregate": {"repeat": 2},
+    }
+    verdict = evaluate_report(report)
+    assert verdict["passed"] is False
+    assert verdict["summary"]["total"] == 4
+    assert verdict["summary"]["repetitions_total"] == 2
+    assert len(verdict["repetition_verdicts"]) == 2
+
+    report["repetitions"] = [make_report(), make_report()]
+    assert evaluate_report(report)["passed"] is True
+
+
+def test_repeated_gate_rejects_catastrophic_single_run_regression():
+    runs = []
+    for fps in (100.0, 100.0, 20.0):
+        item = make_report()
+        item["modes"]["pipeline"]["fps"] = fps
+        runs.append(item)
+    report = {
+        "schema_version": "1.4",
+        "measurement": {"scope": "orchestration"},
+        "config": {"repeat": 3},
+        "git": runs[0]["git"],
+        "repetitions": runs,
+        "aggregate": {"repeat": 3},
+    }
+    verdict = evaluate_report(report)
+    assert verdict["passed"] is False
+    assert any(
+        check["name"] == "fps_regression" and not check["passed"]
+        for verdict_item in verdict["repetition_verdicts"]
+        for check in verdict_item["checks"]
+    )

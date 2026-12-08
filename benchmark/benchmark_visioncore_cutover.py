@@ -84,6 +84,7 @@ sample_size、captured_frames/total_frames 与 truncated，不把采样冒充全
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import random
 import shutil
@@ -92,6 +93,8 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass
+from dataclasses import replace as dataclass_replace
+from statistics import median
 from pathlib import Path
 
 if sys.platform == "win32":
@@ -141,6 +144,8 @@ class BenchmarkConfig:
     tag: str | None = None
     compact: bool = False           # True → 省略每模式 snapshot.per_frame，
                                     # 只提交聚合摘要（comparison 不受影响）
+    repeat: int = 1                 # 独立 A/B 次数；>1 时强制 compact
+    alternate_order: bool = True    # 重复时交替首发，降低同进程顺序偏差
 
     def validate(self) -> None:
         if not 1 <= self.slots <= MAX_SLOTS:
@@ -155,6 +160,10 @@ class BenchmarkConfig:
             raise ValueError("duration 必须 > 0")
         if not isinstance(self.compact, bool):
             raise ValueError("compact 必须是 bool")
+        if self.repeat < 1:
+            raise ValueError("repeat 必须 >= 1")
+        if not isinstance(self.alternate_order, bool):
+            raise ValueError("alternate_order 必须是 bool")
 
 
 # ---------------------------------------------------------------------------
@@ -317,6 +326,105 @@ class ProcessMemoryTracker:
         }
 
 
+class Profiler:
+    """Benchmark-local Pipeline/Worker 计时，全部 monkeypatch 必须成对恢复。"""
+
+    def __init__(self) -> None:
+        self.stage_values: dict[str, list[float]] = {}
+        self.worker_values: dict[str, list[float]] = {}
+        self._originals: list[tuple[object, str, object]] = []
+        self._wrapped: set[tuple[int, str]] = set()
+        self._pipeline_original = None
+
+    @staticmethod
+    def _record(values: dict[str, list[float]], name: str, duration: float) -> None:
+        values.setdefault(name, []).append(float(duration))
+
+    def _wrap(self, obj: object, name: str, bucket: dict[str, list[float]], label: str) -> None:
+        key = (id(obj), name)
+        if key in self._wrapped:
+            return
+        original = getattr(obj, name)
+
+        def timed(*args, **kwargs):
+            start = time.perf_counter()
+            try:
+                return original(*args, **kwargs)
+            finally:
+                self._record(bucket, label, time.perf_counter() - start)
+
+        try:
+            setattr(obj, name, timed)
+        except (AttributeError, TypeError):
+            target = type(obj)
+            class_key = (id(target), name)
+            if class_key in self._wrapped:
+                return
+            class_original = getattr(target, name)
+            profiler = self
+
+            def timed_class(self, *args, **kwargs):
+                start = time.perf_counter()
+                try:
+                    return class_original(self, *args, **kwargs)
+                finally:
+                    profiler._record(bucket, label, time.perf_counter() - start)
+
+            try:
+                setattr(target, name, timed_class)
+            except (AttributeError, TypeError):
+                return
+            self._originals.append((target, name, class_original))
+            self._wrapped.add(class_key)
+        else:
+            self._wrapped.add(key)
+            self._originals.append((obj, name, original))
+
+    def instrument_worker(self, worker, slot: int) -> None:
+        for name in ("_run_inference", "_postprocess_slot_detections", "_denoise_frame"):
+            self._wrap(worker, name, self.worker_values, name)
+        tracker = worker._trackers.get(slot)
+        if tracker is not None:
+            self._wrap(tracker, "update", self.worker_values, "tracker.update")
+            self._wrap(
+                tracker, "update_appearance", self.worker_values,
+                "tracker.update_appearance",
+            )
+
+    def instrument_pipeline(self) -> None:
+        from visioncore.pipeline import Pipeline
+
+        self._pipeline_original = Pipeline.add_stage
+        profiler = self
+
+        def profiled_add_stage(pipeline, stage):
+            # 只包装 Stage.process；生产 Pipeline.run（含 DEBUG 守卫）原样执行。
+            profiler._wrap(stage, "process", profiler.stage_values, stage.name)
+            return profiler._pipeline_original(pipeline, stage)
+
+        Pipeline.add_stage = profiled_add_stage
+
+    def restore(self) -> None:
+        from visioncore.pipeline import Pipeline
+
+        if self._pipeline_original is not None:
+            Pipeline.add_stage = self._pipeline_original
+        for obj, name, original in reversed(self._originals):
+            setattr(obj, name, original)
+        self._originals.clear()
+        self._wrapped.clear()
+
+    def report(self) -> dict:
+        return {
+            "stage_latency_s": {
+                name: latency_stats(values) for name, values in self.stage_values.items()
+            },
+            "worker_latency_s": {
+                name: latency_stats(values) for name, values in self.worker_values.items()
+            },
+        }
+
+
 # ---------------------------------------------------------------------------
 # 确定性合成帧
 # ---------------------------------------------------------------------------
@@ -434,6 +542,8 @@ def run_mode(mode: str, cfg: BenchmarkConfig, paths: dict[int, Path],
     worker.set_pipeline_enabled(pipeline_enabled)
     # 基准必须测声明的模式，不能在中途自动回退后仍把 Legacy 数字标成 Pipeline。
     worker.set_pipeline_auto_fallback(False)
+    profiler = Profiler()
+    profiler.instrument_pipeline()
     memory = ProcessMemoryTracker()
     memory.sample(force=True)
 
@@ -539,6 +649,7 @@ def run_mode(mode: str, cfg: BenchmarkConfig, paths: dict[int, Path],
             pipeline.initialize()
             pipelines[slot] = pipeline
             worker.register_slot(slot)
+            profiler.instrument_worker(worker, slot)
 
         worker.detection_ready.connect(_on_detection)
         worker.start()
@@ -555,9 +666,9 @@ def run_mode(mode: str, cfg: BenchmarkConfig, paths: dict[int, Path],
         # ---- 测量窗（warmup 后逐 slot 相位计数随 measuring 开启自然生效，
         #      无需再重置全局 submitted）
         measuring["active"] = True
-        wall0 = time.monotonic()
+        wall0 = time.perf_counter()
         if soak:
-            deadline = wall0 + float(cfg.duration_s)
+            deadline = time.monotonic() + float(cfg.duration_s)
             while time.monotonic() < deadline:
                 for slot in slot_ids:
                     _submit(slot)
@@ -566,7 +677,7 @@ def run_mode(mode: str, cfg: BenchmarkConfig, paths: dict[int, Path],
                 for slot in slot_ids:
                     _submit(slot)
         # 等测量窗最后一帧的信号全部落账（_submit 已逐帧有界等待）
-        wall1 = time.monotonic()
+        wall1 = time.perf_counter()
         memory.sample(force=True)
     finally:
         measuring["active"] = False
@@ -584,6 +695,7 @@ def run_mode(mode: str, cfg: BenchmarkConfig, paths: dict[int, Path],
         if patched:
             InferWorker._initialize_backend = orig_init
             InferWorker._warmup = orig_warmup
+        profiler.restore()
 
     # 每 slot 独立相位汇总：frame_id % stride == 0 的命中帧才真跑推理
     frames_hit = sum(slot_hit.values())
@@ -610,6 +722,7 @@ def run_mode(mode: str, cfg: BenchmarkConfig, paths: dict[int, Path],
         "fps": (processed / wall_s) if wall_s > 0 and processed else 0.0,
         "latency_s": latency,
         "memory": memory.report(),
+        "profiling": profiler.report(),
         "snapshot": {
             "per_frame": snapshots,
             "strategy": "prefix" if soak else "all",
@@ -675,7 +788,10 @@ def compare_runs(legacy: dict, pipeline: dict,
 # 顶层入口
 # ---------------------------------------------------------------------------
 
-def run_benchmark(cfg: BenchmarkConfig, workdir: Path | None = None) -> dict:
+def _run_benchmark_once(
+    cfg: BenchmarkConfig, workdir: Path | None = None,
+    mode_order: list[str] | None = None,
+) -> dict:
     """按配置跑一次（或双模式）基准，返回完整 JSON 结构。"""
     cfg.validate()
     from PyQt6.QtWidgets import QApplication
@@ -692,6 +808,10 @@ def run_benchmark(cfg: BenchmarkConfig, workdir: Path | None = None) -> dict:
             "inference_stub=true：YOLO 主推理被桩化为返回 []（无模型文件、"
             "无 GPU/摄像头参与）。本结果测量的是采集→管线→调度的编排开销，"
             "不代表任何模型推理性能，不得据此得出 VisionCore 性能结论。"
+        )
+        notes.append(
+            "主推理无人时可能触发 person_conf=0 健康回退；该状态与日志保留，"
+            "解释 FPS/p95 时不得忽略。"
         )
     else:
         notes.append(
@@ -727,7 +847,9 @@ def run_benchmark(cfg: BenchmarkConfig, workdir: Path | None = None) -> dict:
         for slot in range(cfg.slots)
     }
 
-    modes_to_run = ["legacy", "pipeline"]
+    modes_to_run = mode_order or ["legacy", "pipeline"]
+    if sorted(modes_to_run) != ["legacy", "pipeline"]:
+        raise ValueError(f"非法 mode_order: {modes_to_run}")
     results: dict[str, dict] = {}
     try:
         for mode in modes_to_run:
@@ -758,6 +880,8 @@ def run_benchmark(cfg: BenchmarkConfig, workdir: Path | None = None) -> dict:
             "inference_stub": cfg.real_model is None,
             "tag": cfg.tag,
             "compact": cfg.compact,
+            "repeat": cfg.repeat,
+            "alternate_order": cfg.alternate_order,
         },
         "measurement": {
             "scope": scope,
@@ -765,15 +889,118 @@ def run_benchmark(cfg: BenchmarkConfig, workdir: Path | None = None) -> dict:
             "timing": {
                 "wait_strategy": "qt_event_loop",
                 "latency_clock": "perf_counter",
-                "wall_clock": "monotonic",
+                "wall_clock": "perf_counter",
+                "deadline_clock": "monotonic",
                 "note": "FPS 受轮询量子影响；短样本需结合 min_latency_samples 与重复测量解读。",
             },
+            "mode_order": modes_to_run,
             "memory_execution": "legacy_then_pipeline_same_process",
         },
         "modes": results,
         "comparison": comparison,
     }
     return report
+
+
+def _aggregate_repetitions(reports: list[dict]) -> dict:
+    """保留全部单次报告，另附中位数汇总；gate 逐次判定而非只看均值。"""
+    base = copy.deepcopy(reports[-1])
+    base["schema_version"] = "1.4"
+    base["repetitions"] = reports
+    aggregate_modes = {}
+
+    def _memory_growth(run):
+        memory = run["memory"]
+        start, delta = memory.get("start_rss_bytes"), memory.get("delta_rss_bytes")
+        if not start or delta is None:
+            return None
+        return delta / start
+
+    for mode in ("legacy", "pipeline"):
+        runs = [report["modes"][mode] for report in reports]
+        deltas = [run["memory"].get("delta_rss_bytes") for run in runs]
+        deltas = [value for value in deltas if value is not None]
+        growths = [_memory_growth(run) for run in runs]
+        growths = [value for value in growths if value is not None]
+        aggregate_modes[mode] = {
+            "fps_median": float(median(run["fps"] for run in runs)),
+            "wall_time_s_median": float(median(run["wall_time_s"] for run in runs)),
+            "latency_p50_s_median": float(median(
+                run["latency_s"]["p50"] for run in runs
+            )),
+            "latency_p95_s_median": float(median(
+                run["latency_s"]["p95"] for run in runs
+            )),
+            "latency_p99_s_median": float(median(
+                run["latency_s"]["p99"] for run in runs
+            )),
+            "memory_delta_rss_bytes_max": max(deltas) if deltas else None,
+            "memory_growth_ratio_max": max(growths) if growths else None,
+        }
+    comparisons = [report["comparison"] for report in reports]
+    for mode, aggregate in aggregate_modes.items():
+        top = base["modes"][mode]
+        # 顶层也使用聚合值，避免末次运行与 aggregate 同名不同义。
+        top["fps"] = aggregate["fps_median"]
+        top["wall_time_s"] = aggregate["wall_time_s_median"]
+        top["latency_s"]["p50"] = aggregate["latency_p50_s_median"]
+        top["latency_s"]["p95"] = aggregate["latency_p95_s_median"]
+        top["latency_s"]["p99"] = aggregate["latency_p99_s_median"]
+        top["latency_s"]["aggregation"] = "median_of_independent_runs"
+        top["pipeline_fallback_count"] = sum(
+            report["modes"][mode]["pipeline_fallback_count"] for report in reports
+        )
+        top["memory"]["delta_rss_bytes_max"] = aggregate["memory_delta_rss_bytes_max"]
+        top["memory"]["growth_ratio_max"] = aggregate["memory_growth_ratio_max"]
+        top["memory"]["aggregation"] = "max_growth_across_runs"
+        top["frame_accounting"] = "last_run_only"
+    base["comparison"] = {
+        "ran_both": True,
+        "frames_compared": sum(item["frames_compared"] for item in comparisons),
+        "lengths_matched": all(item["lengths_matched"] for item in comparisons),
+        "consistent": all(item["consistent"] for item in comparisons),
+        "mismatch_frames": sum(item["mismatch_frames"] for item in comparisons),
+        "max_position_delta": max(item["max_position_delta"] for item in comparisons),
+        "position_tolerance": comparisons[0]["position_tolerance"],
+        "notes": ["consistent 要求每次独立 A/B 都一致，未用中位数掩盖单次失败。"],
+    }
+    base["config"]["repeat"] = len(reports)
+    base["aggregate"] = {
+        "strategy": "median_of_independent_runs",
+        "repeat": len(reports),
+        "modes": aggregate_modes,
+    }
+    base["measurement"]["aggregation"] = "median_of_independent_runs"
+    base["measurement"]["notes"].append(
+        "repeat>1：每次独立 A/B 都保留并逐次过 gate；汇总 FPS/p95 使用中位数，"
+        "内存使用单次最大增长率。多次运行强制 compact。"
+    )
+    return base
+
+
+def run_benchmark(cfg: BenchmarkConfig, workdir: Path | None = None) -> dict:
+    cfg.validate()
+    if cfg.repeat == 1:
+        return _run_benchmark_once(cfg, workdir=workdir)
+    reports = []
+    root = workdir or Path(tempfile.mkdtemp(prefix="visioncore_bench_repeat_"))
+    try:
+        for index in range(cfg.repeat):
+            run_dir = root / f"run_{index + 1:02d}"
+            run_dir.mkdir(parents=True, exist_ok=True)
+            order = (
+                ["pipeline", "legacy"]
+                if cfg.alternate_order and index % 2 == 1
+                else ["legacy", "pipeline"]
+            )
+            reports.append(_run_benchmark_once(
+                dataclass_replace(cfg, compact=True), workdir=run_dir,
+                mode_order=order,
+            ))
+    finally:
+        if workdir is None:
+            shutil.rmtree(root, ignore_errors=True)
+    return _aggregate_repetitions(reports)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -792,6 +1019,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", default=None, metavar="PATH",
                         help="JSON 落盘路径（同时打印到 stdout）")
     parser.add_argument("--tag", default=None, help="本次运行的自由标签（写入 JSON）")
+    parser.add_argument("--repeat", type=int, default=1,
+                        help="独立 A/B 重复次数；>1 时强制 compact")
     parser.add_argument("--compact", action="store_true",
                         help="聚合摘要模式：JSON 省略每模式 snapshot.per_frame"
                              "（comparison 仍在内存基于完整快照完成）")
@@ -801,6 +1030,7 @@ def main(argv: list[str] | None = None) -> int:
         frames=args.frames, slots=args.slots, stride=args.stride,
         warmup=args.warmup, duration_s=args.duration, seed=args.seed,
         real_model=args.real_model, tag=args.tag, compact=args.compact,
+        repeat=args.repeat,
     )
     report = run_benchmark(cfg)
 
