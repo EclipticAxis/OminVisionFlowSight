@@ -1,6 +1,6 @@
 # VisionBata（VisionDataPlatform）项目白皮书
 
-> **版本**：1.2.5
+> **版本**：1.2.6
 > **最后更新**：2026-12-08
 > **文档类型**：项目全量技术白皮书（PROJECT BIBLE）  
 > **目标读者**：新开发者、AI Agent、项目维护者  
@@ -941,6 +941,7 @@ MainWindow.closeEvent()
 | 2026-12-08 | VisionCore 接管准备与真实硬件验收（[设计](docs/visioncore-cutover-readiness.md) 1.0.0、[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.8.0）：新增默认关闭的实验性 Pipeline 开关、默认开启的连续 3 帧失败下一帧 Legacy 回退与 generation 防迟到覆盖；新增 Legacy/Pipeline 性能 A/B、确定性有界 soak 和真实摄像头 MainWindow E2E；修复录制动画 Qt6 `state()` 与池化 RecorderThread `_done` 停止契约。单摄像头真实硬件双模式/录制 2 项通过，全套件 1879 项通过、2 项跳过；默认 Legacy 与 InferWorker 宿主架构不变 | ✅ 已合入 main（PR #39 → `41a6f2f`） |
 | 2026-12-08 | PR #39 审查修正（[设计](docs/visioncore-cutover-readiness.md) 1.0.1、[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.8.1）：真实 `_run_pipeline_mode` 三类故障变异验证；多 slot 独立 frame_id 相位；重复设置幂等；阈值单一轻量常量；git dirty 未知态；聚合摘要替代大体量逐帧产物；Recorder 5s 总预算与锁外停止；明确失败帧活动时刻与 orphan controller 边界。全套件 1895 项通过、2 项跳过，真实硬件复跑 2 项通过 | ✅ 已合入 main（PR #39 → `41a6f2f`） |
 | 2026-12-08 | PR #39 复审 N1-N3（[设计](docs/visioncore-cutover-readiness.md) 1.0.2、[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.8.2）：新增独立录制控制锁串行化 start/stop/stop_all/shutdown，消除重启窗口停止请求丢失，字典锁仍仅短操作且停止总预算 ≤5s；过渡期 `is_recording=False` 显性化；同步 setter 幂等与阈值常量 docstring。全套件 1896 项通过、2 项跳过，真实硬件复跑 2 项通过 | ✅ 已合入 main（PR #39 → `41a6f2f`） |
+| 2026-12-08 | VisionCore 生产验收分层与自动门槛（[设计](docs/visioncore-production-acceptance.md) 0.1.0）：新增 A2 required label/bbox/stable track/Target/Cell 语义、多设备 `VDP_E2E_DEVICES` 验收入口、warmup 后 RSS 采样与 FPS/p95/内存/时长 gate；单摄像头 A2 双模式通过，A3 多路因缺第二块摄像头未签收；真实模型 30 帧与 10 秒 soak gate 通过，60 帧编排 gate 因 FPS/p95 回归保留失败证据；全套件 1913 项通过、2 项跳过 | 🧪 本地 `codex/visioncore-acceptance-gates` 分支，未合入 main |
 
 ### 11.3 已知问题
 
@@ -970,7 +971,7 @@ MainWindow.closeEvent()
 
 | 问题 | 说明 |
 |------|------|
-| **真实多路/目标语义 E2E 与长稳验收仍缺失** | 单摄像头真实 `ASUS FHD webcam` + `yolo26n` 的 Legacy/Pipeline→MainWindow/CameraCell、Pipeline 零回退与录制按钮启停已通过（2 项，[接管契约](docs/visioncore-cutover-readiness.md)）；但真实目标语义、多摄像头并发和长时 soak 仍未验证。全套件 1896 项通过、2 项跳过（2026-12-08）。 |
+| **真实多路与长稳验收仍缺失** | 单摄像头 A2 已完成 required label/bbox/stable track/Target/Cell 双模式验收（[生产验收](docs/visioncore-production-acceptance.md)）；A3 多路因当前只有一块摄像头未签收，A4 长时 soak 未签收。性能门槛已自动化，60 帧编排 gate 的 FPS/p95 失败需调查。全套件 1913 项通过、2 项跳过（2026-12-08）。 |
 | **性能回归门槛未自动化** | 已新增 `benchmark/benchmark_visioncore_cutover.py`，支持同输入 A/B、真实模型 opt-in、机器可读 JSON 与有界 soak；但尚无双方约定的 FPS/时延回归预算或 CI 门禁，10 秒冒烟不得视为长稳证明。 |
 
 ### 12.3 文档层面
@@ -1117,6 +1118,7 @@ if _is_mynew_model(path):
 | `visioncore/source/file_source.py` | 推荐 | NPZ/视频 FileFrameSource：RGB、monotonic、会话 frame_id、EOF/loop/资源生命周期（[契约](docs/file-frame-source.md)） |
 | `visioncore/pipeline/stages/capture_stage.py` | 推荐 | FrameSource→PipelineContext 捕获阶段，CoreFrame 与 EOF metadata（[契约](docs/capture-stage.md)） |
 | `docs/visioncore-cutover-readiness.md` | 推荐 | VisionCore 可逆灰度、generation 防迟到覆盖、性能 A/B、有界 soak 与真实硬件接管验收契约 |
+| `docs/visioncore-production-acceptance.md` | 推荐 | 下一阶段真实语义、多路并发、内存趋势与自动发布门槛验收契约 |
 | `visioncore/pipeline/policy.py` | 按需 | Pipeline 灰度阈值轻量单一常量，Worker 与设置 UI 共享，无 Qt/模型依赖 |
 | `tests/test_core_frame_replay_integration.py` | 推荐 | CaptureStage→submit_core_frame 的源 frame_id/timestamp/source_id 精确传播与双模式回放对拍 |
 | `tests/test_file_source_replay_integration.py` | 推荐 | 文件驱动的双 slot、跳帧、Legacy/Pipeline 与断流回放对拍 |

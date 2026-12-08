@@ -82,6 +82,10 @@ def e2e_model_path() -> str:
     return ""  # InferWorker 自动回退（_resolve_artifact_path）
 
 
+def e2e_required_label() -> str:
+    return os.environ.get("VDP_E2E_REQUIRED_LABEL", "person").strip() or "person"
+
+
 # ---------------------------------------------------------------------------
 # 基础设施
 # ---------------------------------------------------------------------------
@@ -152,6 +156,26 @@ def resolve_target_device() -> tuple[str, list[str]]:
     return names[0], names
 
 
+def resolve_target_devices() -> tuple[list[str], list[str]]:
+    """解析 VDP_E2E_DEVICES（逗号分隔），保持单设备变量兼容。"""
+    from camera.enumerator import scan_cameras
+
+    names = [info.name for info in scan_cameras()]
+    raw = os.environ.get("VDP_E2E_DEVICES", "").strip()
+    if not raw:
+        device, _ = resolve_target_device()
+        return [device], names
+    requested = [item.strip() for item in raw.split(",") if item.strip()]
+    if not 1 <= len(requested) <= 4:
+        raise RuntimeError("VDP_E2E_DEVICES 必须包含 1..4 个设备名")
+    if len(set(requested)) != len(requested):
+        raise RuntimeError(f"VDP_E2E_DEVICES 不得重复: {requested}")
+    missing = [name for name in requested if name not in names]
+    if missing:
+        raise RuntimeError(f"设备不在已验证列表 {names} 中: {missing}")
+    return requested, names
+
+
 # ---------------------------------------------------------------------------
 # QSettings 隔离：加载项固定为验收所需默认值，所有 save_* 打桩 no-op
 # ---------------------------------------------------------------------------
@@ -164,6 +188,7 @@ class E2ESettings:
     recording_dir: Path
     pipeline_enabled: bool
     model_path: str
+    required_label: str = "person"
 
 
 def patch_settings_dialog(monkeypatch, settings: E2ESettings) -> None:
@@ -245,6 +270,8 @@ class E2EReport:
     record_start_error: str | None = None
     recorder_stop_error: str | None = None
     elapsed_s: float = 0.0
+    semantic_verified: bool = False
+    semantic_details: dict = field(default_factory=dict)
 
     def summary(self) -> str:
         return (
@@ -258,9 +285,83 @@ class E2EReport:
             f"record_start_error={self.record_start_error} "
             f"recorder_stop_error={self.recorder_stop_error} "
             f"pipeline_fallbacks={self.pipeline_fallback_count} "
+            f"semantic_verified={self.semantic_verified} "
             f"infer_errors={self.infer_errors} camera_errors={self.camera_errors} "
             f"elapsed={self.elapsed_s:.1f}s"
         )
+
+
+@dataclass
+class MultiE2EReport:
+    mode: str
+    device_names: list[str]
+    slots: dict[int, E2EReport] = field(default_factory=dict)
+    infer_errors: list[tuple] = field(default_factory=list)
+    camera_errors: list[tuple] = field(default_factory=list)
+    pipeline_fallback_count: int = 0
+    elapsed_s: float = 0.0
+
+    def summary(self) -> str:
+        return (
+            f"mode={self.mode} devices={self.device_names} "
+            f"fallbacks={self.pipeline_fallback_count} "
+            f"infer_errors={self.infer_errors} camera_errors={self.camera_errors} "
+            + " | ".join(
+                f"slot{slot}[{report.summary()}]"
+                for slot, report in sorted(self.slots.items())
+            )
+        )
+
+
+def evaluate_semantic(
+    detections: list[dict],
+    cell_detections: list[dict],
+    targets: list[dict],
+    required_label: str,
+) -> dict:
+    """A2 语义：标签 + 合法框 + 多帧 track + Target/Cell 同一身份。"""
+    required = [d for d in detections if d.get("label") == required_label]
+
+    def valid_bbox(det: dict) -> bool:
+        try:
+            x1, y1, x2, y2 = (
+                float(det[key]) for key in ("x1", "y1", "x2", "y2")
+            )
+        except (KeyError, TypeError, ValueError):
+            return False
+        values = (x1, y1, x2, y2)
+        return (
+            all(value == value and abs(value) != float("inf") for value in values)
+            and 0.0 <= x1 < x2 <= 1.0
+            and 0.0 <= y1 < y2 <= 1.0
+        )
+
+    track_counts: dict[int, int] = {}
+    for det in required:
+        track_id = det.get("track_id")
+        if isinstance(track_id, int) and track_id >= 0:
+            track_counts[track_id] = track_counts.get(track_id, 0) + 1
+    stable_ids = {track_id for track_id, count in track_counts.items() if count >= 2}
+    target_ids = {row.get("track_id") for row in targets}
+    cell_ids = {
+        det.get("track_id")
+        for det in cell_detections
+        if det.get("label") == required_label
+    }
+    bbox_ok = bool(required) and all(valid_bbox(det) for det in required)
+    target_ok = bool(stable_ids & target_ids)
+    cell_ok = bool(stable_ids & cell_ids)
+    return {
+        "required_label": required_label,
+        "required_detections": len(required),
+        "bbox_valid": bbox_ok,
+        "stable_track_ids": sorted(stable_ids),
+        "target_track_ids": sorted(target_ids & stable_ids),
+        "cell_track_ids": sorted(cell_ids & stable_ids),
+        "target_verified": target_ok,
+        "cell_verified": cell_ok,
+        "semantic_verified": bool(required and bbox_ok and stable_ids and target_ok and cell_ok),
+    }
 
 
 def _require(condition: bool, message: str, logs: ListLogHandler) -> None:
@@ -361,12 +462,12 @@ def run_e2e_scenario(
             detect_spy = SignalSpy()
             window._infer_worker.detection_ready.connect(detect_spy)
 
-            cell_det_calls: list[int] = []
+            cell_det_calls: list[list[dict]] = []
             real_update_detections = CameraCell.update_detections
 
             def _spy_update_detections(self, slot_id, detections):
                 if slot_id == SLOT_ID:
-                    cell_det_calls.append(len(detections))
+                    cell_det_calls.append([dict(det) for det in detections])
                 return real_update_detections(self, slot_id, detections)
 
             monkeypatch.setattr(
@@ -474,6 +575,28 @@ def run_e2e_scenario(
         # 6. TargetManager 终态快照（断开 + 短暂事件处理后取，双模式可比）。
         wait_until(lambda: False, 0.5)  # 有界 settle：驱动事件循环 0.5s
         report.targets = snapshot_targets(window._infer_worker.target_manager)
+        if enable_ai:
+            report.semantic_details = evaluate_semantic(
+                [
+                    dict(det)
+                    for (_slot, detections) in detect_spy.calls
+                    for det in detections
+                ],
+                [det for detections in cell_det_calls for det in detections],
+                report.targets,
+                settings.required_label,
+            )
+            observed = report.semantic_details["semantic_verified"]
+            report.semantic_details["semantic_observed"] = observed
+            report.semantic_details["semantic_enforced"] = e2e_require_detection()
+            report.semantic_verified = observed and e2e_require_detection()
+            if e2e_require_detection():
+                _require(
+                    report.semantic_verified,
+                    "A2 真实语义未通过（required label/bbox/stable track/Target/Cell）: "
+                    f"{report.semantic_details} | {report.summary()}",
+                    logs,
+                )
 
         # 7. 最终诊断快照：必须在采集/AI/录像/断开全部阶段结束之后才记录，
         #    否则后续阶段的 error_occurred / fallback 会漏记导致假阳性。
@@ -534,6 +657,218 @@ def run_e2e_scenario(
             QCoreApplication.processEvents()
         logging.getLogger().removeHandler(logs)
 
+    report.elapsed_s = time.monotonic() - start
+    return report
+
+
+def run_multi_e2e_scenario(
+    qapp,
+    monkeypatch,
+    *,
+    settings: E2ESettings,
+    device_names: list[str],
+    min_frames: int = 5,
+    min_detections: int = 3,
+    timeout_s: float = 60.0,
+) -> MultiE2EReport:
+    """同一 MainWindow/InferWorker 的 2..4 路真实并发验收。"""
+    if not 2 <= len(device_names) <= 4:
+        raise ValueError("多路验收需要 2..4 个设备")
+    from gui.camera_cell import CameraCell
+    from gui.main_window import MainWindow
+
+    mode = "pipeline" if settings.pipeline_enabled else "legacy"
+    report = MultiE2EReport(mode=mode, device_names=list(device_names))
+    for slot, name in enumerate(device_names):
+        report.slots[slot] = E2EReport(mode=mode, device_name=name)
+    logs = ListLogHandler()
+    logging.getLogger().addHandler(logs)
+    start = time.monotonic()
+    patch_settings_dialog(monkeypatch, settings)
+    window: MainWindow | None = None
+    try:
+        window = MainWindow()
+        window.show()
+        worker = window._infer_worker
+        _require(worker.isRunning(), "InferWorker 未启动", logs)
+
+        frame_spies: dict[int, SignalSpy] = {}
+        camera_error_spies: dict[int, SignalSpy] = {}
+        camera_workers: dict[int, object] = {}
+        cell_det_calls: dict[int, list[list[dict]]] = {
+            slot: [] for slot in range(len(device_names))
+        }
+
+        for slot, name in enumerate(device_names):
+            combo = window._combos[slot]
+            index = combo.findData(name)
+            _require(index >= 0, f"slot{slot} 找不到设备 {name!r}", logs)
+            combo.setCurrentIndex(index)
+            QCoreApplication.processEvents()
+            camera = window._camera_capture.get_worker(slot)
+            _require(camera is not None, f"slot{slot} 未创建采集 worker", logs)
+            camera_workers[slot] = camera
+            _require(
+                wait_until(lambda camera=camera: camera.isRunning(), 10.0),
+                f"slot{slot} 采集线程未启动", logs,
+            )
+            frame_spies[slot] = SignalSpy()
+            camera_error_spies[slot] = SignalSpy()
+            camera.frame_ready.connect(frame_spies[slot])
+            camera.error_occurred.connect(camera_error_spies[slot])
+
+        for slot in range(len(device_names)):
+            cell = window._cells[slot]
+            _require(
+                wait_until(
+                    lambda slot=slot, cell=cell: (
+                        frame_spies[slot].count >= min_frames
+                        and cell._current_frame is not None
+                    ),
+                    timeout_s,
+                ),
+                f"slot{slot} 未收到真实帧/QImage", logs,
+            )
+            slot_report = report.slots[slot]
+            slot_report.frames_to_cell = frame_spies[slot].count
+            slot_report.cell_frame_size = (
+                cell._current_frame.width(), cell._current_frame.height(),
+            )
+
+        infer_error_spy = SignalSpy()
+        fallback_spy = SignalSpy()
+        detect_spy = SignalSpy()
+        worker.error_occurred.connect(infer_error_spy)
+        worker.pipeline_fallback_occurred.connect(fallback_spy)
+        worker.detection_ready.connect(detect_spy)
+
+        real_update_detections = CameraCell.update_detections
+
+        def _spy_update_detections(self, slot_id, detections):
+            if slot_id in cell_det_calls:
+                cell_det_calls[slot_id].append([dict(det) for det in detections])
+            return real_update_detections(self, slot_id, detections)
+
+        monkeypatch.setattr(CameraCell, "update_detections", _spy_update_detections)
+        window._ai_toggle.setChecked(True)
+        QCoreApplication.processEvents()
+        _require(window._is_ai_enabled, "多路 AI 开关未生效", logs)
+
+        def _slot_detection_count(slot: int) -> int:
+            return sum(1 for source, _ in detect_spy.calls if source == slot)
+
+        _require(
+            wait_until(
+                lambda: all(
+                    _slot_detection_count(slot) >= min_detections
+                    for slot in range(len(device_names))
+                ),
+                timeout_s,
+            ),
+            "多路 detection_ready 未在每 slot 达到次数要求: "
+            + str({slot: _slot_detection_count(slot) for slot in range(len(device_names))}),
+            logs,
+        )
+        wait_until(
+            lambda: all(
+                _slot_detection_count(slot) >= min_detections + 6
+                or any(
+                    det.get("label") == settings.required_label
+                    for source, detections in detect_spy.calls
+                    if source == slot
+                    for det in detections
+                )
+                for slot in range(len(device_names))
+            ),
+            min(timeout_s, 15.0),
+        )
+
+        for slot in range(len(device_names)):
+            slot_report = report.slots[slot]
+            slot_report.detection_ready_count = _slot_detection_count(slot)
+            slot_report.cell_detection_updates = len(cell_det_calls[slot])
+            slot_report.labels_seen = {
+                det.get("label")
+                for source, detections in detect_spy.calls
+                if source == slot
+                for det in detections
+                if det.get("label")
+            }
+            _require(
+                slot_report.cell_detection_updates > 0,
+                f"slot{slot} 检测未到达 CameraCell", logs,
+            )
+
+        for slot in range(len(device_names)):
+            window._combos[slot].setCurrentIndex(0)
+            QCoreApplication.processEvents()
+        _require(
+            wait_until(
+                lambda: all(
+                    not camera.isRunning() for camera in camera_workers.values()
+                ),
+                10.0,
+            ),
+            "多路摄像头断开后仍有 worker 运行", logs,
+        )
+        wait_until(lambda: False, 0.5)
+        targets = snapshot_targets(worker.target_manager)
+        for slot in range(len(device_names)):
+            slot_report = report.slots[slot]
+            slot_report.targets = [row for row in targets if row["slot_id"] == slot]
+            detections = [
+                dict(det)
+                for source, items in detect_spy.calls
+                if source == slot
+                for det in items
+            ]
+            cell_detections = [
+                det for items in cell_det_calls[slot] for det in items
+            ]
+            slot_report.semantic_details = evaluate_semantic(
+                detections, cell_detections, slot_report.targets,
+                settings.required_label,
+            )
+            observed = slot_report.semantic_details["semantic_verified"]
+            slot_report.semantic_details["semantic_observed"] = observed
+            slot_report.semantic_details["semantic_enforced"] = e2e_require_detection()
+            slot_report.semantic_verified = observed and e2e_require_detection()
+            if e2e_require_detection():
+                _require(
+                    slot_report.semantic_verified,
+                    f"slot{slot} A2 语义未通过: {slot_report.semantic_details}",
+                    logs,
+                )
+
+        report.infer_errors = list(infer_error_spy.calls)
+        report.pipeline_fallback_count = fallback_spy.count
+        report.camera_errors = [
+            call for spy in camera_error_spies.values() for call in spy.calls
+        ]
+        if settings.pipeline_enabled:
+            _require(fallback_spy.count == 0, "多路 Pipeline 发生回退", logs)
+            _require(worker._pipeline_fallback_count == 0, "多路 Pipeline 内部回退计数非零", logs)
+            _require(worker._pipeline_enabled is True, "多路 Pipeline 运行中被关闭", logs)
+        _require(not report.infer_errors, f"多路 InferWorker 错误: {report.infer_errors}", logs)
+        _require(not report.camera_errors, f"多路摄像头错误: {report.camera_errors}", logs)
+    finally:
+        if window is not None:
+            window.close()
+            QCoreApplication.processEvents()
+            _require(not window._infer_worker.isRunning(), "多路 InferWorker 未停止", logs)
+            _require(
+                window._camera_capture.get_all_workers() == [],
+                "多路 CameraCapture 有残留 worker",
+                logs,
+            )
+            _require(
+                not window._video_recorder._recorders,
+                "多路 VideoRecorder 有残留录制",
+                logs,
+            )
+            window.deleteLater()
+            QCoreApplication.processEvents()
+        logging.getLogger().removeHandler(logs)
     report.elapsed_s = time.monotonic() - start
     return report
 

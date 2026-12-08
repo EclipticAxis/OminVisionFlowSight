@@ -1,0 +1,152 @@
+{
+  "schema_version": "1.0",
+  "passed": false,
+  "summary": {
+    "pass": 6,
+    "fail": 2,
+    "not_measured": 0
+  },
+  "budget": {
+    "max_fps_regression": 0.05,
+    "max_p95_regression": 0.1,
+    "max_memory_growth": 0.1,
+    "require_memory": true,
+    "min_duration_s": 0.0
+  },
+  "source": {
+    "schema_version": "1.3",
+    "scope": "orchestration",
+    "config": {
+      "frames": 60,
+      "slots": 4,
+      "stride": 2,
+      "warmup": 10,
+      "duration_s": null,
+      "seed": 20261208,
+      "real_model": null,
+      "inference_stub": true,
+      "tag": "acceptance-orchestration-memory",
+      "compact": true
+    },
+    "git": {
+      "revision": "b91cebc7cc01e79e8500474012e11b88acfeb6ec",
+      "short": "b91cebc7",
+      "branch": "codex/visioncore-acceptance-gates",
+      "dirty": true
+    },
+    "report_path": "benchmark/results/cutover/20261208_visioncore_cutover_orchestration.json"
+  },
+  "checks": [
+    {
+      "name": "comparison_consistent",
+      "passed": true,
+      "status": "pass",
+      "actual": {
+        "consistent": true,
+        "frames_compared": 240
+      },
+      "threshold": null
+    },
+    {
+      "name": "frame_accounting",
+      "passed": true,
+      "status": "pass",
+      "actual": {
+        "legacy": {
+          "submitted": 240,
+          "processed": 240,
+          "hit": 120,
+          "skipped": 120,
+          "valid": true
+        },
+        "pipeline": {
+          "submitted": 240,
+          "processed": 240,
+          "hit": 120,
+          "skipped": 120,
+          "valid": true
+        }
+      },
+      "threshold": null
+    },
+    {
+      "name": "pipeline_mode_and_fallback",
+      "passed": true,
+      "status": "pass",
+      "actual": {
+        "legacy_enabled": false,
+        "pipeline_enabled": true,
+        "pipeline_fallback_count": 0
+      },
+      "threshold": 0
+    },
+    {
+      "name": "fps_regression",
+      "passed": false,
+      "status": "fail",
+      "actual": {
+        "legacy_fps": 384.0,
+        "pipeline_fps": 349.34497816599065
+      },
+      "threshold": {
+        "pipeline_min_fps": 364.79999999999995,
+        "max_regression": 0.05
+      }
+    },
+    {
+      "name": "p95_latency_regression",
+      "passed": false,
+      "status": "fail",
+      "actual": {
+        "legacy_p95_s": 0.0027122550010062695,
+        "pipeline_p95_s": 0.004851154999960272
+      },
+      "threshold": {
+        "pipeline_max_p95_s": 0.0029834805011068966,
+        "max_regression": 0.1
+      }
+    },
+    {
+      "name": "memory_growth_legacy",
+      "passed": true,
+      "status": "pass",
+      "actual": {
+        "start_rss_bytes": 620609536,
+        "end_rss_bytes": 620740608,
+        "growth": 0.0002111988172866232,
+        "scope": "psutil_process_rss"
+      },
+      "threshold": {
+        "max_growth": 0.1,
+        "require_memory": true
+      }
+    },
+    {
+      "name": "memory_growth_pipeline",
+      "passed": true,
+      "status": "pass",
+      "actual": {
+        "start_rss_bytes": 622362624,
+        "end_rss_bytes": 622432256,
+        "growth": 0.00011188332543568683,
+        "scope": "psutil_process_rss"
+      },
+      "threshold": {
+        "max_growth": 0.1,
+        "require_memory": true
+      }
+    },
+    {
+      "name": "minimum_duration",
+      "passed": true,
+      "status": "pass",
+      "actual": {
+        "legacy_s": 0.625,
+        "pipeline_s": 0.6869999999998981
+      },
+      "threshold": {
+        "min_duration_s": 0.0
+      }
+    }
+  ]
+}

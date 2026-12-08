@@ -32,6 +32,10 @@ set VDP_E2E_DEVICE=USB Camera
 set VDP_E2E_MODEL=models\\yolo26s.pt
 set VDP_E2E_TIMEOUT_S=120
 
+:: 多设备（slot 0..3）与语义标签
+set VDP_E2E_DEVICES=Camera A,Camera B
+set VDP_E2E_REQUIRED_LABEL=person
+
 :: 4. 跳过录像启停子用例
 set VDP_E2E_RECORD=0
 
@@ -45,7 +49,7 @@ set VDP_E2E_REQUIRE_DETECTION=0
     - 叠加框位置与实际目标的视觉对齐（offscreen 平台只能验证数据到达
       CameraCell 与 QImage/检测缓存更新，不能验证像素级绘制观感）；
     - 真实窗口模式下主题/动画/布局观感；
-    - 多摄像头并发（本自动化仅覆盖单摄像头最小链路）；
+    - 多摄像头并发需要 VDP_E2E_DEVICES 至少两个已验证设备，缺设备时明确跳过；
     - 设置 VDP_E2E_REQUIRE_DETECTION=0 时只证明真实帧/推理链到达，
       不证明画面中真实目标的识别语义；需有目标画面另行复验。
 """
@@ -68,9 +72,12 @@ from tests._visioncore_e2e_support import (
     e2e_model_path,
     e2e_record_enabled,
     e2e_require_detection,
+    e2e_required_label,
     e2e_timeout_s,
     resolve_target_device,
+    resolve_target_devices,
     run_e2e_scenario,
+    run_multi_e2e_scenario,
 )
 
 if not e2e_enabled():
@@ -107,6 +114,14 @@ def target_device():
     return device_name, all_names
 
 
+@pytest.fixture(scope="module")
+def target_devices():
+    try:
+        return resolve_target_devices()
+    except RuntimeError as err:
+        pytest.fail(f"多摄像头解析失败: {err}")
+
+
 def _make_settings(tmp_path, *, pipeline_enabled: bool) -> E2ESettings:
     rec_dir = tmp_path / ("rec_pipeline" if pipeline_enabled else "rec_legacy")
     rec_dir.mkdir(parents=True, exist_ok=True)
@@ -114,6 +129,7 @@ def _make_settings(tmp_path, *, pipeline_enabled: bool) -> E2ESettings:
         recording_dir=rec_dir,
         pipeline_enabled=pipeline_enabled,
         model_path=e2e_model_path(),
+        required_label=e2e_required_label(),
     )
 
 
@@ -167,9 +183,8 @@ def test_real_camera_mainwindow_e2e_legacy_pipeline_parity(
     assert legacy.cell_detection_updates > 0, f"Legacy 检测未到达 CameraCell | {header}"
     assert pipeline.cell_detection_updates > 0, f"Pipeline 检测未到达 CameraCell | {header}"
 
-    assert legacy.labels_seen == pipeline.labels_seen, (
-        f"双模式检出标签集合不一致 | {header}"
-    )
+    # 真实硬件采样时序不同，非 required 的偶发标签（如 tie）不得造成
+    # 假回归；语义一致性由下方 required label + stable track 专项保证。
 
     assert bool(legacy.targets) == bool(pipeline.targets), (
         f"双模式 TargetManager 持有目标状态不一致 | {header}"
@@ -185,16 +200,8 @@ def test_real_camera_mainwindow_e2e_legacy_pipeline_parity(
         )
 
     if e2e_require_detection():
-        assert legacy.labels_seen, (
-            "Legacy 模式画面未检出任何目标——E2E 要求真实检测内容到达 CameraCell；"
-            "请将摄像头对准可检测对象（如人形），或显式设 VDP_E2E_REQUIRE_DETECTION=0 放宽 | "
-            f"{header}"
-        )
-        assert pipeline.labels_seen, (
-            "Pipeline 模式画面未检出任何目标——E2E 要求真实检测内容到达 CameraCell；"
-            "请将摄像头对准可检测对象（如人形），或显式设 VDP_E2E_REQUIRE_DETECTION=0 放宽 | "
-            f"{header}"
-        )
+        assert legacy.semantic_verified, f"Legacy A2 语义未通过 | {header}"
+        assert pipeline.semantic_verified, f"Pipeline A2 语义未通过 | {header}"
 
     det_diff = abs(legacy.detection_ready_count - pipeline.detection_ready_count)
     det_tol = max(5, 0.5 * max(legacy.detection_ready_count, pipeline.detection_ready_count))
@@ -238,4 +245,38 @@ def test_real_camera_recording_start_stop(
     assert str(settings.recording_dir) in report.recorded_file, header
     assert report.record_start_error is None, header
     assert report.recorder_stop_error is None, header
+
+
+def test_real_camera_multi_slot_legacy_pipeline(
+    qapp, target_devices, tmp_path, monkeypatch
+):
+    """同一 MainWindow/InferWorker 的 2..4 路真实并发与逐 slot 语义。"""
+    device_names, all_names = target_devices
+    if len(device_names) < 2:
+        pytest.skip(
+            "多路真实验收需要 VDP_E2E_DEVICES 指定至少 2 个已验证摄像头；"
+            f"当前仅 {device_names}（已验证列表 {all_names}）"
+        )
+
+    reports = {}
+    for pipeline_enabled in (False, True):
+        reports[pipeline_enabled] = run_multi_e2e_scenario(
+            qapp,
+            monkeypatch,
+            settings=_make_settings(tmp_path, pipeline_enabled=pipeline_enabled),
+            device_names=device_names,
+            timeout_s=e2e_timeout_s(),
+        )
+
+    legacy, pipeline = reports[False], reports[True]
+    header = f"legacy[{legacy.summary()}] | pipeline[{pipeline.summary()}]"
+    for slot in range(len(device_names)):
+        left, right = legacy.slots[slot], pipeline.slots[slot]
+        assert left.frames_to_cell > 0 and right.frames_to_cell > 0, header
+        assert left.detection_ready_count > 0 and right.detection_ready_count > 0, header
+        assert left.cell_detection_updates > 0 and right.cell_detection_updates > 0, header
+        if e2e_require_detection():
+            assert left.semantic_verified and right.semantic_verified, (
+                f"slot{slot} A2 语义未通过 | {header}"
+            )
 

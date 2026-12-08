@@ -34,10 +34,10 @@ JSON 中 ``measurement.scope == "orchestration"`` 明确标注这一点；
     venv\Scripts\python.exe benchmark\benchmark_visioncore_cutover.py \
         --compact --frames 120
 
-输出 JSON schema（schema_version "1.2"）
+输出 JSON schema（schema_version "1.3"）
 =======================================
 {
-  "schema_version": "1.2",
+  "schema_version": "1.3",
   "git":     {"revision", "short", "branch", "dirty"},
   "config":  {"frames", "slots", "stride", "warmup", "duration_s",
               "seed", "real_model", "inference_stub", "tag", "compact"},
@@ -48,6 +48,8 @@ JSON 中 ``measurement.scope == "orchestration"`` 明确标注这一点；
       "frames_submitted", "frames_processed", "frames_hit",
       "frames_skipped", "frames_rejected", "wall_time_s", "fps",
       "latency_s": {"count", "mean", "p50", "p95", "p99", "min", "max"},
+      "memory": {"start_rss_bytes", "end_rss_bytes", "peak_rss_bytes",
+                 "delta_rss_bytes", "sample_count", "scope", "note"},
       "snapshot": {"per_frame": [{"slot", "det_count", "geometry": [[x1,y1,x2,y2], ...]}]}
                     # compact=true 时省略 per_frame，仅留元数据（comparison 不受影响）
     }
@@ -76,6 +78,8 @@ frame_id（1 起），``frame_id % stride == 0`` 为命中帧（真正跑推理�
 soak 模式下 FPS 与帧数仍使用全量；时延百分位使用固定种子的有界蓄水池
 样本，几何一致性只比较固定长度前缀。JSON 分别记录 population_count、
 sample_size、captured_frames/total_frames 与 truncated，不把采样冒充全量。
+每模式另记录测量窗 RSS start/end/peak/delta；peak 是窗口采样峰值，不是
+进程历史峰值。内存趋势只用于门槛证据，不等于泄漏证明。
 """
 from __future__ import annotations
 
@@ -99,7 +103,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-SCHEMA_VERSION = "1.2"
+SCHEMA_VERSION = "1.3"
 
 # 与 tests/test_file_source_replay_integration.py 相同的高对比几何参数
 # （IoU 匹配稳定、track 不分裂，且已在真实帧对拍中验证可检出）。
@@ -233,6 +237,83 @@ def git_info(repo: Path = ROOT) -> dict:
     }
 
 
+def process_rss() -> tuple[int | None, str]:
+    """返回当前进程 RSS（bytes）与测量范围；不可用时返回 (None, scope)。"""
+    try:
+        import psutil
+
+        return int(psutil.Process().memory_info().rss), "psutil_process_rss"
+    except ImportError:
+        if sys.platform == "win32":
+            # 不伪造 Windows 内存数据；--require-memory 会据此拒绝签收。
+            return None, "psutil_unavailable"
+    try:
+        with open("/proc/self/statm", encoding="utf-8") as statm:
+            resident_pages = int(statm.read().split()[1])
+        return resident_pages * 4096, "linux_proc_statm"
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        import resource
+
+        value = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+        if sys.platform == "darwin":
+            return value, "macos_ru_maxrss_fallback"
+        return value * 1024, "unix_ru_maxrss_fallback"
+    except (ImportError, OSError, ValueError):
+        return None, "unavailable"
+
+
+class ProcessMemoryTracker:
+    """测量窗内有界 RSS 采样；peak 是窗口采样峰值，不是进程历史峰值。"""
+
+    def __init__(self) -> None:
+        self.start: int | None = None
+        self.end: int | None = None
+        self.peak: int | None = None
+        self.sample_count = 0
+        self.scope = "unavailable"
+        self._last_sample = 0.0
+
+    def sample(self, *, force: bool = False) -> None:
+        now = time.monotonic()
+        if not force and now - self._last_sample < 0.25:
+            return
+        value, scope = process_rss()
+        if value is None:
+            self.scope = scope
+            return
+        if self.start is None:
+            self.start = value
+        self.end = value
+        self.peak = value if self.peak is None else max(self.peak, value)
+        self.scope = scope
+        self.sample_count += 1
+        self._last_sample = now
+
+    def reset_baseline(self) -> None:
+        """warmup 后将当前 RSS 设为测量基线，排除模型首次加载成本。"""
+        self.start = self.end
+        self.peak = self.end
+
+    def report(self) -> dict:
+        delta = (
+            self.end - self.start
+            if self.start is not None and self.end is not None
+            else None
+        )
+        return {
+            "start_rss_bytes": self.start,
+            "end_rss_bytes": self.end,
+            "peak_rss_bytes": self.peak,
+            "delta_rss_bytes": delta,
+            "sample_count": self.sample_count,
+            "scope": self.scope,
+            "baseline": "post_warmup",
+            "note": "同进程 warmup 后测量窗 RSS 趋势；不等于内存泄漏证明。",
+        }
+
+
 # ---------------------------------------------------------------------------
 # 确定性合成帧
 # ---------------------------------------------------------------------------
@@ -343,6 +424,8 @@ def run_mode(mode: str, cfg: BenchmarkConfig, paths: dict[int, Path],
     worker.set_pipeline_enabled(pipeline_enabled)
     # 基准必须测声明的模式，不能在中途自动回退后仍把 Legacy 数字标成 Pipeline。
     worker.set_pipeline_auto_fallback(False)
+    memory = ProcessMemoryTracker()
+    memory.sample(force=True)
 
     latencies: list[float] = []           # 全量或有界蓄水池时延样本（秒）
     snapshots: list[dict] = []            # 全量或有界前缀几何快照
@@ -430,6 +513,7 @@ def run_mode(mode: str, cfg: BenchmarkConfig, paths: dict[int, Path],
             f"[{mode}] slot{slot} 第 {counters['attempts']} 次提交"
             f"（frame_id={fid}）未在超时内产出信号"
         )
+        memory.sample()
 
     wall0 = wall1 = 0.0
     try:
@@ -452,6 +536,8 @@ def run_mode(mode: str, cfg: BenchmarkConfig, paths: dict[int, Path],
         for _ in range(cfg.warmup):
             for slot in slot_ids:
                 _submit(slot)
+        memory.sample(force=True)
+        memory.reset_baseline()
 
         # ---- 测量窗（warmup 后逐 slot 相位计数随 measuring 开启自然生效，
         #      无需再重置全局 submitted）
@@ -468,6 +554,7 @@ def run_mode(mode: str, cfg: BenchmarkConfig, paths: dict[int, Path],
                     _submit(slot)
         # 等测量窗最后一帧的信号全部落账（_submit 已逐帧有界等待）
         wall1 = time.monotonic()
+        memory.sample(force=True)
     finally:
         measuring["active"] = False
         try:
@@ -509,6 +596,7 @@ def run_mode(mode: str, cfg: BenchmarkConfig, paths: dict[int, Path],
         "wall_time_s": wall_s,
         "fps": (processed / wall_s) if wall_s > 0 and processed else 0.0,
         "latency_s": latency,
+        "memory": memory.report(),
         "snapshot": {
             "per_frame": snapshots,
             "strategy": "prefix" if soak else "all",

@@ -1,9 +1,9 @@
 {
-  "schema_version": "1.2",
+  "schema_version": "1.3",
   "git": {
-    "revision": "8ce8b5cab56ecfc5ca9ff9c55db94ec90fa9b7e1",
-    "short": "8ce8b5ca",
-    "branch": "codex/visioncore-cutover-readiness",
+    "revision": "b91cebc7cc01e79e8500474012e11b88acfeb6ec",
+    "short": "b91cebc7",
+    "branch": "codex/visioncore-acceptance-gates",
     "dirty": true
   },
   "config": {
@@ -15,7 +15,7 @@
     "seed": 20261208,
     "real_model": null,
     "inference_stub": true,
-    "tag": "local-cutover-orchestration-compact",
+    "tag": "acceptance-orchestration-memory",
     "compact": true
   },
   "measurement": {
@@ -40,12 +40,22 @@
       "fps": 384.0,
       "latency_s": {
         "count": 240,
-        "mean": 0.0025341491667632,
-        "p50": 0.002484750000803615,
-        "p95": 0.002814574999956676,
-        "p99": 0.005067897000972145,
-        "min": 0.0020361999995657243,
-        "max": 0.005667699999321485
+        "mean": 0.00246719500000836,
+        "p50": 0.002461599999151076,
+        "p95": 0.0027122550010062695,
+        "p99": 0.004606896000859699,
+        "min": 0.0020791999995708466,
+        "max": 0.004909799999950337
+      },
+      "memory": {
+        "start_rss_bytes": 620609536,
+        "end_rss_bytes": 620740608,
+        "peak_rss_bytes": 620740608,
+        "delta_rss_bytes": 131072,
+        "sample_count": 5,
+        "scope": "psutil_process_rss",
+        "baseline": "post_warmup",
+        "note": "同进程 warmup 后测量窗 RSS 趋势；不等于内存泄漏证明。"
       },
       "snapshot": {
         "strategy": "all",
@@ -64,16 +74,26 @@
       "frames_hit": 120,
       "frames_skipped": 120,
       "frames_rejected": 0,
-      "wall_time_s": 0.625,
-      "fps": 384.0,
+      "wall_time_s": 0.6869999999998981,
+      "fps": 349.34497816599065,
       "latency_s": {
         "count": 240,
-        "mean": 0.002534353750017241,
-        "p50": 0.0024763500005064998,
-        "p95": 0.0028951100006452167,
-        "p99": 0.004815068999541835,
-        "min": 0.0020220999995217426,
-        "max": 0.005219399999987218
+        "mean": 0.002699148749934466,
+        "p50": 0.002487799999471463,
+        "p95": 0.004851154999960272,
+        "p99": 0.005106458000373094,
+        "min": 0.0004305000002204906,
+        "max": 0.005203799999435432
+      },
+      "memory": {
+        "start_rss_bytes": 622362624,
+        "end_rss_bytes": 622432256,
+        "peak_rss_bytes": 622432256,
+        "delta_rss_bytes": 69632,
+        "sample_count": 5,
+        "scope": "psutil_process_rss",
+        "baseline": "post_warmup",
+        "note": "同进程 warmup 后测量窗 RSS 趋势；不等于内存泄漏证明。"
       },
       "snapshot": {
         "strategy": "all",

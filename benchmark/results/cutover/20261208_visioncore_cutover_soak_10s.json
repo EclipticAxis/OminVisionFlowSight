@@ -1,9 +1,9 @@
 {
-  "schema_version": "1.2",
+  "schema_version": "1.3",
   "git": {
-    "revision": "8ce8b5cab56ecfc5ca9ff9c55db94ec90fa9b7e1",
-    "short": "8ce8b5ca",
-    "branch": "codex/visioncore-cutover-readiness",
+    "revision": "b91cebc7cc01e79e8500474012e11b88acfeb6ec",
+    "short": "b91cebc7",
+    "branch": "codex/visioncore-acceptance-gates",
     "dirty": true
   },
   "config": {
@@ -15,7 +15,7 @@
     "seed": 20261208,
     "real_model": null,
     "inference_stub": true,
-    "tag": "local-cutover-orchestration-soak-10s-compact",
+    "tag": "acceptance-soak-memory-10s",
     "compact": true
   },
   "measurement": {
@@ -32,29 +32,39 @@
       "mode": "legacy",
       "pipeline_enabled": false,
       "pipeline_fallback_count": 0,
-      "frames_submitted": 3836,
-      "frames_processed": 3836,
-      "frames_hit": 1920,
-      "frames_skipped": 1916,
+      "frames_submitted": 3356,
+      "frames_processed": 3356,
+      "frames_hit": 1680,
+      "frames_skipped": 1676,
       "frames_rejected": 0,
       "wall_time_s": 10.0,
-      "fps": 383.6,
+      "fps": 335.6,
       "latency_s": {
-        "count": 3836,
-        "mean": 0.002536264702825856,
-        "p50": 0.0024802500001896988,
-        "p95": 0.0028220250005688285,
-        "p99": 0.005082360000687914,
-        "min": 0.0020230000009178184,
-        "max": 0.0057434000009379815,
+        "count": 3356,
+        "mean": 0.0028696752979662263,
+        "p50": 0.0025089000009757,
+        "p95": 0.005128125000737782,
+        "p99": 0.005535684999995279,
+        "min": 0.00042129999928874895,
+        "max": 0.0069447999994736165,
         "sampling": "deterministic_reservoir",
-        "sample_size": 3836,
-        "population_count": 3836
+        "sample_size": 3356,
+        "population_count": 3356
+      },
+      "memory": {
+        "start_rss_bytes": 616099840,
+        "end_rss_bytes": 617070592,
+        "peak_rss_bytes": 617070592,
+        "delta_rss_bytes": 970752,
+        "sample_count": 43,
+        "scope": "psutil_process_rss",
+        "baseline": "post_warmup",
+        "note": "同进程 warmup 后测量窗 RSS 趋势；不等于内存泄漏证明。"
       },
       "snapshot": {
         "strategy": "prefix",
         "captured_frames": 1024,
-        "total_frames": 3836,
+        "total_frames": 3356,
         "truncated": true,
         "per_frame_omitted": true
       }
@@ -63,29 +73,39 @@
       "mode": "pipeline",
       "pipeline_enabled": true,
       "pipeline_fallback_count": 0,
-      "frames_submitted": 3776,
-      "frames_processed": 3776,
-      "frames_hit": 1888,
-      "frames_skipped": 1888,
+      "frames_submitted": 3260,
+      "frames_processed": 3260,
+      "frames_hit": 1632,
+      "frames_skipped": 1628,
       "frames_rejected": 0,
       "wall_time_s": 10.0,
-      "fps": 377.6,
+      "fps": 326.0,
       "latency_s": {
-        "count": 3776,
-        "mean": 0.0025809392743392978,
-        "p50": 0.0024795500003165216,
-        "p95": 0.0037999249993845297,
-        "p99": 0.005173474999537575,
-        "min": 0.00042039999971166253,
-        "max": 0.006491000000096392,
+        "count": 3260,
+        "mean": 0.0029630506441821894,
+        "p50": 0.0025226500001735985,
+        "p95": 0.0051875550000659125,
+        "p99": 0.005549509000811665,
+        "min": 0.0020334000000730157,
+        "max": 0.007141000000046915,
         "sampling": "deterministic_reservoir",
-        "sample_size": 3776,
-        "population_count": 3776
+        "sample_size": 3260,
+        "population_count": 3260
+      },
+      "memory": {
+        "start_rss_bytes": 618061824,
+        "end_rss_bytes": 619319296,
+        "peak_rss_bytes": 619319296,
+        "delta_rss_bytes": 1257472,
+        "sample_count": 43,
+        "scope": "psutil_process_rss",
+        "baseline": "post_warmup",
+        "note": "同进程 warmup 后测量窗 RSS 趋势；不等于内存泄漏证明。"
       },
       "snapshot": {
         "strategy": "prefix",
         "captured_frames": 1024,
-        "total_frames": 3776,
+        "total_frames": 3260,
         "truncated": true,
         "per_frame_omitted": true
       }
@@ -100,7 +120,7 @@
     "max_position_delta": 0.0,
     "position_tolerance": 0.05,
     "notes": [
-      "两模式总信号帧数不同 legacy=3836 pipeline=3776，几何快照只对比重叠前缀 1024 帧"
+      "两模式总信号帧数不同 legacy=3356 pipeline=3260，几何快照只对比重叠前缀 1024 帧"
     ]
   }
 }
