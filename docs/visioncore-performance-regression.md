@@ -2,7 +2,7 @@
 
 > **版本**：0.1.0（2026-12-08）
 > **范围**：`benchmark/benchmark_visioncore_cutover.py`、`benchmark/check_visioncore_cutover.py`、重复 A/B 与分阶段耗时测试、性能验收 CI
-> **状态**：本地 `codex/visioncore-performance-regression` 分支实施中；未合入 main；默认仍为 Legacy
+> **状态**：本地 `codex/visioncore-performance-regression` 分支验证完成；未合入 main；默认仍为 Legacy
 
 ---
 
@@ -83,3 +83,19 @@ mean/p50/p95/p99/min/max。包装只用于测量，不改变 Stage 顺序、异�
 表示；`tests/test_pipeline.py` 新增“默认级别零 summary 调用”契约。该改动
 减少无效日志开销，但不改变 Stage 顺序、异常或输出，且不能单独作为性能
 问题已解决的证据。
+
+## 7. 最终 5 次干净提交验收
+
+在被测提交 `7d21049` 的干净工作区执行 5 次独立 A/B，每次 4 slot × 60 帧：
+
+- **gate 通过**：schema、逐次功能/provenance/内存/样本检查、FPS/p95 中位数
+  全部通过，`expected_revision=7d21049`；
+- FPS 中位数：Legacy 597.95，Pipeline 581.75，下降约 **2.71%**；
+- p95 中位数：Legacy 2.470ms，Pipeline 2.495ms，增幅约 **1.00%**；
+- 最大 RSS 增长率：Legacy 约 0.075%，Pipeline 约 0.020%；
+- 共享后处理 p50：Legacy 0.418ms，Pipeline 0.408ms；`detect/track/targets/events`
+  仍为微秒到几十微秒级。
+
+因此当前证据支持“Pipeline 有小幅适配开销，但处于既定预算内”，不再支持
+“稳定、大幅编排回归”。剩余 dict↔core 转换成本应在后续 InferWorker 所有权
+迁移中继续收敛，而不是在本阶段为追求数字做高风险重写。
