@@ -1,0 +1,215 @@
+{
+  "schema_version": "1.1",
+  "git": {
+    "revision": "7023e8baa1da85dc29b64e9628af64045162ef44",
+    "short": "7023e8ba",
+    "branch": "codex/visioncore-cutover-readiness",
+    "dirty": true
+  },
+  "config": {
+    "frames": 5,
+    "slots": 1,
+    "stride": 1,
+    "warmup": 1,
+    "duration_s": null,
+    "seed": 20261208,
+    "real_model": "models/yolo26n.pt",
+    "inference_stub": false,
+    "tag": "local-cutover-yolo26n-cpu"
+  },
+  "measurement": {
+    "scope": "model_inference",
+    "notes": [
+      "帧时延口径：submit_core_frame 前的 perf_counter → detection_ready 回调内的 perf_counter，含提交锁、队列等待、处理与跨线程信号投递。",
+      "inference_stub=false：使用真实模型 models/yolo26n.pt，数字包含当前硬件上的完整推理耗时；跨硬件/跨后端不可直接比较，本工具不声称 GPU 结论。"
+    ]
+  },
+  "modes": {
+    "legacy": {
+      "mode": "legacy",
+      "pipeline_enabled": false,
+      "pipeline_fallback_count": 0,
+      "frames_submitted": 5,
+      "frames_processed": 5,
+      "frames_hit": 5,
+      "frames_skipped": 0,
+      "wall_time_s": 0.07799999999951979,
+      "fps": 64.10256410295875,
+      "latency_s": {
+        "count": 5,
+        "mean": 0.014463639999848964,
+        "p50": 0.014908500000274216,
+        "p95": 0.017334219999611378,
+        "p99": 0.01781148399968515,
+        "min": 0.012099300000045332,
+        "max": 0.017930799999703595
+      },
+      "snapshot": {
+        "per_frame": [
+          {
+            "slot": 0,
+            "det_count": 1,
+            "geometry": [
+              [
+                0.1077126159901931,
+                0.2593084189824969,
+                0.3858376082304482,
+                0.5468084261796184
+              ]
+            ]
+          },
+          {
+            "slot": 0,
+            "det_count": 1,
+            "geometry": [
+              [
+                0.13378611650604835,
+                0.2766907523647186,
+                0.4119111165168126,
+                0.564190744315837
+              ]
+            ]
+          },
+          {
+            "slot": 0,
+            "det_count": 1,
+            "geometry": [
+              [
+                0.16249090612671693,
+                0.2958272773170927,
+                0.44061591093313685,
+                0.5833272511142042
+              ]
+            ]
+          },
+          {
+            "slot": 0,
+            "det_count": 1,
+            "geometry": [
+              [
+                0.19017850621343657,
+                0.3142856754090685,
+                0.4683035190189175,
+                0.6017856627121198
+              ]
+            ]
+          },
+          {
+            "slot": 0,
+            "det_count": 1,
+            "geometry": [
+              [
+                0.21681300571601098,
+                0.33204200912908927,
+                0.49493801200850607,
+                0.6195420080083684
+              ]
+            ]
+          }
+        ],
+        "strategy": "all",
+        "captured_frames": 5,
+        "total_frames": 5,
+        "truncated": false
+      }
+    },
+    "pipeline": {
+      "mode": "pipeline",
+      "pipeline_enabled": true,
+      "pipeline_fallback_count": 0,
+      "frames_submitted": 5,
+      "frames_processed": 5,
+      "frames_hit": 5,
+      "frames_skipped": 0,
+      "wall_time_s": 0.09400000000005093,
+      "fps": 53.191489361673305,
+      "latency_s": {
+        "count": 5,
+        "mean": 0.01647769999981392,
+        "p50": 0.015605999999934284,
+        "p95": 0.021341299999767215,
+        "p99": 0.022221699999790873,
+        "min": 0.012629099999685423,
+        "max": 0.022441799999796785
+      },
+      "snapshot": {
+        "per_frame": [
+          {
+            "slot": 0,
+            "det_count": 1,
+            "geometry": [
+              [
+                0.1077126159901931,
+                0.2593084189824969,
+                0.3858376082304482,
+                0.5468084261796184
+              ]
+            ]
+          },
+          {
+            "slot": 0,
+            "det_count": 1,
+            "geometry": [
+              [
+                0.13378611650604835,
+                0.2766907523647186,
+                0.4119111165168126,
+                0.564190744315837
+              ]
+            ]
+          },
+          {
+            "slot": 0,
+            "det_count": 1,
+            "geometry": [
+              [
+                0.16249090612671693,
+                0.2958272773170927,
+                0.44061591093313685,
+                0.5833272511142042
+              ]
+            ]
+          },
+          {
+            "slot": 0,
+            "det_count": 1,
+            "geometry": [
+              [
+                0.19017850621343657,
+                0.3142856754090685,
+                0.4683035190189175,
+                0.6017856627121198
+              ]
+            ]
+          },
+          {
+            "slot": 0,
+            "det_count": 1,
+            "geometry": [
+              [
+                0.21681300571601098,
+                0.33204200912908927,
+                0.49493801200850607,
+                0.6195420080083684
+              ]
+            ]
+          }
+        ],
+        "strategy": "all",
+        "captured_frames": 5,
+        "total_frames": 5,
+        "truncated": false
+      }
+    }
+  },
+  "comparison": {
+    "ran_both": true,
+    "frames_compared": 5,
+    "lengths_matched": true,
+    "consistent": true,
+    "mismatch_frames": 0,
+    "max_position_delta": 0.0,
+    "position_tolerance": 0.05,
+    "notes": []
+  }
+}

@@ -1,0 +1,322 @@
+"""VisionCore 接管基准（benchmark/benchmark_visioncore_cutover.py）单元测试。
+
+覆盖：
+  - 指标纯函数：百分位 / 帧时延统计（p50/p95/p99、空输入占位）；
+  - 配置校验（slots / stride / warmup / duration 非法值）；
+  - JSON schema 顶层结构、config/measurement/git 字段类型；
+  - 双模式真实小回放（FileFrameSource → CaptureStage → submit_core_frame
+    → 真实 run 循环，YOLO 桩化、矩形检测真实）：
+      * 双模式都产出信号帧，processed == submitted；
+      * stride 相位：frames_hit / frames_skipped 计数正确；
+      * warmup 帧不计入时延统计；
+      * 确定性输入 → 双模式检测一致（consistent=true，几何零差异）；
+      * measurement.scope="orchestration" 明确标注非模型推理；
+  - soak 短时长模式（duration 模式循环回放到时长截止）；
+  - CLI main()：--output 落盘 JSON 可被重新加载并过 schema。
+
+不依赖摄像头 / GPU / 真实模型文件（YOLO 主推理桩化为返回 []）。
+
+运行: venv/Scripts/python.exe -m pytest tests/test_visioncore_cutover_benchmark.py
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from benchmark import benchmark_visioncore_cutover as bvc  # noqa: E402
+
+
+# ---------------------------------------------------------------------------
+# fixtures
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def qapp():
+    from PyQt6.QtWidgets import QApplication
+
+    app = QApplication.instance()
+    return app if app is not None else QApplication([])
+
+
+@pytest.fixture(scope="module")
+def report_small(qapp, tmp_path_factory):
+    """一次完整的双模式小回放（2 slot x 8 帧，stride=2，warmup=2）。"""
+    cfg = bvc.BenchmarkConfig(frames=8, slots=2, stride=2, warmup=2)
+    workdir = tmp_path_factory.mktemp("bench_small")
+    return bvc.run_benchmark(cfg, workdir=workdir)
+
+
+# ---------------------------------------------------------------------------
+# 指标纯函数
+# ---------------------------------------------------------------------------
+
+def test_percentile_known_values():
+    data = [float(i) for i in range(1, 101)]  # 1..100
+    assert bvc._percentile(data, 50) == pytest.approx(50.5)
+    assert bvc._percentile(data, 95) == pytest.approx(95.05)
+    assert bvc._percentile(data, 99) == pytest.approx(99.01)
+    assert bvc._percentile(data, 0) == pytest.approx(1.0)
+    assert bvc._percentile(data, 100) == pytest.approx(100.0)
+
+
+def test_percentile_single_element():
+    assert bvc._percentile([0.42], 99) == pytest.approx(0.42)
+
+
+def test_percentile_empty_raises():
+    with pytest.raises(ValueError):
+        bvc._percentile([], 50)
+
+
+def test_latency_stats_metrics():
+    # 100 帧时延：1..100 ms → 已知 p50/p95/p99
+    lat = [i / 1000.0 for i in range(1, 101)]
+    stats = bvc.latency_stats(lat)
+    assert stats["count"] == 100
+    assert stats["mean"] == pytest.approx(0.0505)
+    assert stats["p50"] == pytest.approx(0.0505)
+    assert stats["p95"] == pytest.approx(0.09505)
+    assert stats["p99"] == pytest.approx(0.09901)
+    assert stats["min"] == pytest.approx(0.001)
+    assert stats["max"] == pytest.approx(0.100)
+
+
+def test_latency_stats_empty_is_placeholder():
+    stats = bvc.latency_stats([])
+    assert stats["count"] == 0
+    assert stats["p50"] is None and stats["mean"] is None
+
+
+def test_reservoir_is_bounded_and_deterministic():
+    import random
+
+    left, right = [], []
+    rng_left, rng_right = random.Random(7), random.Random(7)
+    for population in range(1, 101):
+        bvc._append_reservoir(left, population / 1000, population, rng_left, 8)
+        bvc._append_reservoir(right, population / 1000, population, rng_right, 8)
+    assert len(left) == len(right) == 8
+    assert left == right
+
+
+# ---------------------------------------------------------------------------
+# 配置校验
+# ---------------------------------------------------------------------------
+
+def test_config_validate_rejects_bad_values():
+    with pytest.raises(ValueError):
+        bvc.BenchmarkConfig(slots=0).validate()
+    with pytest.raises(ValueError):
+        bvc.BenchmarkConfig(slots=5).validate()
+    with pytest.raises(ValueError):
+        bvc.BenchmarkConfig(stride=0).validate()
+    with pytest.raises(ValueError):
+        bvc.BenchmarkConfig(warmup=-1).validate()
+    with pytest.raises(ValueError):
+        bvc.BenchmarkConfig(duration_s=0.0).validate()
+
+
+def test_config_defaults_are_valid():
+    bvc.BenchmarkConfig().validate()
+
+
+# ---------------------------------------------------------------------------
+# JSON schema 结构
+# ---------------------------------------------------------------------------
+
+REQUIRED_TOP = {"schema_version", "git", "config", "measurement",
+                "modes", "comparison"}
+
+
+def _check_mode_block(m: dict):
+    required = {"mode", "pipeline_enabled", "frames_submitted",
+                "frames_processed", "frames_hit", "frames_skipped",
+                "wall_time_s", "fps", "latency_s", "snapshot"}
+    assert required <= set(m)
+    lat = m["latency_s"]
+    assert {"count", "mean", "p50", "p95", "p99", "min", "max"} <= set(lat)
+    assert m["wall_time_s"] > 0
+    assert m["fps"] > 0
+    assert len(m["snapshot"]["per_frame"]) == m["frames_processed"]
+
+
+def test_report_top_level_schema(report_small):
+    assert REQUIRED_TOP <= set(report_small)
+    assert report_small["schema_version"] == bvc.SCHEMA_VERSION
+    git = report_small["git"]
+    assert isinstance(git["revision"], str) and len(git["revision"]) >= 7
+    assert isinstance(git["branch"], str) and git["branch"]
+    cfg = report_small["config"]
+    assert cfg["inference_stub"] is True and cfg["real_model"] is None
+    assert cfg["slots"] == 2 and cfg["stride"] == 2 and cfg["warmup"] == 2
+    # 明确报告测量编排开销而非模型推理
+    assert report_small["measurement"]["scope"] == "orchestration"
+    assert any("编排开销" in n for n in report_small["measurement"]["notes"])
+
+
+def test_report_mode_blocks_schema(report_small):
+    for mode in ("legacy", "pipeline"):
+        assert mode in report_small["modes"]
+        _check_mode_block(report_small["modes"][mode])
+    assert report_small["modes"]["legacy"]["pipeline_enabled"] is False
+    assert report_small["modes"]["pipeline"]["pipeline_enabled"] is True
+    assert report_small["modes"]["pipeline"]["pipeline_fallback_count"] == 0
+
+
+def test_benchmark_restores_inferworker_class_patches(qapp, tmp_path):
+    from ai.inference import InferWorker
+
+    original_init = InferWorker._initialize_backend
+    original_warmup = InferWorker._warmup
+    cfg = bvc.BenchmarkConfig(frames=2, slots=1, stride=1, warmup=1)
+    bvc.run_benchmark(cfg, workdir=tmp_path)
+    assert InferWorker._initialize_backend is original_init
+    assert InferWorker._warmup is original_warmup
+
+
+# ---------------------------------------------------------------------------
+# 双模式回放行为
+# ---------------------------------------------------------------------------
+
+def test_both_modes_process_every_submitted_frame(report_small):
+    for mode in ("legacy", "pipeline"):
+        m = report_small["modes"][mode]
+        assert m["frames_processed"] == m["frames_submitted"] > 0
+
+
+def test_stride_phase_hit_skip_counts(report_small):
+    # 每 slot 提交 frames=8 帧，stride=2，相位 1 起：偶数相位命中 → 4 中 4 跳
+    for mode in ("legacy", "pipeline"):
+        m = report_small["modes"][mode]
+        assert m["frames_submitted"] == 8 * 2  # 2 slot
+        assert m["frames_hit"] == 4 * 2
+        assert m["frames_skipped"] == 4 * 2
+        assert m["frames_hit"] + m["frames_skipped"] == m["frames_submitted"]
+
+
+def test_warmup_excluded_from_latency_stats(report_small):
+    # warmup=2/槽 × 2 槽被丢弃：时延样本数 = 测量窗 submitted（16），不是 24
+    for mode in ("legacy", "pipeline"):
+        m = report_small["modes"][mode]
+        assert m["latency_s"]["count"] == m["frames_processed"]
+
+
+def test_deterministic_input_modes_consistent(report_small):
+    cmp_res = report_small["comparison"]
+    assert cmp_res["ran_both"] is True
+    assert cmp_res["frames_compared"] > 0
+    # 确定性合成帧 + 同配置 → 双模式检出完全一致
+    assert cmp_res["consistent"] is True
+    assert cmp_res["mismatch_frames"] == 0
+    assert cmp_res["max_position_delta"] < cmp_res["position_tolerance"]
+
+
+def test_detections_actually_produced(report_small):
+    # 矩形检测链路为真实实现：命中帧必须有检出（否则基准测的是空转）
+    for mode in ("legacy", "pipeline"):
+        snaps = report_small["modes"][mode]["snapshot"]["per_frame"]
+        assert all(s["det_count"] == 1 for s in snaps), (
+            f"{mode}: 存在无检出帧（矩形应每帧检出 1 个）"
+        )
+
+
+def test_compare_runs_flags_geometry_mismatch():
+    legacy = {"snapshot": {"per_frame": [
+        {"slot": 0, "det_count": 1, "geometry": [[0.1, 0.1, 0.2, 0.2]]},
+    ]}}
+    pipeline = {"snapshot": {"per_frame": [
+        {"slot": 0, "det_count": 1, "geometry": [[0.5, 0.1, 0.6, 0.2]]},
+    ]}}
+    res = bvc.compare_runs(legacy, pipeline)
+    assert res["consistent"] is False
+    assert res["mismatch_frames"] == 1
+    assert res["max_position_delta"] == pytest.approx(0.4)
+
+
+def test_compare_runs_flags_detection_count_mismatch():
+    legacy = {"snapshot": {"per_frame": [
+        {"slot": 0, "det_count": 2, "geometry": []},
+    ]}}
+    pipeline = {"snapshot": {"per_frame": [
+        {"slot": 0, "det_count": 1, "geometry": []},
+    ]}}
+    res = bvc.compare_runs(legacy, pipeline)
+    assert res["consistent"] is False
+    assert res["mismatch_frames"] == 1
+
+
+# ---------------------------------------------------------------------------
+# soak（duration）模式
+# ---------------------------------------------------------------------------
+
+def test_soak_duration_mode_runs_and_reports(qapp, tmp_path):
+    cfg = bvc.BenchmarkConfig(frames=8, slots=1, stride=1, warmup=1,
+                              duration_s=0.5)
+    report = bvc.run_benchmark(cfg, workdir=tmp_path)
+    assert report["config"]["duration_s"] == 0.5
+    assert any("soak" in n for n in report["measurement"]["notes"])
+    for mode in ("legacy", "pipeline"):
+        m = report["modes"][mode]
+        # 0.5s 内应处理相当多帧（编排开销毫秒级），且按 duration 截止
+        assert m["frames_processed"] > 10
+        assert m["wall_time_s"] >= 0.5
+        assert m["latency_s"]["count"] == m["frames_processed"]
+    # soak 双模式帧数可能不同（时间截止），但重叠前缀必须一致
+    assert report["comparison"]["consistent"] is True
+
+
+def test_soak_metrics_and_snapshots_are_bounded(qapp, tmp_path, monkeypatch):
+    monkeypatch.setattr(bvc, "SOAK_LATENCY_SAMPLE_LIMIT", 8)
+    monkeypatch.setattr(bvc, "SOAK_SNAPSHOT_PREFIX_LIMIT", 4)
+    cfg = bvc.BenchmarkConfig(
+        frames=8, slots=1, stride=1, warmup=1, duration_s=0.3,
+    )
+    report = bvc.run_benchmark(cfg, workdir=tmp_path)
+    for mode in ("legacy", "pipeline"):
+        m = report["modes"][mode]
+        total = m["frames_processed"]
+        assert total > 8
+        latency = m["latency_s"]
+        assert latency["count"] == latency["sample_size"] == 8
+        assert latency["population_count"] == total
+        assert latency["sampling"] == "deterministic_reservoir"
+        snapshot = m["snapshot"]
+        assert len(snapshot["per_frame"]) == snapshot["captured_frames"] == 4
+        assert snapshot["total_frames"] == total
+        assert snapshot["strategy"] == "prefix"
+        assert snapshot["truncated"] is True
+    assert report["comparison"]["frames_compared"] == 4
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def test_cli_writes_loadable_json(qapp, tmp_path, capsys):
+    out = tmp_path / "report.json"
+    rc = bvc.main(["--frames", "6", "--warmup", "1", "--slots", "1",
+                   "--stride", "1", "--output", str(out), "--tag", "pytest"])
+    assert rc == 0
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert REQUIRED_TOP <= set(data)
+    assert data["config"]["tag"] == "pytest"
+    # stdout 同样打印 JSON（机器可读输出契约）
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["schema_version"] == bvc.SCHEMA_VERSION
+
+
+def test_make_frame_deterministic():
+    a = bvc.make_frame(0, 3)
+    b = bvc.make_frame(0, 3)
+    c = bvc.make_frame(1, 3)
+    import numpy as np
+    assert np.array_equal(a, b), "同 slot 同帧必须逐字节一致"
+    assert not np.array_equal(a, c), "不同 slot 的几何必须不同"

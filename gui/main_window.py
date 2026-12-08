@@ -170,6 +170,10 @@ class MainWindow(QMainWindow):
         self._infer_worker.set_pipeline_enabled(
             SettingsDialog.load_pipeline_enabled()
         )
+        # Pipeline 失败自动回退 Legacy（实验性）：默认 True
+        self._infer_worker.set_pipeline_auto_fallback(
+            SettingsDialog.load_pipeline_auto_fallback()
+        )
         # 跟踪后端模式（默认 "auto"：omintrack 可用即 Rust，否则 Python）
         self._infer_worker.set_tracker_backend(
             SettingsDialog.load_ai_tracker_backend()
@@ -191,6 +195,7 @@ class MainWindow(QMainWindow):
         self._infer_worker.model_ready.connect(self._on_infer_model_ready)
         self._infer_worker.error_occurred.connect(self._on_infer_slot_error)
         self._infer_worker.processing_recovered.connect(self._on_infer_slot_recovered)
+        self._infer_worker.pipeline_fallback_occurred.connect(self._on_pipeline_fallback)
         self._infer_worker.set_rectangle_sensitivity(self._ai_rectangle_sensitivity)
         self._infer_worker.set_rectangle_max_count(self._ai_rectangle_max_count)
         self._infer_worker.set_rectangle_target_color(self._ai_rectangle_target_rgb)
@@ -1429,6 +1434,10 @@ class MainWindow(QMainWindow):
         self._infer_worker.set_pipeline_enabled(
             bool(cfg.get("pipeline_enabled", False))
         )
+        # 透传 Pipeline 失败自动回退开关 — 默认 True
+        self._infer_worker.set_pipeline_auto_fallback(
+            bool(cfg.get("pipeline_auto_fallback", True))
+        )
 
         # 透传跟踪后端模式 — 默认 "auto"；运行中不重建既有 tracker，
         # 对新接入/重置的 slot 生效
@@ -1475,6 +1484,27 @@ class MainWindow(QMainWindow):
         if not 0 <= slot_id < self._MAX_SLOTS:
             return
         self._refresh_dashboard(f"采集位 {slot_id + 1}：AI 已恢复")
+
+    def _on_pipeline_fallback(self, slot_id: int, detail: str) -> None:
+        """Pipeline 连续失败自动回退 Legacy：持久化关闭并提示，不重复调用 worker setter。
+
+        worker 已自行关闭 Pipeline（信号来源即其内部回退），此处仅把
+        pipeline_enabled=False 落盘，保证重启后仍为 Legacy，并用中文警告
+        提示对应采集位；重开需用户在设置中显式开启。
+        """
+        if not 0 <= slot_id < self._MAX_SLOTS:
+            return
+        if getattr(self._infer_worker, "pipeline_enabled", False):
+            # 用户在回退信号排队期间已重新开启 Pipeline，迟到通知不得
+            # 再把新的 QSettings 选择覆盖为 False。
+            logging.info("Ignore stale Pipeline fallback notification for slot %d", slot_id)
+            return
+        SettingsDialog.save_pipeline_enabled(False)
+        detail_text = f"（{detail}）" if detail else ""
+        self._refresh_dashboard(
+            f"警告：采集位 {slot_id + 1} 触发 Pipeline 自动回退，"
+            f"所有采集位后续使用 Legacy{detail_text}"
+        )
 
     def _on_frame_for_recording(self, slot_id: int, frame: object) -> None:
         if self._is_recording:

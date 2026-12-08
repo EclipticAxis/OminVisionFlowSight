@@ -20,6 +20,9 @@ class _RecorderThread(threading.Thread):
         self._fps = fps
         self._queue: queue.Queue = queue.Queue(maxsize=120)
         self._sentinel = object()
+        # run() 由 VideoRecorder 的线程池执行，Thread 本体可能从未 start()；
+        # 以事件标记编码循环真正收口，stop() 据此等待而非盲目 join()。
+        self._done = threading.Event()
 
     def run(self) -> None:
         container = None
@@ -71,6 +74,8 @@ class _RecorderThread(threading.Thread):
                     logging.error("RecorderThread[%d] error closing container: %s", self._slot_id, close_err)
             logging.info("RecorderThread[%d] stopped, file saved: %s", self._slot_id, self._output_path)
 
+            self._done.set()
+
     def submit_frame(self, frame: np.ndarray) -> None:
         try:
             self._queue.put_nowait(frame)
@@ -79,9 +84,12 @@ class _RecorderThread(threading.Thread):
 
     def stop(self) -> None:
         self._queue.put(self._sentinel)
-        self.join(timeout=5.0)
-        if self.is_alive():
+        # Thread 本体可能从未 start()（run 由线程池执行），join 会抛
+        # RuntimeError；改为等待 _done 事件确认编码 flush 与容器关闭真正完成。
+        if not self._done.wait(timeout=5.0):
             logging.warning("RecorderThread[%d] did not terminate within timeout", self._slot_id)
+        if self.ident is not None:
+            self.join(timeout=5.0)
 
 
 class VideoRecorder:

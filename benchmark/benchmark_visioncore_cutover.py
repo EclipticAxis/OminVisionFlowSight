@@ -1,0 +1,636 @@
+r"""VisionCore 接管准备：Legacy / Pipeline 双模式性能 A/B 与 soak 基准。
+
+目的
+====
+为 VisionCore 接管（cutover）提供**本地可复现**的性能对照数据：同一批
+确定性合成帧（黑底 + 移动白色矩形，与
+``tests/test_file_source_replay_integration.py`` 对拍用例同源）、同一
+InferWorker 配置、同一 stride / slot 布局，分别以 Legacy
+（``set_pipeline_enabled(False)``）与 Pipeline
+（``set_pipeline_enabled(True)``）模式真实回放，输出机器可读 JSON。
+
+默认完全不依赖摄像头 / GPU / 真实模型文件：YOLO 主推理被桩化为
+``[]``（仅矩形检测链路为真实生产实现），因此**默认测的是编排开销**
+（FileFrameSource → CaptureStage → submit_core_frame → run 循环 →
+detection_ready 信号投递的端到端帧时延），**不是模型推理性能**。
+JSON 中 ``measurement.scope == "orchestration"`` 明确标注这一点；
+只有显式传入 ``--real-model <path>`` 时才切换为
+``"model_inference"``（此时数字包含真实模型在当前硬件上的推理耗时，
+但仍不声称任何 GPU 结论）。本工具只报告测量结果，不产出性能结论。
+
+用法
+====
+    venv\Scripts\python.exe benchmark\benchmark_visioncore_cutover.py
+    venv\Scripts\python.exe benchmark\benchmark_visioncore_cutover.py \
+        --frames 120 --slots 4 --stride 2 --warmup 10 \
+        --output benchmark/results/cutover_ab.json
+    # soak：按持续时间循环回放（源 loop=True），忽略 --frames
+    venv\Scripts\python.exe benchmark\benchmark_visioncore_cutover.py \
+        --duration 300 --output benchmark/results/cutover_soak.json
+    # 真实模型（显式 opt-in；数字含模型推理，硬件相关）
+    venv\Scripts\python.exe benchmark\benchmark_visioncore_cutover.py \
+        --real-model models/yolo26s.pt --frames 60
+
+输出 JSON schema（schema_version "1.1"）
+=======================================
+{
+  "schema_version": "1.1",
+  "git":     {"revision", "short", "branch", "dirty"},
+  "config":  {"frames", "slots", "stride", "warmup", "duration_s",
+              "seed", "real_model", "inference_stub", "tag"},
+  "measurement": {"scope": "orchestration" | "model_inference",
+                  "notes": [ ... 明确说明测了什么、没测什么 ... ]},
+  "modes": {
+    "<legacy|pipeline>": {
+      "frames_submitted", "frames_processed", "frames_hit",
+      "frames_skipped", "wall_time_s", "fps",
+      "latency_s": {"count", "mean", "p50", "p95", "p99", "min", "max"},
+      "snapshot": {"per_frame": [{"slot", "det_count", "geometry": [[x1,y1,x2,y2], ...]}]}
+    }
+  },
+  "comparison": {"ran_both", "frames_compared", "consistent",
+                 "mismatch_frames", "max_position_delta", "notes"}
+}
+
+帧时延口径
+==========
+t0 = ``submit_core_frame`` 调用前的 perf_counter；信号回调内记录 t1；
+latency = t1 - t0（含提交锁、队列等待、处理与跨线程信号投递）。
+warmup 帧照常回放但不计入时延统计。
+
+soak 模式下 FPS 与帧数仍使用全量；时延百分位使用固定种子的有界蓄水池
+样本，几何一致性只比较固定长度前缀。JSON 分别记录 population_count、
+sample_size、captured_frames/total_frames 与 truncated，不把采样冒充全量。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+if sys.platform == "win32":
+    # Windows 中文系统默认 GBK 控制台：避免 JSON / 中文说明乱码
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+SCHEMA_VERSION = "1.1"
+
+# 与 tests/test_file_source_replay_integration.py 相同的高对比几何参数
+# （IoU 匹配稳定、track 不分裂，且已在真实帧对拍中验证可检出）。
+FRAME_W, FRAME_H = 320, 240
+RECT_W, RECT_H = 90, 70
+SLOT_GEOMETRY = {
+    0: (30, 60, 8, 4),
+    1: (40, 110, 10, 2),
+    2: (20, 30, 6, 6),
+    3: (50, 140, 12, 3),
+}
+MAX_SLOTS = 4
+# soak 必须有界内存：时延用确定性蓄水池，几何对比保留固定前缀。
+SOAK_LATENCY_SAMPLE_LIMIT = 4096
+SOAK_SNAPSHOT_PREFIX_LIMIT = 1024
+# 检出框归一化容差（与回放对拍测试一致）
+POS_TOL = 0.05
+
+
+# ---------------------------------------------------------------------------
+# 配置
+# ---------------------------------------------------------------------------
+
+@dataclass
+class BenchmarkConfig:
+    """一次基准运行的全部确定性输入。"""
+
+    frames: int = 60                # 每 slot 测量窗帧数（duration 模式忽略）
+    slots: int = 2                  # 1..4
+    stride: int = 2                 # infer_stride
+    warmup: int = 5                 # 每 slot 预热帧数（不计入时延）
+    duration_s: float | None = None  # 可选 soak 时长；设置后循环回放到时长耗尽
+    seed: int = 20261208
+    real_model: str | None = None   # 默认 None → 桩化 YOLO，只测编排开销
+    tag: str | None = None
+
+    def validate(self) -> None:
+        if not 1 <= self.slots <= MAX_SLOTS:
+            raise ValueError(f"slots 必须在 1..{MAX_SLOTS}，得到 {self.slots}")
+        if self.frames < 1 and self.duration_s is None:
+            raise ValueError("frames 必须 >= 1")
+        if self.stride < 1:
+            raise ValueError("stride 必须 >= 1")
+        if self.warmup < 0:
+            raise ValueError("warmup 必须 >= 0")
+        if self.duration_s is not None and self.duration_s <= 0:
+            raise ValueError("duration 必须 > 0")
+
+
+# ---------------------------------------------------------------------------
+# 小工具：指标 / git
+# ---------------------------------------------------------------------------
+
+def _percentile(sorted_values: list[float], pct: float) -> float:
+    """线性插值百分位（pct ∈ [0,100]），输入必须已升序排序。"""
+    if not sorted_values:
+        raise ValueError("percentile of empty sequence")
+    if len(sorted_values) == 1:
+        return float(sorted_values[0])
+    rank = (pct / 100.0) * (len(sorted_values) - 1)
+    lo = int(rank)
+    hi = min(lo + 1, len(sorted_values) - 1)
+    frac = rank - lo
+    return float(sorted_values[lo] + (sorted_values[hi] - sorted_values[lo]) * frac)
+
+
+def latency_stats(latencies: list[float]) -> dict:
+    """帧时延（秒）统计；空列表返回 count=0 的占位结构。"""
+    if not latencies:
+        return {"count": 0, "mean": None, "p50": None, "p95": None,
+                "p99": None, "min": None, "max": None}
+    ordered = sorted(latencies)
+    return {
+        "count": len(ordered),
+        "mean": float(sum(ordered) / len(ordered)),
+        "p50": _percentile(ordered, 50),
+        "p95": _percentile(ordered, 95),
+        "p99": _percentile(ordered, 99),
+        "min": float(ordered[0]),
+        "max": float(ordered[-1]),
+    }
+
+
+def _append_reservoir(
+    values: list[float], value: float, population_count: int,
+    rng: random.Random, limit: int,
+) -> None:
+    """以确定性蓄水池保存全量总体中的有界样本（population 从 1 起）。"""
+    if population_count < 1:
+        raise ValueError("population_count 必须从 1 开始")
+    if limit < 1:
+        raise ValueError("reservoir limit 必须 >= 1")
+    if len(values) < limit:
+        values.append(value)
+        return
+    index = rng.randrange(population_count)
+    if index < limit:
+        values[index] = value
+
+
+def git_info(repo: Path = ROOT) -> dict:
+    """采集 git revision / 分支 / 脏标记；失败时字段回退为 "unknown"。"""
+    def _git(*args: str) -> str | None:
+        try:
+            out = subprocess.run(
+                ["git", *args], cwd=str(repo), capture_output=True, text=True,
+                timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return out.stdout.strip() or None if out.returncode == 0 else None
+
+    revision = _git("rev-parse", "HEAD")
+    return {
+        "revision": revision or "unknown",
+        "short": (revision[:8] if revision else "unknown"),
+        "branch": _git("rev-parse", "--abbrev-ref", "HEAD") or "unknown",
+        "dirty": bool(_git("status", "--porcelain")),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 确定性合成帧
+# ---------------------------------------------------------------------------
+
+def make_frame(slot_id: int, index: int, seed: int = 20261208) -> np.ndarray:
+    """第 slot 槽第 index 帧：黑底（含 seeded 微小传感器噪声）+ 确定性白色矩形。"""
+    base_x, base_y, step_x, step_y = SLOT_GEOMETRY[slot_id % MAX_SLOTS]
+    x = base_x + index * step_x
+    y = base_y + index * step_y
+    frame = np.zeros((FRAME_H, FRAME_W, 3), dtype=np.uint8)
+    # σ=3/255 的 seeded 高斯噪声：验证对检测的稳健性，不改变确定性
+    rng = np.random.default_rng(seed + slot_id * 100003 + index)
+    noise = rng.normal(0, 3.0, size=(FRAME_H, FRAME_W, 3))
+    frame = np.clip(noise, 0, 255).astype(np.uint8)
+    frame[y:y + RECT_H, x:x + RECT_W] = (255, 255, 255)
+    return frame
+
+
+def _write_npz(path: Path, frames: list[np.ndarray]) -> Path:
+    """按 docs/file-frame-source.md 契约写 .npz（N,H,W,3 uint8 RGB）。"""
+    np.savez(str(path), frames=np.stack(frames, axis=0))
+    return path
+
+
+# ---------------------------------------------------------------------------
+# Worker 构造（默认桩化模型，绝不触碰摄像头 / GPU / 模型文件）
+# ---------------------------------------------------------------------------
+
+def build_worker(cfg: BenchmarkConfig):
+    """构造真实 InferWorker；real_model 为 None 时桩化 YOLO 主推理。
+
+    真实组件：FileFrameSource / CaptureStage / Pipeline / run 循环 /
+    RectangleDetector / RectangleTracker / DetectionTracker / TargetManager。
+    桩化组件（仅 inference_stub 模式）：``_initialize_backend`` /
+    ``_warmup`` / ``_run_inference``（返回 []，即"无 person"）。
+    类级 patch 在 run_mode 的 finally 中恢复。
+    """
+    from ai.inference import InferWorker
+
+    if cfg.real_model is None:
+        InferWorker._initialize_backend = lambda self, model_path=None: None
+        InferWorker._warmup = lambda self: None
+
+    worker = InferWorker(
+        model_path=cfg.real_model,
+        conf=0.25,
+        infer_stride=cfg.stride,
+        backend="cpu",
+    )
+    # 禁用 debug HTTP 上报（与既有对拍测试一致）
+    worker._debug_emit_reports = 20
+    worker._debug_submit_reports = 20
+    worker._debug_infer_reports = 20
+    if cfg.real_model is None:
+        # YOLO 主推理替身：Pipeline DetectorStage 适配器无条件调用
+        # _run_inference，必须阻断其加载真实模型；矩形检测链路不经过该方法。
+        worker._run_inference = lambda frame: []
+        # Pipeline 适配器 health_check 探针要求 _model 非 None（不加载模型）
+        worker._model = object()
+        # 仅开启矩形检测：Legacy 命中帧不进入 YOLO 分支，矩形为唯一检测来源
+        worker.set_person_detection_enabled(False)
+    worker.set_rectangle_detection_enabled(True)
+    return worker
+
+
+# ---------------------------------------------------------------------------
+# 单模式回放运行
+# ---------------------------------------------------------------------------
+
+def _wait_until(predicate, timeout_s: float = 5.0) -> bool:
+    """有界轮询：处理 Qt 事件 + 短 sleep，直到 predicate 为真或超时。"""
+    from PyQt6.QtCore import QCoreApplication
+
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        QCoreApplication.processEvents()
+        if predicate():
+            return True
+        time.sleep(0.002)
+    return predicate()
+
+
+def run_mode(mode: str, cfg: BenchmarkConfig, paths: dict[int, Path],
+             qapp) -> dict:
+    """以指定模式（"legacy" / "pipeline"）回放一组 npz，采集性能指标。
+
+    返回机器可读 dict（见模块 docstring 的 schema）。同时采集逐帧检测
+    快照（归一化几何），供双模式一致性对比；快照只存归一化 float，
+    soak 长跑的内存占用有界。
+    """
+    if mode not in ("legacy", "pipeline"):
+        raise ValueError(f"mode 必须是 legacy/pipeline，得到 {mode!r}")
+    from ai.inference import InferWorker
+    from visioncore.pipeline import Pipeline, PipelineContext
+    from visioncore.pipeline.stages import CaptureStage
+    from visioncore.source.file_source import FileFrameSource
+
+    pipeline_enabled = mode == "pipeline"
+    soak = cfg.duration_s is not None
+    slot_ids = list(range(cfg.slots))
+
+    # 必须先捕获真实类方法，再让 build_worker 做默认模式的类级桩化；
+    # 否则 finally 会把桩本身当成“原函数”恢复，污染同进程后续测试。
+    patched = cfg.real_model is None
+    orig_init = getattr(InferWorker, "_initialize_backend", None)
+    orig_warmup = getattr(InferWorker, "_warmup", None)
+    worker = build_worker(cfg)
+    worker.set_pipeline_enabled(pipeline_enabled)
+    # 基准必须测声明的模式，不能在中途自动回退后仍把 Legacy 数字标成 Pipeline。
+    worker.set_pipeline_auto_fallback(False)
+
+    latencies: list[float] = []           # 全量或有界蓄水池时延样本（秒）
+    snapshots: list[dict] = []            # 全量或有界前缀几何快照
+    latency_population = 0
+    reservoir_rng = random.Random(cfg.seed)
+    counters = {"processed": 0, "submitted": 0, "skipped": 0}
+    pending: dict[int, int] = {s: 0 for s in slot_ids}
+    measuring = {"active": False}          # False = warmup 窗，丢弃时延
+
+    def _on_detection(slot_id, detections):
+        nonlocal latency_population
+        t1 = time.perf_counter()
+        pending[slot_id] -= 1
+        if not measuring["active"]:
+            return
+        counters["processed"] += 1
+        latency_population += 1
+        latency = t1 - _on_detection._t0[slot_id]
+        if soak:
+            _append_reservoir(
+                latencies, latency, latency_population,
+                reservoir_rng, SOAK_LATENCY_SAMPLE_LIMIT,
+            )
+        else:
+            latencies.append(latency)
+        if not soak or len(snapshots) < SOAK_SNAPSHOT_PREFIX_LIMIT:
+            snapshots.append({
+                "slot": slot_id,
+                "det_count": len(detections),
+                "geometry": [
+                    [float(d["x1"]), float(d["y1"]), float(d["x2"]), float(d["y2"])]
+                    for d in detections
+                ],
+            })
+
+    _on_detection._t0 = {s: 0.0 for s in slot_ids}
+
+    sources: dict[int, FileFrameSource] = {}
+    pipelines: dict[int, Pipeline] = {}
+    worker_started = False
+
+    def _submit(slot: int) -> None:
+        context = pipelines[slot].run(PipelineContext.empty())
+        if context.metadata.get("capture.eof"):
+            return
+        frame = context.frame
+        assert frame is not None
+        _on_detection._t0[slot] = time.perf_counter()
+        counters["submitted"] += 1
+        pending[slot] += 1
+        worker.submit_core_frame(slot, frame)
+        # 有界等待该帧信号：保证逐帧背靠背，队列不积压
+        assert _wait_until(
+            lambda: pending[slot] == 0,
+            timeout_s=60.0 if cfg.real_model else 5.0,
+        ), (
+            f"[{mode}] slot{slot} 第 {counters['submitted']} 次提交未在超时内产出信号"
+        )
+
+    wall0 = wall1 = 0.0
+    try:
+        for slot in slot_ids:
+            sources[slot] = FileFrameSource(
+                str(paths[slot]), source_id=f"bench-slot{slot}", loop=soak,
+            )
+            pipeline = Pipeline()
+            pipeline.add_stage(CaptureStage(sources[slot]))
+            pipeline.initialize()
+            pipelines[slot] = pipeline
+            worker.register_slot(slot)
+
+        worker.detection_ready.connect(_on_detection)
+        worker.start()
+        worker_started = True
+
+        # ---- warmup：照常回放，丢弃时延与快照，让 tracker / 管线进入稳态
+        measuring["active"] = False
+        for _ in range(cfg.warmup):
+            for slot in slot_ids:
+                _submit(slot)
+
+        # ---- 测量窗
+        measuring["active"] = True
+        counters["submitted"] = 0
+        wall0 = time.monotonic()
+        if soak:
+            deadline = wall0 + float(cfg.duration_s)
+            while time.monotonic() < deadline:
+                for slot in slot_ids:
+                    _submit(slot)
+        else:
+            for _ in range(cfg.frames):
+                for slot in slot_ids:
+                    _submit(slot)
+        # 等测量窗最后一帧的信号全部落账（_submit 已逐帧有界等待）
+        wall1 = time.monotonic()
+    finally:
+        measuring["active"] = False
+        try:
+            worker.detection_ready.disconnect(_on_detection)
+        except (TypeError, RuntimeError):
+            pass
+        if worker_started:
+            worker.stop()
+        for pl in pipelines.values():
+            try:
+                pl.shutdown()
+            except Exception:  # noqa: BLE001 - 清理路径不掩蔽主结果
+                pass
+        if patched:
+            InferWorker._initialize_backend = orig_init
+            InferWorker._warmup = orig_warmup
+
+    # Worker 相位：每次接受提交自增 frame_id（1 起），偶数相位命中
+    first_id = cfg.warmup + 1
+    total = cfg.warmup + counters["submitted"]
+    frames_hit = sum(
+        1 for fid in range(first_id, total + 1) if fid % cfg.stride == 0
+    )
+    counters["skipped"] = counters["submitted"] - frames_hit
+    wall_s = wall1 - wall0
+    processed = counters["processed"]
+    latency = latency_stats(latencies)
+    if soak:
+        latency.update({
+            "sampling": "deterministic_reservoir",
+            "sample_size": len(latencies),
+            "population_count": latency_population,
+        })
+    return {
+        "mode": mode,
+        "pipeline_enabled": worker._pipeline_enabled,
+        "pipeline_fallback_count": worker._pipeline_fallback_count,
+        "frames_submitted": counters["submitted"],
+        "frames_processed": processed,
+        "frames_hit": frames_hit,
+        "frames_skipped": counters["skipped"],
+        "wall_time_s": wall_s,
+        "fps": (processed / wall_s) if wall_s > 0 and processed else 0.0,
+        "latency_s": latency,
+        "snapshot": {
+            "per_frame": snapshots,
+            "strategy": "prefix" if soak else "all",
+            "captured_frames": len(snapshots),
+            "total_frames": processed,
+            "truncated": len(snapshots) < processed,
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# 双模式一致性对比
+# ---------------------------------------------------------------------------
+
+def compare_runs(legacy: dict, pipeline: dict,
+                 pos_tol: float = POS_TOL) -> dict:
+    """对比两次运行的逐帧检测快照（归一化几何，pos_tol 容差）。
+
+    返回一致性结论；只在双模式都跑过时调用。任何帧数 / 检出数 /
+    几何超差都记为不一致，但不抛出——对比结果是数据，不是断言。
+    """
+    notes: list[str] = []
+    a = legacy["snapshot"]["per_frame"]
+    b = pipeline["snapshot"]["per_frame"]
+    n = min(len(a), len(b))
+    total_a = legacy.get("frames_processed", len(a))
+    total_b = pipeline.get("frames_processed", len(b))
+    if total_a != total_b:
+        notes.append(
+            f"两模式总信号帧数不同 legacy={total_a} pipeline={total_b}，"
+            f"几何快照只对比重叠前缀 {n} 帧"
+        )
+    if n == 0:
+        notes.append("没有可对比的几何快照")
+    mismatch_frames = 0
+    max_delta = 0.0
+    for i in range(n):
+        fa, fb = a[i], b[i]
+        if fa["slot"] != fb["slot"] or fa["det_count"] != fb["det_count"]:
+            mismatch_frames += 1
+            continue
+        for ga, gb in zip(fa["geometry"], fb["geometry"]):
+            delta = max(abs(x - y) for x, y in zip(ga, gb))
+            max_delta = max(max_delta, delta)
+            if delta > pos_tol:
+                mismatch_frames += 1
+                break
+    consistent = mismatch_frames == 0 and n > 0
+    return {
+        "ran_both": True,
+        "frames_compared": n,
+        "lengths_matched": total_a == total_b,
+        "consistent": consistent,
+        "mismatch_frames": mismatch_frames,
+        "max_position_delta": max_delta,
+        "position_tolerance": pos_tol,
+        "notes": notes,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 顶层入口
+# ---------------------------------------------------------------------------
+
+def run_benchmark(cfg: BenchmarkConfig, workdir: Path | None = None) -> dict:
+    """按配置跑一次（或双模式）基准，返回完整 JSON 结构。"""
+    cfg.validate()
+    from PyQt6.QtWidgets import QApplication
+
+    qapp = QApplication.instance() or QApplication([])
+
+    scope = "orchestration" if cfg.real_model is None else "model_inference"
+    notes = [
+        "帧时延口径：submit_core_frame 前的 perf_counter → detection_ready "
+        "回调内的 perf_counter，含提交锁、队列等待、处理与跨线程信号投递。",
+    ]
+    if scope == "orchestration":
+        notes.append(
+            "inference_stub=true：YOLO 主推理被桩化为返回 []（无模型文件、"
+            "无 GPU/摄像头参与）。本结果测量的是采集→管线→调度的编排开销，"
+            "不代表任何模型推理性能，不得据此得出 VisionCore 性能结论。"
+        )
+    else:
+        notes.append(
+            f"inference_stub=false：使用真实模型 {cfg.real_model}，数字包含"
+            "当前硬件上的完整推理耗时；跨硬件/跨后端不可直接比较，"
+            "本工具不声称 GPU 结论。"
+        )
+    if cfg.duration_s is not None:
+        notes.append(
+            f"soak 模式：源 loop=True 循环回放，测量窗按 --duration "
+            f"{cfg.duration_s}s 截止，frames 参数被忽略。FPS/帧数使用全量；"
+            f"时延百分位使用至多 {SOAK_LATENCY_SAMPLE_LIMIT} 个确定性蓄水池样本，"
+            f"几何一致性使用至多 {SOAK_SNAPSHOT_PREFIX_LIMIT} 帧前缀。"
+        )
+
+    # 生成确定性输入（双模式共用同一批文件，消除输入差异）
+    owns_tmp = workdir is None
+    tmp = workdir or Path(tempfile.mkdtemp(prefix="visioncore_bench_"))
+    # 每槽文件需覆盖 warmup + 测量窗；soak 模式 loop=True 回绕不受帧数限制
+    frames_per_slot = (cfg.warmup + cfg.frames
+                       if cfg.duration_s is None
+                       else max(cfg.warmup + cfg.frames, 8))
+    paths = {
+        slot: _write_npz(
+            tmp / f"bench_slot{slot}.npz",
+            [make_frame(slot, i, cfg.seed) for i in range(frames_per_slot)],
+        )
+        for slot in range(cfg.slots)
+    }
+
+    modes_to_run = ["legacy", "pipeline"]
+    results: dict[str, dict] = {}
+    try:
+        for mode in modes_to_run:
+            results[mode] = run_mode(mode, cfg, paths, qapp)
+    finally:
+        if owns_tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    report = {
+        "schema_version": SCHEMA_VERSION,
+        "git": git_info(),
+        "config": {
+            "frames": cfg.frames,
+            "slots": cfg.slots,
+            "stride": cfg.stride,
+            "warmup": cfg.warmup,
+            "duration_s": cfg.duration_s,
+            "seed": cfg.seed,
+            "real_model": cfg.real_model,
+            "inference_stub": cfg.real_model is None,
+            "tag": cfg.tag,
+        },
+        "measurement": {"scope": scope, "notes": notes},
+        "modes": results,
+        "comparison": compare_runs(results["legacy"], results["pipeline"]),
+    }
+    return report
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="VisionCore 接管准备：Legacy/Pipeline 双模式性能 A/B 与 soak 基准",
+    )
+    parser.add_argument("--frames", type=int, default=60, help="每 slot 测量窗帧数")
+    parser.add_argument("--slots", type=int, default=2, help="并行 slot 数 1..4")
+    parser.add_argument("--stride", type=int, default=2, help="infer_stride")
+    parser.add_argument("--warmup", type=int, default=5, help="每 slot 预热帧数（不计入时延）")
+    parser.add_argument("--duration", type=float, default=None,
+                        help="soak 时长（秒）；设置后循环回放至时长耗尽，忽略 --frames")
+    parser.add_argument("--seed", type=int, default=20261208, help="合成帧噪声种子")
+    parser.add_argument("--real-model", default=None, metavar="PATH",
+                        help="显式启用真实模型推理（默认桩化，只测编排开销）")
+    parser.add_argument("--output", default=None, metavar="PATH",
+                        help="JSON 落盘路径（同时打印到 stdout）")
+    parser.add_argument("--tag", default=None, help="本次运行的自由标签（写入 JSON）")
+    args = parser.parse_args(argv)
+
+    cfg = BenchmarkConfig(
+        frames=args.frames, slots=args.slots, stride=args.stride,
+        warmup=args.warmup, duration_s=args.duration, seed=args.seed,
+        real_model=args.real_model, tag=args.tag,
+    )
+    report = run_benchmark(cfg)
+
+    text = json.dumps(report, ensure_ascii=False, indent=2)
+    print(text)
+    if args.output:
+        out = Path(args.output)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text + "\n", encoding="utf-8")
+        print(f"[written] {out}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
