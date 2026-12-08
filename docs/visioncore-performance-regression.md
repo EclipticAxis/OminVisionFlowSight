@@ -75,3 +75,11 @@ mean/p50/p95/p99/min/max。包装只用于测量，不改变 Stage 顺序、异�
 - 本文档与 `PROJECT_BIBLE.md`。
 
 最终 5 次结果、是否还需要生产优化，以及提交号将在下一阶段记录。
+
+## 6. 已实施的低风险优化
+
+`Pipeline.run` 原先即使未启用 DEBUG，也会在每个 Stage 后调用
+`context.summary()` 组装日志参数。现改为仅 DEBUG 开启时计算摘要和对象
+表示；`tests/test_pipeline.py` 新增“默认级别零 summary 调用”契约。该改动
+减少无效日志开销，但不改变 Stage 顺序、异常或输出，且不能单独作为性能
+问题已解决的证据。

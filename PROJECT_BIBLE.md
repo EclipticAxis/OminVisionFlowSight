@@ -943,7 +943,7 @@ MainWindow.closeEvent()
 | 2026-12-08 | PR #39 复审 N1-N3（[设计](docs/visioncore-cutover-readiness.md) 1.0.2、[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.8.2）：新增独立录制控制锁串行化 start/stop/stop_all/shutdown，消除重启窗口停止请求丢失，字典锁仍仅短操作且停止总预算 ≤5s；过渡期 `is_recording=False` 显性化；同步 setter 幂等与阈值常量 docstring。全套件 1896 项通过、2 项跳过，真实硬件复跑 2 项通过 | ✅ 已合入 main（PR #39 → `41a6f2f`） |
 | 2026-12-08 | VisionCore 生产验收分层与自动门槛（[设计](docs/visioncore-production-acceptance.md) 0.1.0）：新增 A2 required label/bbox/stable track/Target/Cell 语义、多设备 `VDP_E2E_DEVICES` 验收入口、warmup 后 RSS 采样与 FPS/p95/内存/时长 gate；单摄像头 A2 双模式通过，A3 多路因缺第二块摄像头未签收；真实模型 30 帧与 10 秒 soak gate 通过，60 帧编排 gate 因 FPS/p95 回归保留失败证据；全套件 1913 项通过、2 项跳过 | ✅ 已合入 main（PR #40 → `c5a9635`） |
 | 2026-12-08 | PR #40 审查修正（[设计](docs/visioncore-production-acceptance.md) 0.2.0）：开发依赖声明 psutil；gate 默认校验 schema、clean/revision provenance 与 p95 最小样本，CI 在干净 PR 头执行 benchmark→gate→artifact；required label 跨模式断言恢复无条件执行；稳定 track 排除 predicted_only 并拆分 observed/pass/verified；旧证据保留、新证据按被测代码 commit 单独留痕。全套件 1918 项通过、2 项跳过，真实 A2 复跑 2 项通过、1 项跳过 | ✅ 已合入 main（PR #40 → `c5a9635`） |
-| 2026-12-08 | VisionCore 编排性能回归调查（[设计](docs/visioncore-performance-regression.md) 0.1.0）：新增 Stage/Worker 分阶段耗时、独立重复 A/B 与中位数聚合；功能/provenance 每次校验，FPS/p95 按重复中位数判定；墙钟与帧时延统一 perf_counter、detection_ready 事件唤醒；CI 改为 3 次重复。初步显示共享后处理成本两路基本相同，最终 5 次干净提交验收待完成；全套件 1921 项通过、2 项跳过 | 🧪 本地 `codex/visioncore-performance-regression` 分支，未合入 main |
+| 2026-12-08 | VisionCore 编排性能回归调查（[设计](docs/visioncore-performance-regression.md) 0.1.0）：新增 Stage/Worker 分阶段耗时、独立重复 A/B 与中位数聚合；功能/provenance 每次校验，FPS/p95 按重复中位数判定；墙钟与帧时延统一 perf_counter、detection_ready 事件唤醒；CI 改为 3 次重复；非 DEBUG 不再逐 Stage 计算 context.summary。初步显示共享后处理成本两路基本相同，最终 5 次干净提交验收待完成；全套件 1922 项通过、2 项跳过 | 🧪 本地 `codex/visioncore-performance-regression` 分支，未合入 main |
 
 ### 11.3 已知问题
 
@@ -973,7 +973,7 @@ MainWindow.closeEvent()
 
 | 问题 | 说明 |
 |------|------|
-| **真实多路与长稳验收仍缺失** | 单摄像头 A2 已完成 required label/bbox/stable track/Target/Cell 双模式验收（[生产验收](docs/visioncore-production-acceptance.md)）；A3 多路因当前只有一块摄像头未签收，A4 长时 soak 未签收。性能门槛已自动化，60 帧编排 gate 的 FPS/p95 失败需调查。全套件 1921 项通过、2 项跳过（2026-12-08）。 |
+| **真实多路与长稳验收仍缺失** | 单摄像头 A2 已完成 required label/bbox/stable track/Target/Cell 双模式验收（[生产验收](docs/visioncore-production-acceptance.md)）；A3 多路因当前只有一块摄像头未签收，A4 长时 soak 未签收。性能门槛已自动化，60 帧编排 gate 的 FPS/p95 失败需调查。全套件 1922 项通过、2 项跳过（2026-12-08）。 |
 | **性能回归门槛未自动化** | 已新增 `benchmark/benchmark_visioncore_cutover.py`，支持同输入 A/B、真实模型 opt-in、机器可读 JSON 与有界 soak；但尚无双方约定的 FPS/时延回归预算或 CI 门禁，10 秒冒烟不得视为长稳证明。 |
 
 ### 12.3 文档层面

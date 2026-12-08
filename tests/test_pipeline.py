@@ -26,6 +26,7 @@ Plus:
 from __future__ import annotations
 
 import contextlib
+import logging
 import traceback
 from typing import Any
 
@@ -636,6 +637,32 @@ def test_stage_error_is_a_stage_exception():
     p.initialize()
     with raises(StageError, match="model load failed"):
         p.run(PipelineContext.empty())
+
+
+def test_run_avoids_context_summary_when_debug_disabled():
+    """生产默认日志级别不得为每个 Stage 额外计算 context.summary。"""
+
+    class CountingContext(PipelineContext):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.summary_calls = 0
+
+        def summary(self):
+            self.summary_calls += 1
+            return super().summary()
+
+    pipeline = Pipeline()
+    pipeline.add_stage(DummyStage("a"))
+    pipeline.add_stage(DummyStage("b"))
+    context = CountingContext.empty()
+
+    pipeline.initialize()
+    pipeline.run(context)
+    assert context.summary_calls == 0
+
+    pipeline._logger.setLevel(logging.DEBUG)
+    pipeline.run(context)
+    assert context.summary_calls >= 2
 
 
 def test_exception_does_not_prevent_context_manager_teardown():

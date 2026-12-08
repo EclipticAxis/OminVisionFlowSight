@@ -383,12 +383,18 @@ class Pipeline:
                 "cannot run() before initialize(); call initialize() "
                 "first (or use the context manager: 'with pipeline: ...')"
             )
-        self._logger.debug("run: %d stage(s) in order, ctx=%r",
-                           len(self._stages), context)
+        if self._logger.isEnabledFor(logging.DEBUG):
+            self._logger.debug(
+                "run: %d stage(s) in order, ctx=%r",
+                len(self._stages), context,
+            )
         for stage in self._stages:
             stage.process(context)
-            self._logger.debug("run: stage '%s' done, ctx=%s",
-                               stage.name, context.summary())
+            if self._logger.isEnabledFor(logging.DEBUG):
+                self._logger.debug(
+                    "run: stage '%s' done, ctx=%s",
+                    stage.name, context.summary(),
+                )
         return context
 
     # ------------------------------------------------------------------
