@@ -2,7 +2,7 @@
 
 > **版本**：0.2.0（2026-12-08）
 > **范围**：真实摄像头 E2E、Legacy/Pipeline 性能与内存 A/B、自动验收门槛及对应测试/结果
-> **状态**：本地 `codex/visioncore-acceptance-gates` 分支实施中；未合入 main；默认仍为 Legacy
+> **状态**：已合入 main（PR #40 → `c5a9635`）；默认仍为 Legacy；A3/A4 与性能回归调查未完成
 
 ---
 
