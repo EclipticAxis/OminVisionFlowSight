@@ -119,6 +119,7 @@ MAX_SLOTS = 4
 # soak 必须有界内存：时延用确定性蓄水池，几何对比保留固定前缀。
 SOAK_LATENCY_SAMPLE_LIMIT = 4096
 SOAK_SNAPSHOT_PREFIX_LIMIT = 1024
+WAIT_INTERVAL_S = 0.002
 # 检出框归一化容差（与回放对拍测试一致）
 POS_TOL = 0.05
 
@@ -228,12 +229,17 @@ def git_info(repo: Path = ROOT) -> dict:
         return out.stdout.strip()
 
     revision = _git("rev-parse", "HEAD")
-    status = _git("status", "--porcelain")
+    status = _git("status", "--porcelain", "--untracked-files=no")
+    untracked = _git("ls-files", "--others", "--exclude-standard")
     return {
         "revision": revision or "unknown",
         "short": (revision[:8] if revision else "unknown"),
         "branch": _git("rev-parse", "--abbrev-ref", "HEAD") or "unknown",
         "dirty": (len(status) > 0) if status is not None else None,
+        "untracked_count": (
+            len([line for line in untracked.splitlines() if line.strip()])
+            if untracked is not None else None
+        ),
     }
 
 
@@ -250,16 +256,14 @@ def process_rss() -> tuple[int | None, str]:
     try:
         with open("/proc/self/statm", encoding="utf-8") as statm:
             resident_pages = int(statm.read().split()[1])
-        return resident_pages * 4096, "linux_proc_statm"
+        return resident_pages * os.sysconf("SC_PAGE_SIZE"), "linux_proc_statm"
     except (OSError, ValueError, IndexError):
         pass
     try:
         import resource
 
-        value = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
-        if sys.platform == "darwin":
-            return value, "macos_ru_maxrss_fallback"
-        return value * 1024, "unix_ru_maxrss_fallback"
+        # ru_maxrss 是历史高水位而非当前 RSS，不能用于 start/end 增量。
+        return None, "ru_maxrss_not_current_rss"
     except (ImportError, OSError, ValueError):
         return None, "unavailable"
 
@@ -392,7 +396,7 @@ def _wait_until(predicate, timeout_s: float = 5.0) -> bool:
         QCoreApplication.processEvents()
         if predicate():
             return True
-        time.sleep(0.002)
+        time.sleep(WAIT_INTERVAL_S)
     return predicate()
 
 
@@ -746,7 +750,18 @@ def run_benchmark(cfg: BenchmarkConfig, workdir: Path | None = None) -> dict:
             "tag": cfg.tag,
             "compact": cfg.compact,
         },
-        "measurement": {"scope": scope, "notes": notes},
+        "measurement": {
+            "scope": scope,
+            "notes": notes,
+            "timing": {
+                "wait_strategy": "event_polling",
+                "wait_interval_s": WAIT_INTERVAL_S,
+                "latency_clock": "perf_counter",
+                "wall_clock": "monotonic",
+                "note": "FPS 受轮询量子影响；短样本需结合 min_latency_samples 与重复测量解读。",
+            },
+            "memory_execution": "legacy_then_pipeline_same_process",
+        },
         "modes": results,
         "comparison": comparison,
     }

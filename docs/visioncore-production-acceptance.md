@@ -1,6 +1,6 @@
 # VisionCore 生产验收：真实语义、多路并发与性能门槛
 
-> **版本**：0.1.0（2026-12-08）
+> **版本**：0.2.0（2026-12-08）
 > **范围**：真实摄像头 E2E、Legacy/Pipeline 性能与内存 A/B、自动验收门槛及对应测试/结果
 > **状态**：本地 `codex/visioncore-acceptance-gates` 分支实施中；未合入 main；默认仍为 Legacy
 
@@ -21,13 +21,14 @@ PR #39 已提供可逆灰度、性能工具和单摄像头真实链路。本阶�
 |---|---|---|
 | A0 离线回归 | 全套件、基准、变异与并发单元测试全绿 | PR #39 后 1896 passed / 2 skipped |
 | A1 真实链路 | 单摄像头、真实模型、MainWindow、录像与 Pipeline 零回退 | 已有 2 项硬件 E2E |
-| A2 真实语义 | required label、bbox 合法、稳定 track_id、Target/Cell 一致 | 待签收 |
+| A2 真实语义 | required label、bbox 合法、稳定 track_id、Target/Cell 一致 | 单路已通过，修正后复验 |
 | A3 多路并发 | 至少 2 路，最终 4 路；逐 slot 帧/检测/显示/生命周期与异常隔离 | 待硬件与执行 |
 | A4 预发布门槛 | 一致性、零意外回退、FPS/p95/内存预算、长时 soak | 工具建设后验收 |
 
 `VDP_E2E_REQUIRE_DETECTION=0` 只允许验证 A1 的真实帧/推理链，报告必须写
-`semantic_verified=False`；即使碰巧检出目标，也只写入 `semantic_observed`，
-不得计入 A2 签收。
+`semantic_verified=False`。`semantic_observed` 只表示放宽观测（至少一帧真实
+检出且框/track 合法）；`semantic_pass` 表示严格判据；最终 `semantic_verified`
+还必须显式启用强制验收。
 
 ## 3. 自动门槛契约
 
@@ -43,6 +44,9 @@ PR #39 已提供可逆灰度、性能工具和单摄像头真实链路。本阶�
 | G8 | 多 slot hit/skip 按实际 frame_id 独立相位 | 禁止全局推算 |
 | G9 | 入库仅 compact 聚合摘要 | 全量快照走本地或 CI artifact |
 | G10 | 缺证据时失败或明确未签收 | `--require-memory` 缺数据失败；不得把 unknown 当 clean |
+| G11 | 证据必须归因到被测代码提交 | 默认 `require_clean_git=true`，支持 `--expected-revision`；dirty/unknown/不匹配不得签收 |
+| G12 | p95 必须有最低样本量 | 默认 `min_latency_samples=30`，短样本只能作冒烟 |
+| G13 | 稳定 track 只能来自真实检出 | 排除 `predicted_only`，记录 `predicted_excluded_count` |
 
 G3–G5 是本阶段工具默认建议，不是未经评审的性能承诺；发布负责人可通过
 显式参数调整并保留在结果 JSON 中。
@@ -60,6 +64,9 @@ G3–G5 是本阶段工具默认建议，不是未经评审的性能承诺；发
 语义验收要求合法 bbox、至少一个 track_id、同一 track_id 多帧出现，以及
 TargetManager/CameraCell 数据一致。多路验收逐 slot 检查真实帧、QImage、
 `detection_ready` slot_id、Pipeline 零回退与线程/录像资源清理。
+纯 `predicted_only=True` 的预测帧不得计入“多帧被看到”，报告记录剔除数量。
+双模式另有无条件 required label 检出状态一致性断言，偶发非 required 标签
+不参与对拍。
 
 ## 5. 工具与维护指南
 
@@ -79,6 +86,16 @@ venv\Scripts\python.exe benchmark\check_visioncore_cutover.py `
 开发冒烟必须缩短时长并降低 `--min-duration` 预期；不得把冒烟结果写入
 “预发布已通过”。修改指标口径、默认值或 JSON schema 时，必须同步 gate
 测试、本文档和 `PROJECT_BIBLE.md`。
+
+`requirements-dev.txt` 声明 `psutil>=5.9`，仅用于开发验收；Windows 缺少该
+依赖时内存为未测量，`--require-memory` 会失败。Linux 页大小取 `SC_PAGE_SIZE`，
+`ru_maxrss` 因不是当前 RSS 而直接标记未测量。
+
+CI `.github/workflows/visioncore-cutover.yml` 在干净 PR 头运行 benchmark，再以
+PR 头 SHA 执行 gate 并上传 artifact。入库历史证据则记录“被测代码 commit”；
+证据文件的后续存储 commit 不要求等于被测 commit，以避免证据包含自身 SHA 的
+递归矛盾。Legacy 先跑、Pipeline 后跑且同进程，内存只比较各模式 warmup 后
+start→end，不做绝对 RSS 高低比较。
 
 ## 6. 当前证据与未签收项
 
@@ -106,3 +123,15 @@ venv\Scripts\python.exe benchmark\check_visioncore_cutover.py `
   Legacy/Pipeline 内存增量约 0.93MB/1.20MB，一致性及零回退通过。
   长时 A4 仍未签收。
 - 阶段全套件：`1913 passed, 2 skipped in 40.24s`。
+
+## 8. PR #40 审查修正
+
+- 旧的 `20261208_visioncore_cutover_*.json` 全部保留、不再覆盖；新证据使用
+  `20261208_visioncore_acceptance_*_memory.json` 文件名，并附独立 verdict。
+  新旧并存，文档只以新证据作为当前签收口径。
+- 新 gate 默认要求 `schema_version=1.3`、干净且可归因的被测代码提交、至少
+  30 个 p95 样本；支持 `--expected-revision`、`--require-clean-git` 与
+  `--min-latency-samples`。dirty/unknown/revision mismatch 均不得签收。
+- A2 修正后真实复跑：**2 passed, 1 skipped in 18.17s**。required label
+  跨模式断言无条件执行，预测帧不再计入稳定 track。
+- 审查修正后全套件：`1918 passed, 2 skipped in 46.89s`。

@@ -163,8 +163,16 @@ def resolve_target_devices() -> tuple[list[str], list[str]]:
     names = [info.name for info in scan_cameras()]
     raw = os.environ.get("VDP_E2E_DEVICES", "").strip()
     if not raw:
-        device, _ = resolve_target_device()
-        return [device], names
+        requested_single = os.environ.get("VDP_E2E_DEVICE", "").strip()
+        if requested_single:
+            if requested_single not in names:
+                raise RuntimeError(
+                    f"VDP_E2E_DEVICE={requested_single!r} 不在已验证设备列表中: {names}"
+                )
+            return [requested_single], names
+        if not names:
+            raise RuntimeError("scan_cameras() 未验证到任何可用摄像头（0 个设备）")
+        return [names[0]], names
     requested = [item.strip() for item in raw.split(",") if item.strip()]
     if not 1 <= len(requested) <= 4:
         raise RuntimeError("VDP_E2E_DEVICES 必须包含 1..4 个设备名")
@@ -321,6 +329,7 @@ def evaluate_semantic(
 ) -> dict:
     """A2 语义：标签 + 合法框 + 多帧 track + Target/Cell 同一身份。"""
     required = [d for d in detections if d.get("label") == required_label]
+    real = [d for d in required if not d.get("predicted_only")]
 
     def valid_bbox(det: dict) -> bool:
         try:
@@ -337,7 +346,7 @@ def evaluate_semantic(
         )
 
     track_counts: dict[int, int] = {}
-    for det in required:
+    for det in real:
         track_id = det.get("track_id")
         if isinstance(track_id, int) and track_id >= 0:
             track_counts[track_id] = track_counts.get(track_id, 0) + 1
@@ -348,19 +357,23 @@ def evaluate_semantic(
         for det in cell_detections
         if det.get("label") == required_label
     }
-    bbox_ok = bool(required) and all(valid_bbox(det) for det in required)
+    bbox_ok = bool(real) and all(valid_bbox(det) for det in real)
     target_ok = bool(stable_ids & target_ids)
     cell_ok = bool(stable_ids & cell_ids)
+    observed = bool(real and bbox_ok and track_counts)
     return {
         "required_label": required_label,
         "required_detections": len(required),
+        "real_detections": len(real),
+        "predicted_excluded_count": len(required) - len(real),
         "bbox_valid": bbox_ok,
         "stable_track_ids": sorted(stable_ids),
         "target_track_ids": sorted(target_ids & stable_ids),
         "cell_track_ids": sorted(cell_ids & stable_ids),
         "target_verified": target_ok,
         "cell_verified": cell_ok,
-        "semantic_verified": bool(required and bbox_ok and stable_ids and target_ok and cell_ok),
+        "semantic_observed": observed,
+        "semantic_pass": bool(observed and stable_ids and target_ok and cell_ok),
     }
 
 
@@ -586,10 +599,10 @@ def run_e2e_scenario(
                 report.targets,
                 settings.required_label,
             )
-            observed = report.semantic_details["semantic_verified"]
-            report.semantic_details["semantic_observed"] = observed
             report.semantic_details["semantic_enforced"] = e2e_require_detection()
-            report.semantic_verified = observed and e2e_require_detection()
+            report.semantic_verified = (
+                report.semantic_details["semantic_pass"] and e2e_require_detection()
+            )
             if e2e_require_detection():
                 _require(
                     report.semantic_verified,
@@ -829,10 +842,10 @@ def run_multi_e2e_scenario(
                 detections, cell_detections, slot_report.targets,
                 settings.required_label,
             )
-            observed = slot_report.semantic_details["semantic_verified"]
-            slot_report.semantic_details["semantic_observed"] = observed
             slot_report.semantic_details["semantic_enforced"] = e2e_require_detection()
-            slot_report.semantic_verified = observed and e2e_require_detection()
+            slot_report.semantic_verified = (
+                slot_report.semantic_details["semantic_pass"] and e2e_require_detection()
+            )
             if e2e_require_detection():
                 _require(
                     slot_report.semantic_verified,
@@ -853,21 +866,29 @@ def run_multi_e2e_scenario(
         _require(not report.camera_errors, f"多路摄像头错误: {report.camera_errors}", logs)
     finally:
         if window is not None:
-            window.close()
-            QCoreApplication.processEvents()
-            _require(not window._infer_worker.isRunning(), "多路 InferWorker 未停止", logs)
-            _require(
-                window._camera_capture.get_all_workers() == [],
-                "多路 CameraCapture 有残留 worker",
-                logs,
-            )
-            _require(
-                not window._video_recorder._recorders,
-                "多路 VideoRecorder 有残留录制",
-                logs,
-            )
-            window.deleteLater()
-            QCoreApplication.processEvents()
+            cleanup_errors: list[Exception] = []
+            try:
+                window.close()
+                QCoreApplication.processEvents()
+                _require(not window._infer_worker.isRunning(), "多路 InferWorker 未停止", logs)
+                _require(
+                    window._camera_capture.get_all_workers() == [],
+                    "多路 CameraCapture 有残留 worker",
+                    logs,
+                )
+                _require(
+                    not window._video_recorder._recorders,
+                    "多路 VideoRecorder 有残留录制",
+                    logs,
+                )
+                window.deleteLater()
+                QCoreApplication.processEvents()
+            except Exception as exc:  # noqa: BLE001 - 清理异常不得掩盖原始失败
+                cleanup_errors.append(exc)
+            if cleanup_errors:
+                if sys.exc_info()[0] is None:
+                    raise AssertionError(f"多路清理失败: {cleanup_errors}")
+                logging.error("多路清理也出现异常（保留原始异常）: %s", cleanup_errors)
         logging.getLogger().removeHandler(logs)
     report.elapsed_s = time.monotonic() - start
     return report

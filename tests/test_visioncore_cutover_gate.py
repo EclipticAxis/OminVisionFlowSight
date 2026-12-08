@@ -20,7 +20,7 @@ def make_report() -> dict:
             "frames_skipped": 50,
             "wall_time_s": 100.0,
             "fps": 100.0,
-            "latency_s": {"p95": 0.01},
+            "latency_s": {"count": 100, "p95": 0.01},
             "memory": {
                 "start_rss_bytes": 1000,
                 "end_rss_bytes": 1000,
@@ -120,3 +120,42 @@ def test_cli_writes_machine_readable_verdict(tmp_path: Path):
 def test_invalid_budget_is_rejected():
     with pytest.raises(ValueError):
         evaluate_report(make_report(), max_fps_regression=-0.01)
+
+
+def test_gate_rejects_unknown_schema():
+    report = make_report()
+    report["schema_version"] = "1.2"
+    verdict = evaluate_report(report)
+    assert verdict["passed"] is False
+    assert next(c for c in verdict["checks"] if c["name"] == "schema_version")["passed"] is False
+
+
+def test_gate_rejects_dirty_git_and_revision_mismatch():
+    report = make_report()
+    report["git"]["dirty"] = True
+    assert evaluate_report(report)["passed"] is False
+    report = make_report()
+    report["git"]["revision"] = "deadbeef"
+    assert evaluate_report(report, expected_revision="abc1234")["passed"] is False
+    assert evaluate_report(report, expected_revision="deadbee")["passed"] is True
+
+
+def test_unknown_git_is_not_clean():
+    report = make_report()
+    report["git"]["dirty"] = None
+    verdict = evaluate_report(report)
+    assert verdict["passed"] is False
+    verdict = evaluate_report(report, require_clean_git=False)
+    assert verdict["passed"] is True
+    assert next(c for c in verdict["checks"] if c["name"] == "git_provenance")["status"] == "not_measured"
+
+
+def test_latency_sample_minimum():
+    report = make_report()
+    for mode in report["modes"].values():
+        mode["latency_s"]["count"] = 5
+    verdict = evaluate_report(report)
+    assert verdict["passed"] is False
+    check = next(c for c in verdict["checks"] if c["name"] == "latency_sample_count")
+    assert check["status"] == "not_measured"
+    assert verdict["summary"]["total"] == len(verdict["checks"])

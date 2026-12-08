@@ -144,7 +144,7 @@ def test_real_camera_mainwindow_e2e_legacy_pipeline_parity(
     - 双模式摄像头帧均真实到达 CameraCell 并持有可显示 QImage；
     - 双模式 detection_ready 均真实发出且 CameraCell.update_detections
       均被真实调用（叠加显示数据到达）；
-    - 双模式检出标签集合一致（同一真实画面、同一检测器）；
+    - 双模式 required label 检出状态一致（非 required 的偶发标签不用于对拍）；
     - TargetManager 终态结构可比（schema 一致、是否持有目标一致；
       track_id 依赖真实画面时序，跨独立运行不做逐字段相等断言——
       逐帧精确 parity 已由 test_inferworker_real_frame_integration.py
@@ -185,6 +185,10 @@ def test_real_camera_mainwindow_e2e_legacy_pipeline_parity(
 
     # 真实硬件采样时序不同，非 required 的偶发标签（如 tie）不得造成
     # 假回归；语义一致性由下方 required label + stable track 专项保证。
+    required_label = e2e_required_label()
+    assert (required_label in legacy.labels_seen) == (
+        required_label in pipeline.labels_seen
+    ), f"双模式 required label={required_label!r} 检出状态不一致 | {header}"
 
     assert bool(legacy.targets) == bool(pipeline.targets), (
         f"双模式 TargetManager 持有目标状态不一致 | {header}"
@@ -275,6 +279,10 @@ def test_real_camera_multi_slot_legacy_pipeline(
         assert left.frames_to_cell > 0 and right.frames_to_cell > 0, header
         assert left.detection_ready_count > 0 and right.detection_ready_count > 0, header
         assert left.cell_detection_updates > 0 and right.cell_detection_updates > 0, header
+        required_label = e2e_required_label()
+        assert (required_label in left.labels_seen) == (
+            required_label in right.labels_seen
+        ), f"slot{slot} required label={required_label!r} 不一致 | {header}"
         if e2e_require_detection():
             assert left.semantic_verified and right.semantic_verified, (
                 f"slot{slot} A2 语义未通过 | {header}"

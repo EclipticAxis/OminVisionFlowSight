@@ -12,6 +12,8 @@ import json
 import sys
 from pathlib import Path
 
+SUPPORTED_REPORT_SCHEMAS = {"1.3"}
+
 
 def _check(name: str, passed: bool, actual, threshold=None, *, status=None) -> dict:
     return {
@@ -31,6 +33,9 @@ def evaluate_report(
     max_memory_growth: float = 0.10,
     require_memory: bool = False,
     min_duration: float = 0.0,
+    require_clean_git: bool = True,
+    expected_revision: str | None = None,
+    min_latency_samples: int = 30,
 ) -> dict:
     """Return a machine-readable acceptance verdict for one A/B report."""
     for name, value in (
@@ -42,12 +47,51 @@ def evaluate_report(
             raise ValueError(f"{name} 必须 >= 0")
     if min_duration < 0:
         raise ValueError("min_duration 必须 >= 0")
+    if min_latency_samples < 1:
+        raise ValueError("min_latency_samples 必须 >= 1")
 
     modes = report.get("modes") or {}
     legacy = modes.get("legacy") or {}
     pipeline = modes.get("pipeline") or {}
     comparison = report.get("comparison") or {}
     checks: list[dict] = []
+
+    schema = report.get("schema_version")
+    checks.append(_check(
+        "schema_version", schema in SUPPORTED_REPORT_SCHEMAS, schema,
+        sorted(SUPPORTED_REPORT_SCHEMAS),
+    ))
+
+    git = report.get("git") or {}
+    dirty = git.get("dirty")
+    revision = str(git.get("revision") or "unknown")
+    if dirty is True:
+        git_ok, git_status = False, "fail"
+    elif dirty is None:
+        git_ok = not require_clean_git
+        git_status = "not_measured" if not require_clean_git else "fail"
+    else:
+        git_ok, git_status = True, "pass"
+    if expected_revision:
+        expected = expected_revision.strip()
+        revision_match = (
+            len(expected) >= 7
+            and revision != "unknown"
+            and (revision.startswith(expected) or expected.startswith(revision))
+        )
+        git_ok = git_ok and revision_match
+        if not revision_match:
+            git_status = "fail"
+    checks.append(_check(
+        "git_provenance", git_ok,
+        {
+            "dirty": dirty,
+            "revision": revision,
+            "expected_revision": expected_revision,
+        },
+        {"require_clean_git": require_clean_git},
+        status=git_status,
+    ))
 
     consistent = bool(comparison.get("consistent")) and comparison.get("frames_compared", 0) > 0
     checks.append(_check(
@@ -101,6 +145,17 @@ def evaluate_report(
 
     legacy_p95 = (legacy.get("latency_s") or {}).get("p95")
     pipeline_p95 = (pipeline.get("latency_s") or {}).get("p95")
+    latency_sample_count = min(
+        int((legacy.get("latency_s") or {}).get("count") or 0),
+        int((pipeline.get("latency_s") or {}).get("count") or 0),
+    )
+    checks.append(_check(
+        "latency_sample_count",
+        latency_sample_count >= min_latency_samples,
+        latency_sample_count,
+        {"min_latency_samples": min_latency_samples},
+        status="pass" if latency_sample_count >= min_latency_samples else "not_measured",
+    ))
     p95_ceiling = (
         legacy_p95 * (1.0 + max_p95_regression)
         if isinstance(legacy_p95, (int, float)) and legacy_p95 > 0
@@ -153,12 +208,13 @@ def evaluate_report(
     ))
 
     summary = {
+        "total": len(checks),
         "pass": sum(1 for check in checks if check["status"] == "pass"),
         "fail": sum(1 for check in checks if check["status"] == "fail"),
         "not_measured": sum(1 for check in checks if check["status"] == "not_measured"),
     }
     return {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "passed": all(check["passed"] for check in checks),
         "summary": summary,
         "budget": {
@@ -167,6 +223,9 @@ def evaluate_report(
             "max_memory_growth": max_memory_growth,
             "require_memory": bool(require_memory),
             "min_duration_s": min_duration,
+            "require_clean_git": bool(require_clean_git),
+            "expected_revision": expected_revision,
+            "min_latency_samples": min_latency_samples,
         },
         "source": {
             "schema_version": report.get("schema_version"),
@@ -191,6 +250,12 @@ def main(argv: list[str] | None = None) -> int:
                         help="缺少内存数据时判定失败")
     parser.add_argument("--min-duration", type=float, default=0.0,
                         help="两种模式都必须达到的最短测量秒数")
+    parser.add_argument("--require-clean-git", action=argparse.BooleanOptionalAction,
+                        default=True, help="要求证据来自干净且可归因的代码提交（默认开启）")
+    parser.add_argument("--expected-revision", default=None,
+                        help="被测代码 commit SHA（支持短 SHA）")
+    parser.add_argument("--min-latency-samples", type=int, default=30,
+                        help="p95 最小样本数，不足则证据不合格")
     parser.add_argument("--output", help="可选：将 verdict JSON 写入路径")
     args = parser.parse_args(argv)
 
@@ -203,9 +268,12 @@ def main(argv: list[str] | None = None) -> int:
             max_memory_growth=args.max_memory_growth,
             require_memory=args.require_memory,
             min_duration=args.min_duration,
+            require_clean_git=args.require_clean_git,
+            expected_revision=args.expected_revision,
+            min_latency_samples=args.min_latency_samples,
         )
         verdict["source"]["report_path"] = str(args.report)
-    except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, TypeError) as exc:
         verdict = {
             "schema_version": "1.0",
             "passed": False,
