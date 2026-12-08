@@ -2,7 +2,7 @@
 
 > **版本**：0.8.0（2026-12-08）
 > **范围**：0.7.x 既有契约 + `ai/inference.py`、`gui/settings_dialog.py`、`gui/main_window.py`、`gui/camera_cell.py`、`camera/recorder.py`、`benchmark/benchmark_visioncore_cutover.py` 及接管/录像验收测试
-> **状态**：0.6.x/0.7.x 已合入 main；0.8.0 位于本地 `codex/visioncore-cutover-readiness` 分支，未合入 main；默认仍为 Legacy
+> **状态**：0.6.x/0.7.x 已合入 main；0.8.0 位于本地 `codex/visioncore-cutover-readiness` 分支提交 `4d0c7d1`，未合入 main；默认仍为 Legacy
 
 ## 目标与背景
 

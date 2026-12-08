@@ -2,7 +2,7 @@
 
 > **版本**：1.0.0（2026-12-08）  
 > **范围**：`ai/inference.py`、`gui/settings_dialog.py`、`gui/main_window.py`、`gui/camera_cell.py`、`camera/recorder.py`、`benchmark/benchmark_visioncore_cutover.py` 及对应接管/录像回归测试  
-> **状态**：本地 `codex/visioncore-cutover-readiness` 分支实施；未合入 main；Pipeline 默认仍为 Legacy
+> **状态**：本地 `codex/visioncore-cutover-readiness` 分支提交 `4d0c7d1`；未合入 main；Pipeline 默认仍为 Legacy
 
 ---
 
@@ -155,6 +155,7 @@ venv\Scripts\python.exe -m pytest `
 
 ## 5. 本地验证与留痕
 
+- 功能提交：`4d0c7d1 feat(visioncore): 增加可逆灰度与接管验收`。
 - 基线（main `7023e8b`）：`1832 passed, 1 skipped`。
 - 回退/推理/设置/基准联合专项：`96 passed`。
 - 录像合成回归：`6 passed`；默认无硬件时 E2E 为 collection skip。
