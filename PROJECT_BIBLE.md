@@ -1,6 +1,6 @@
 # VisionBata（VisionDataPlatform）项目白皮书
 
-> **版本**：1.2.4
+> **版本**：1.2.5
 > **最后更新**：2026-12-08
 > **文档类型**：项目全量技术白皮书（PROJECT BIBLE）  
 > **目标读者**：新开发者、AI Agent、项目维护者  
@@ -938,9 +938,9 @@ MainWindow.closeEvent()
 | 2026-12-07 | FileFrameSource 与双模式录像回放（[设计](docs/file-frame-source.md) 1.1.0、[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.6.1）：新增 NPZ RGB 序列与常见视频源，统一 RGB、monotonic 时间戳、会话 frame_id、EOF/loop/close/reopen 与工厂注册；NPZ 非 NpzFile 统一 FrameSourceError、数组物化即关句柄；磁盘文件驱动双 slot、stride=2 的 Legacy/Pipeline 对拍，覆盖单路 EOF 隔离、predicted_only、TargetManager 终态与真实 tick 断流；源/回放相关 91 项及全套件 1787 项通过、1 项跳过） | ✅ 已合入 main（PR #37 → `c57f17b`） |
 
 | 2026-12-07 | CaptureStage 与 CoreFrame 信封接缝（[设计](docs/capture-stage.md) 1.2.0、[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.7.2）：CaptureStage 将 FrameSource 的 CoreFrame 写入 PipelineContext 并标记 EOF；新增 `submit_core_frame`，源 frame_id/timestamp/source_id 仅作元数据，Worker 自增 frame_id 决定推理相位，submitted_ts 统一负责 last_seen/throttle/latency，不再保留 arrival_ts 副本；裸数组入口 schema 与行为不变，兼容实现按 stub 实际签名逐字段传参；联合相关测试 219 项及全套件 1832 项通过、1 项跳过） | ✅ 已合入 main（PR #38 → `cfde995`） |
-| 2026-12-08 | VisionCore 接管准备与真实硬件验收（[设计](docs/visioncore-cutover-readiness.md) 1.0.0、[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.8.0）：新增默认关闭的实验性 Pipeline 开关、默认开启的连续 3 帧失败下一帧 Legacy 回退与 generation 防迟到覆盖；新增 Legacy/Pipeline 性能 A/B、确定性有界 soak 和真实摄像头 MainWindow E2E；修复录制动画 Qt6 `state()` 与池化 RecorderThread `_done` 停止契约。单摄像头真实硬件双模式/录制 2 项通过，全套件 1879 项通过、2 项跳过；默认 Legacy 与 InferWorker 宿主架构不变 | 🧪 本地分支提交 `4d0c7d1`，未合入 main |
-| 2026-12-08 | PR #39 审查修正（[设计](docs/visioncore-cutover-readiness.md) 1.0.1、[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.8.1）：真实 `_run_pipeline_mode` 三类故障变异验证；多 slot 独立 frame_id 相位；重复设置幂等；阈值单一轻量常量；git dirty 未知态；聚合摘要替代大体量逐帧产物；Recorder 5s 总预算与锁外停止；明确失败帧活动时刻与 orphan controller 边界。全套件 1895 项通过、2 项跳过，真实硬件复跑 2 项通过 | 🧪 本地分支审查修正，未合入 main |
-| 2026-12-08 | PR #39 复审 N1-N3（[设计](docs/visioncore-cutover-readiness.md) 1.0.2、[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.8.2）：新增独立录制控制锁串行化 start/stop/stop_all/shutdown，消除重启窗口停止请求丢失，字典锁仍仅短操作且停止总预算 ≤5s；过渡期 `is_recording=False` 显性化；同步 setter 幂等与阈值常量 docstring。全套件 1896 项通过、2 项跳过，真实硬件复跑 2 项通过 | 🧪 本地分支复审修正，未合入 main |
+| 2026-12-08 | VisionCore 接管准备与真实硬件验收（[设计](docs/visioncore-cutover-readiness.md) 1.0.0、[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.8.0）：新增默认关闭的实验性 Pipeline 开关、默认开启的连续 3 帧失败下一帧 Legacy 回退与 generation 防迟到覆盖；新增 Legacy/Pipeline 性能 A/B、确定性有界 soak 和真实摄像头 MainWindow E2E；修复录制动画 Qt6 `state()` 与池化 RecorderThread `_done` 停止契约。单摄像头真实硬件双模式/录制 2 项通过，全套件 1879 项通过、2 项跳过；默认 Legacy 与 InferWorker 宿主架构不变 | ✅ 已合入 main（PR #39 → `41a6f2f`） |
+| 2026-12-08 | PR #39 审查修正（[设计](docs/visioncore-cutover-readiness.md) 1.0.1、[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.8.1）：真实 `_run_pipeline_mode` 三类故障变异验证；多 slot 独立 frame_id 相位；重复设置幂等；阈值单一轻量常量；git dirty 未知态；聚合摘要替代大体量逐帧产物；Recorder 5s 总预算与锁外停止；明确失败帧活动时刻与 orphan controller 边界。全套件 1895 项通过、2 项跳过，真实硬件复跑 2 项通过 | ✅ 已合入 main（PR #39 → `41a6f2f`） |
+| 2026-12-08 | PR #39 复审 N1-N3（[设计](docs/visioncore-cutover-readiness.md) 1.0.2、[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.8.2）：新增独立录制控制锁串行化 start/stop/stop_all/shutdown，消除重启窗口停止请求丢失，字典锁仍仅短操作且停止总预算 ≤5s；过渡期 `is_recording=False` 显性化；同步 setter 幂等与阈值常量 docstring。全套件 1896 项通过、2 项跳过，真实硬件复跑 2 项通过 | ✅ 已合入 main（PR #39 → `41a6f2f`） |
 
 ### 11.3 已知问题
 

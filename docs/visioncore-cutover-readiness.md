@@ -2,7 +2,7 @@
 
 > **版本**：1.0.2（2026-12-08）
 > **范围**：`ai/inference.py`、`gui/settings_dialog.py`、`gui/main_window.py`、`gui/camera_cell.py`、`camera/recorder.py`、`benchmark/benchmark_visioncore_cutover.py` 及对应接管/录像回归测试  
-> **状态**：本地 `codex/visioncore-cutover-readiness` 分支；包含 PR #39 审查修正；未合入 main；Pipeline 默认仍为 Legacy
+> **状态**：已合入 main（PR #39 → `41a6f2f`）；Pipeline 默认仍为 Legacy
 
 ---
 
