@@ -1,6 +1,6 @@
 # VisionCore 接管准备：可逆灰度、性能 A/B 与真实硬件验收
 
-> **版本**：1.0.1（2026-12-08）
+> **版本**：1.0.2（2026-12-08）
 > **范围**：`ai/inference.py`、`gui/settings_dialog.py`、`gui/main_window.py`、`gui/camera_cell.py`、`camera/recorder.py`、`benchmark/benchmark_visioncore_cutover.py` 及对应接管/录像回归测试  
 > **状态**：本地 `codex/visioncore-cutover-readiness` 分支；包含 PR #39 审查修正；未合入 main；Pipeline 默认仍为 Legacy
 
@@ -101,7 +101,7 @@ generation 内计数和回退；MainWindow 落盘前也检查 Worker 当前实�
 | C14 | 基准 frames_hit/skipped 以每个 slot 的实际 `frame_id % stride` 计数 | 禁止用全局 submitted 推算；必须保留多 slot 非重合配置测试 |
 | C15 | git status 失败时报告 `dirty=null`，不得冒充干净 | git revision/branch 仍回退 `unknown` |
 | C16 | `--compact` 在内存完成一致性比较后省略 `snapshot.per_frame` | 入库仅聚合摘要；全量逐帧快照仅作本地/CI artifact |
-| C17 | RecorderThread.stop 总等待预算 ≤5s；旧 recorder 在 VideoRecorder 锁外停止 | join 只能使用剩余预算，start_record 不得持全局锁等待编码收口 |
+| C17 | RecorderThread.stop 总等待预算 ≤5s；start/stop/stop_all 由独立控制锁串行化，字典锁只做短操作 | join 只能用剩余预算；stop_record 不得在重启窗口返回 None 吞掉停止；重启过渡期 `is_recording` 可暂时为 False，随后到达的停止必须停掉新实例 |
 
 ## 4. 使用与维护指南
 
@@ -166,6 +166,12 @@ venv\Scripts\python.exe -m pytest `
 后处理异常。2026-12-08 变异验证临时删除三处 `_pipeline_frame_error = e`
 后三项全部按预期失败（`3 failed`），恢复后 failover 全套 `10 passed`。
 
+复审 N1 由 `test_stop_record_waits_and_stops_new_instance` 覆盖：测试用 event
+卡住旧 recorder 的停止，在重启窗口并发调用 `stop_record`，先证明停止请求
+没有提前返回且 `is_recording` 处于文档允许的过渡 False，再释放旧实例，最终
+确认新实例也被停止。N2/N3 同步修正 setter docstring：仅值变化才重置计数，
+阈值引用 `PIPELINE_FAILURE_THRESHOLD` 而不再硬编码数字。
+
 ## 5. 本地验证与留痕
 
 - 功能提交：`4d0c7d1 feat(visioncore): 增加可逆灰度与接管验收`。
@@ -186,10 +192,10 @@ venv\Scripts\python.exe -m pytest `
 - 四份入库报告均为 `--compact` 聚合摘要（约 3KB/份），不含逐帧快照；
   全量快照只在本地或 CI artifact 中按需生成。
 - 真实硬件 `ASUS FHD webcam` + `models/yolo26n.pt`：
-  最新复跑 `2 passed in 15.66s`，覆盖 Legacy/Pipeline→MainWindow/CameraCell、Pipeline
+  最新复跑 `2 passed in 18.13s`，覆盖 Legacy/Pipeline→MainWindow/CameraCell、Pipeline
   零回退，以及真实录制按钮启停和 MP4 PyAV 解码。因画面无保证目标，使用
   `VDP_E2E_REQUIRE_DETECTION=0`，不声称完成真实目标语义识别验收。
-- 审查修正后最终全套件：`1895 passed, 2 skipped in 39.78s`；额外跳过项为默认关闭的
+- 复审修正后最终全套件：`1896 passed, 2 skipped in 40.35s`；额外跳过项为默认关闭的
   真实硬件 E2E 模块。
 - 所有代码、测试、文档和结果均通过显式文件清单 `git add` 提交；根目录与
   `models/` 下既有未跟踪模型权重不纳入提交。

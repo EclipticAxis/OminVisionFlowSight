@@ -1,8 +1,8 @@
 # InferWorker Legacy 行为基线与 Pipeline 对拍契约
 
-> **版本**：0.8.1（2026-12-08）
+> **版本**：0.8.2（2026-12-08）
 > **范围**：0.7.x 既有契约 + `ai/inference.py`、`gui/settings_dialog.py`、`gui/main_window.py`、`gui/camera_cell.py`、`camera/recorder.py`、`benchmark/benchmark_visioncore_cutover.py` 及接管/录像验收测试
-> **状态**：0.6.x/0.7.x 已合入 main；0.8.x 位于本地 `codex/visioncore-cutover-readiness` 分支，未合入 main；0.8.1 为 PR #39 审查修正，默认仍为 Legacy
+> **状态**：0.6.x/0.7.x 已合入 main；0.8.x 位于本地 `codex/visioncore-cutover-readiness` 分支，未合入 main；0.8.2 为 PR #39 复审修正，默认仍为 Legacy
 
 ## 目标与背景
 
@@ -63,6 +63,10 @@ VisionCore Pipeline（C8）正在逐里程碑迁移 Legacy 推理路径。迁移
 - **0.8.1 审查修正**：真实 `_run_pipeline_mode` 三类故障变异验证、多 slot 独立
   相位计数、重复设置幂等、聚合摘要、git dirty 未知态，以及 Recorder 停止预算/
   锁外等待；明确失败帧活动时刻与 TargetManager.tick 的关系，orphan controller 不接入。
+
+- **0.8.2 复审修正**：录制 start/stop/stop_all 由独立控制锁串行化，消除重启
+  窗口停止请求丢失；保留字典锁短操作与 5s 总等待预算，明确过渡期
+  `is_recording=False`；同步 Pipeline setter docstring 与阈值常量。
 
 **明确边界**：0.1.0–0.4.0 是 `_process_slot_frame` 级单元契约 + run 级
 单写契约；0.5.0 扩展到真实图像内容驱动的 run 级集成；0.8.0 新增单摄像头

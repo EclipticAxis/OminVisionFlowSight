@@ -285,3 +285,65 @@ class TestP3StopBudgetAndLockFreeStart:
             for r in created:
                 real_stop(r)
             recorder._pool.shutdown(wait=True)
+
+
+class TestN1StopRequestOrdering:
+    """N1：start_record 重启窗口中的 stop_record 不得静默丢失。"""
+
+    def test_stop_record_waits_and_stops_new_instance(self, tmp_path, monkeypatch):
+        recorder = VideoRecorder(output_dir=tmp_path / "rec")
+        old_stop_started = threading.Event()
+        release_old_stop = threading.Event()
+        new_stop_called = threading.Event()
+        stop_returned = threading.Event()
+
+        class FakeOldRecorder:
+            def stop(self):
+                old_stop_started.set()
+                assert release_old_stop.wait(timeout=2.0)
+
+        class FakeNewRecorder:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def run(self):
+                pass
+
+            def stop(self):
+                new_stop_called.set()
+
+        recorder._recorders[0] = FakeOldRecorder()
+        monkeypatch.setattr("camera.recorder._RecorderThread", FakeNewRecorder)
+
+        start_thread = threading.Thread(
+            target=recorder.start_record,
+            args=(0,),
+            kwargs={"path": str(tmp_path / "new.mp4"), "width": 64, "height": 48, "fps": 10},
+        )
+
+        def request_stop():
+            recorder.stop_record(0)
+            stop_returned.set()
+
+        stop_thread = threading.Thread(target=request_stop)
+        try:
+            start_thread.start()
+            assert old_stop_started.wait(timeout=2.0)
+            stop_thread.start()
+
+            # 旧 recorder 尚未停止完成时，stop_record 不得提前返回；
+            # 过渡窗口字典暂时为空是可观察但已文档化的行为。
+            assert stop_returned.wait(timeout=0.05) is False
+            assert new_stop_called.is_set() is False
+            assert recorder.is_recording(0) is False
+
+            release_old_stop.set()
+            assert stop_returned.wait(timeout=2.0)
+            assert new_stop_called.is_set()
+            assert recorder.is_recording(0) is False
+        finally:
+            release_old_stop.set()
+            for thread in (start_thread, stop_thread):
+                if thread.is_alive():
+                    thread.join(timeout=2.0)
+            recorder.shutdown()

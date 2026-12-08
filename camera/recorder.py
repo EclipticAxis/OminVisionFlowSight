@@ -108,6 +108,9 @@ class VideoRecorder:
         self._output_dir.mkdir(parents=True, exist_ok=True)
         self._recorders: dict[int, _RecorderThread] = {}
         self._lock = threading.Lock()
+        # start/stop 控制顺序与字典短读写分离：stop 的编码等待不得持有
+        # _lock，但也绝不能在重启窗口吞掉另一个线程的停止请求。
+        self._control_lock = threading.RLock()
         self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="RecorderPool")
 
     def set_output_dir(self, path: str | Path) -> None:
@@ -116,38 +119,31 @@ class VideoRecorder:
         logging.info("VideoRecorder: output directory changed to %s", self._output_dir)
 
     def start_record(self, slot_id: int, path: str | None = None, width: int = 640, height: int = 480, fps: int = 30) -> None:
-        with self._lock:
-            existing = self._recorders.pop(slot_id, None)
+        # control_lock 覆盖整个重启过程。stop_record 在旧实例停止期间不得
+        # 进入并返回 None；它会在新实例插入后继续，并正确停掉新实例。
+        with self._control_lock:
+            with self._lock:
+                existing = self._recorders.pop(slot_id, None)
 
-        # 旧 recorder 在锁外停止：stop 含编码 flush 与容器关闭等待（最长 5s），
-        # 持全局锁会让 push_frame/stop_record/is_recording 全部一同阻塞。
-        if existing is not None:
-            existing.stop()
-            logging.info("VideoRecorder: stopped previous recording for slot %d", slot_id)
+            # 字典锁仍在停止前释放，push_frame/is_recording 不被编码等待阻塞。
+            if existing is not None:
+                existing.stop()
+                logging.info("VideoRecorder: stopped previous recording for slot %d", slot_id)
 
-        if path is None:
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            filename = f"slot_{slot_id}_{timestamp}.mp4"
-            output_path = str(self._output_dir / filename)
-        else:
-            output_path = str(path)
-            Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+            if path is None:
+                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                filename = f"slot_{slot_id}_{timestamp}.mp4"
+                output_path = str(self._output_dir / filename)
+            else:
+                output_path = str(path)
+                Path(output_path).parent.mkdir(parents=True, exist_ok=True)
 
-        recorder = _RecorderThread(slot_id, output_path, width, height, fps)
+            recorder = _RecorderThread(slot_id, output_path, width, height, fps)
+            with self._lock:
+                self._recorders[slot_id] = recorder
 
-        with self._lock:
-            # 并发 start 竞态收口：另一线程可能在我们 pop 之后、插入之前
-            # 抢先写入同 slot recorder；将其移出并在锁外停止，保证字典内
-            # 同一 slot 至多一个 recorder，且被替换者的池任务一定被停止。
-            raced = self._recorders.pop(slot_id, None)
-            self._recorders[slot_id] = recorder
-
-        if raced is not None:
-            raced.stop()
-            logging.info("VideoRecorder: stopped raced recording for slot %d", slot_id)
-
-        self._pool.submit(recorder.run)
-        logging.info("VideoRecorder: started recording slot %d -> %s", slot_id, output_path)
+            self._pool.submit(recorder.run)
+            logging.info("VideoRecorder: started recording slot %d -> %s", slot_id, output_path)
 
     def start_recording(self, slot_id: int, width: int, height: int, fps: int) -> None:
         self.start_record(slot_id, path=None, width=width, height=height, fps=fps)
@@ -162,11 +158,12 @@ class VideoRecorder:
         self.push_frame(slot_id, frame)
 
     def stop_record(self, slot_id: int) -> None:
-        with self._lock:
-            recorder = self._recorders.pop(slot_id, None)
-        if recorder is not None:
-            recorder.stop()
-            logging.info("VideoRecorder: stopped recording slot %d", slot_id)
+        with self._control_lock:
+            with self._lock:
+                recorder = self._recorders.pop(slot_id, None)
+            if recorder is not None:
+                recorder.stop()
+                logging.info("VideoRecorder: stopped recording slot %d", slot_id)
 
     def stop_recording(self, slot_id: int) -> None:
         self.stop_record(slot_id)
@@ -176,17 +173,19 @@ class VideoRecorder:
             return slot_id in self._recorders
 
     def stop_all(self) -> None:
-        with self._lock:
-            recorders = dict(self._recorders)
-            self._recorders.clear()
+        with self._control_lock:
+            with self._lock:
+                recorders = dict(self._recorders)
+                self._recorders.clear()
 
-        for slot_id, recorder in recorders.items():
-            recorder.stop()
-            logging.info("VideoRecorder: stopped recording slot %d", slot_id)
+            for slot_id, recorder in recorders.items():
+                recorder.stop()
+                logging.info("VideoRecorder: stopped recording slot %d", slot_id)
 
-        logging.info("VideoRecorder: all recordings stopped")
+            logging.info("VideoRecorder: all recordings stopped")
 
     def shutdown(self) -> None:
-        self.stop_all()
-        self._pool.shutdown(wait=True, cancel_futures=False)
-        logging.info("VideoRecorder: thread pool shut down")
+        with self._control_lock:
+            self.stop_all()
+            self._pool.shutdown(wait=True, cancel_futures=False)
+            logging.info("VideoRecorder: thread pool shut down")

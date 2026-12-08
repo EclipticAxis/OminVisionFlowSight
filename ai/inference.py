@@ -615,7 +615,8 @@ class InferWorker(QThread):
         两种模式调用**相同的后端方法**（同一个 YOLO 模型、同一个
         DetectionTracker、同一个 TargetManager），仅组织方式不同。
 
-        手动调用本方法会清空 Pipeline 连续失败计数；自动回退后重新设为
+        仅当目标值与当前实际模式不同时，本方法才清空 Pipeline 连续失败计数
+        并推进 generation；重复下发当前值为 no-op。自动回退后重新设为
         ``True`` 因而等价于一次显式重试。自动回退只影响后续帧，不在失败帧
         重复执行 Legacy。
 
@@ -647,8 +648,8 @@ class InferWorker(QThread):
     def set_pipeline_auto_fallback(self, enabled: bool) -> None:
         """设置 Pipeline 连续失败后的自动 Legacy 回退（默认开启）。
 
-        自动回退阈值固定为 3 个连续 Pipeline 推理帧。任一成功 Pipeline
-        推理帧会清零计数；跳帧和 Legacy 帧不参与计数。
+        自动回退阈值由 ``PIPELINE_FAILURE_THRESHOLD`` 单点定义。任一成功
+        Pipeline 推理帧会清零计数；跳帧和 Legacy 帧不参与计数。
         """
         normalized = bool(enabled)
         if normalized == self._pipeline_auto_fallback:
