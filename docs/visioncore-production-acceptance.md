@@ -137,7 +137,7 @@ start→end，不做绝对 RSS 高低比较。
   `--min-latency-samples`。dirty/unknown/revision mismatch 均不得签收。
 - A2 修正后真实复跑：**2 passed, 1 skipped in 18.17s**。required label
   跨模式断言无条件执行，预测帧不再计入稳定 track。
-- 审查修正后全套件：`1918 passed, 2 skipped in 46.89s`。
+- 审查修正后全套件：`1918 passed, 2 skipped in 39.90s`。
 - 新证据均在被测提交 `d94622b` 的干净工作区生成，`git.dirty=false`，
   verdict 的 `expected_revision=d94622b` 全部匹配；证据存储 commit 不参与测量。
 - 编排新证据：未通过，Legacy/Pipeline FPS 为 357.14/333.80（FPS 回归超 5%），
@@ -146,3 +146,6 @@ start→end，不做绝对 RSS 高低比较。
   一致性、零回退、FPS/p95、内存与最短时长检查。
 - 真实模型 30 帧新证据：通过；5 帧新证据因 `latency_sample_count < 30`
   被正确判为证据不足，不再以短样本 p95 冒充签收。
+- CI `benchmark-and-gate` 已在真实 PR 头通过：checkout 使用 PR 头 SHA，安装
+  最小 Qt 系统库与 benchmark 依赖，事件驱动时延测量、内存检查及
+  `expected_revision` 均通过。证据以 CI artifact 与上述本地历史证据并存。

@@ -237,7 +237,7 @@ python tools/check_markdown_fences.py                 # Markdown 围栏配对检
 真实摄像头 + 真实模型 + MainWindow 的 opt-in E2E，以及真实模型性能/soak 命令，
 见 [VisionCore 接管准备](./docs/visioncore-cutover-readiness.md)。
 
-> 说明：全套件 1918 项通过、2 项跳过（2026-12-08，46.89s）；其中真实摄像头 E2E 默认跳过，显式硬件运行为 2 项通过。架构守护用例通过 `tests/_runtime_checks.py` 在子进程中检查 import 副作用，并使用 UTF-8 避免 Windows 中文区域编码影响。
+> 说明：全套件 1918 项通过、2 项跳过（2026-12-08，39.90s）；其中真实摄像头 E2E 默认跳过，显式硬件运行为 2 项通过。架构守护用例通过 `tests/_runtime_checks.py` 在子进程中检查 import 副作用，并使用 UTF-8 避免 Windows 中文区域编码影响。
 
 ## 文档
 
