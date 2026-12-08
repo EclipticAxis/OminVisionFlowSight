@@ -194,6 +194,33 @@ def test_report_includes_bounded_memory_measurements(report_small):
         assert "不等于内存泄漏证明" in memory["note"]
 
 
+def test_pipeline_stage_and_worker_profiling(report_small):
+    profiling = report_small["modes"]["pipeline"]["profiling"]
+    assert {
+        "detect", "track", "shared_postprocess", "targets", "events",
+    } <= set(profiling["stage_latency_s"])
+    assert all(
+        item["count"] > 0 for item in profiling["stage_latency_s"].values()
+    )
+    assert "_run_inference" in profiling["worker_latency_s"]
+    assert profiling["worker_latency_s"]["_run_inference"]["count"] > 0
+
+
+def test_repeat_aggregates_independent_runs(qapp, tmp_path):
+    cfg = bvc.BenchmarkConfig(frames=2, slots=1, stride=1, warmup=1, repeat=2)
+    report = bvc.run_benchmark(cfg, workdir=tmp_path)
+    assert report["schema_version"] == "1.4"
+    assert report["config"]["repeat"] == 2
+    assert len(report["repetitions"]) == 2
+    assert report["aggregate"]["repeat"] == 2
+    assert report["aggregate"]["strategy"] == "median_of_independent_runs"
+    assert report["aggregate"]["modes"]["pipeline"]["fps_median"] > 0
+    assert report["comparison"]["consistent"] is True
+    json.dumps(report)  # 不得因 repetitions 自引用而循环
+    for repetition in report["repetitions"]:
+        assert repetition["modes"]["pipeline"]["snapshot"]["per_frame_omitted"] is True
+
+
 def test_benchmark_restores_inferworker_class_patches(qapp, tmp_path):
     from ai.inference import InferWorker
 

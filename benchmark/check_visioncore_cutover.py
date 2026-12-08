@@ -12,7 +12,7 @@ import json
 import sys
 from pathlib import Path
 
-SUPPORTED_REPORT_SCHEMAS = {"1.3"}
+SUPPORTED_REPORT_SCHEMAS = {"1.3", "1.4"}
 
 
 def _check(name: str, passed: bool, actual, threshold=None, *, status=None) -> dict:
@@ -22,6 +22,107 @@ def _check(name: str, passed: bool, actual, threshold=None, *, status=None) -> d
         "status": status or ("pass" if passed else "fail"),
         "actual": actual,
         "threshold": threshold,
+    }
+
+
+def _evaluate_repetitions(report: dict, **options) -> dict:
+    verdicts = [evaluate_report(item, **options) for item in report["repetitions"]]
+    schema = report.get("schema_version")
+    per_run_excluded = {"fps_regression", "p95_latency_regression"}
+    foundation_pass = all(
+        check["passed"]
+        for verdict in verdicts
+        for check in verdict["checks"]
+        if check["name"] not in per_run_excluded
+    )
+    aggregate = report.get("aggregate") or {}
+    aggregate_modes = aggregate.get("modes") or {}
+
+    def metric(mode: str, aggregate_key: str, per_run_key: str) -> float:
+        if aggregate_modes.get(mode, {}).get(aggregate_key) is not None:
+            return float(aggregate_modes[mode][aggregate_key])
+        from statistics import median
+
+        return float(median(
+            run["modes"][mode][per_run_key] for run in report["repetitions"]
+        ))
+
+    legacy_fps = metric("legacy", "fps_median", "fps")
+    pipeline_fps = metric("pipeline", "fps_median", "fps")
+    fps_floor = legacy_fps * (1.0 - options["max_fps_regression"])
+    aggregate_fps = _check(
+        "aggregate_fps_regression",
+        legacy_fps > 0 and pipeline_fps >= fps_floor,
+        {"legacy_fps_median": legacy_fps, "pipeline_fps_median": pipeline_fps},
+        {"pipeline_min_fps": fps_floor, "max_regression": options["max_fps_regression"]},
+    )
+    if aggregate_modes.get("legacy", {}).get("latency_p95_s_median") is not None:
+        legacy_p95 = float(aggregate_modes["legacy"]["latency_p95_s_median"])
+        pipeline_p95 = float(aggregate_modes["pipeline"]["latency_p95_s_median"])
+    else:
+        from statistics import median
+
+        legacy_p95 = float(median(
+            run["modes"]["legacy"]["latency_s"]["p95"]
+            for run in report["repetitions"]
+        ))
+        pipeline_p95 = float(median(
+            run["modes"]["pipeline"]["latency_s"]["p95"]
+            for run in report["repetitions"]
+        ))
+    p95_ceiling = legacy_p95 * (1.0 + options["max_p95_regression"])
+    aggregate_p95 = _check(
+        "aggregate_p95_latency_regression",
+        pipeline_p95 <= p95_ceiling,
+        {"legacy_p95_s_median": legacy_p95, "pipeline_p95_s_median": pipeline_p95},
+        {"pipeline_max_p95_s": p95_ceiling, "max_regression": options["max_p95_regression"]},
+    )
+    passed = (
+        schema in SUPPORTED_REPORT_SCHEMAS
+        and foundation_pass
+        and aggregate_fps["passed"]
+        and aggregate_p95["passed"]
+    )
+    checks = [
+        _check("schema_version", schema in SUPPORTED_REPORT_SCHEMAS, schema,
+               sorted(SUPPORTED_REPORT_SCHEMAS)),
+        _check(
+            "repetition_foundation", foundation_pass,
+            {
+                "repeat": len(verdicts),
+                "failed_checks": [
+                    check["name"]
+                    for verdict in verdicts
+                    for check in verdict["checks"]
+                    if not check["passed"] and check["name"] not in per_run_excluded
+                ],
+            },
+            "每次功能/provenance/内存/样本检查均须通过；性能按中位数",
+        ),
+        aggregate_fps,
+        aggregate_p95,
+    ]
+    summary = {
+        "total": len(checks),
+        "pass": sum(check["status"] == "pass" for check in checks),
+        "fail": sum(check["status"] == "fail" for check in checks),
+        "not_measured": sum(v["summary"]["not_measured"] for v in verdicts),
+        "repetitions_total": len(verdicts),
+    }
+    return {
+        "schema_version": "1.1",
+        "passed": passed,
+        "summary": summary,
+        "budget": verdicts[0]["budget"] if verdicts else options,
+        "source": {
+            "schema_version": schema,
+            "scope": (report.get("measurement") or {}).get("scope"),
+            "config": report.get("config"),
+            "git": report.get("git"),
+            "aggregate": report.get("aggregate"),
+        },
+        "checks": checks,
+        "repetition_verdicts": verdicts,
     }
 
 
@@ -49,6 +150,19 @@ def evaluate_report(
         raise ValueError("min_duration 必须 >= 0")
     if min_latency_samples < 1:
         raise ValueError("min_latency_samples 必须 >= 1")
+
+    if report.get("repetitions"):
+        return _evaluate_repetitions(
+            report,
+            max_fps_regression=max_fps_regression,
+            max_p95_regression=max_p95_regression,
+            max_memory_growth=max_memory_growth,
+            require_memory=require_memory,
+            min_duration=min_duration,
+            require_clean_git=require_clean_git,
+            expected_revision=expected_revision,
+            min_latency_samples=min_latency_samples,
+        )
 
     modes = report.get("modes") or {}
     legacy = modes.get("legacy") or {}

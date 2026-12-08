@@ -45,7 +45,7 @@ jobs:
       - name: Run deterministic Legacy/Pipeline benchmark
         run: |
           python benchmark/benchmark_visioncore_cutover.py \
-            --compact --frames 60 --slots 2 --stride 2 --warmup 5 \
+            --compact --repeat 3 --frames 60 --slots 2 --stride 2 --warmup 5 \
             --tag github-actions-clean-head \
             --output benchmark/results/cutover/ci_cutover.json
       - name: Enforce acceptance gate at clean PR head
