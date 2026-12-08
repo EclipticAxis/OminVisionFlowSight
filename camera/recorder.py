@@ -1,6 +1,7 @@
 import logging
 import queue
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
@@ -86,10 +87,18 @@ class _RecorderThread(threading.Thread):
         self._queue.put(self._sentinel)
         # Thread 本体可能从未 start()（run 由线程池执行），join 会抛
         # RuntimeError；改为等待 _done 事件确认编码 flush 与容器关闭真正完成。
-        if not self._done.wait(timeout=5.0):
+        # 总等待预算 5s（deadline 制）：_done 等待与防御性 join 共享同一
+        # deadline，避免旧实现 wait(5)+join(5) 最坏 10s 阻塞调用方。
+        deadline = time.monotonic() + 5.0
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0 or not self._done.wait(timeout=remaining):
             logging.warning("RecorderThread[%d] did not terminate within timeout", self._slot_id)
         if self.ident is not None:
-            self.join(timeout=5.0)
+            remaining = deadline - time.monotonic()
+            if remaining > 0.0:
+                self.join(timeout=remaining)
+            else:
+                logging.warning("RecorderThread[%d] skip join: no remaining budget", self._slot_id)
 
 
 class VideoRecorder:
@@ -108,21 +117,34 @@ class VideoRecorder:
 
     def start_record(self, slot_id: int, path: str | None = None, width: int = 640, height: int = 480, fps: int = 30) -> None:
         with self._lock:
-            existing = self._recorders.get(slot_id)
-            if existing is not None:
-                existing.stop()
-                logging.info("VideoRecorder: stopped previous recording for slot %d", slot_id)
+            existing = self._recorders.pop(slot_id, None)
 
-            if path is None:
-                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-                filename = f"slot_{slot_id}_{timestamp}.mp4"
-                output_path = str(self._output_dir / filename)
-            else:
-                output_path = str(path)
-                Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        # 旧 recorder 在锁外停止：stop 含编码 flush 与容器关闭等待（最长 5s），
+        # 持全局锁会让 push_frame/stop_record/is_recording 全部一同阻塞。
+        if existing is not None:
+            existing.stop()
+            logging.info("VideoRecorder: stopped previous recording for slot %d", slot_id)
 
-            recorder = _RecorderThread(slot_id, output_path, width, height, fps)
+        if path is None:
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            filename = f"slot_{slot_id}_{timestamp}.mp4"
+            output_path = str(self._output_dir / filename)
+        else:
+            output_path = str(path)
+            Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+
+        recorder = _RecorderThread(slot_id, output_path, width, height, fps)
+
+        with self._lock:
+            # 并发 start 竞态收口：另一线程可能在我们 pop 之后、插入之前
+            # 抢先写入同 slot recorder；将其移出并在锁外停止，保证字典内
+            # 同一 slot 至多一个 recorder，且被替换者的池任务一定被停止。
+            raced = self._recorders.pop(slot_id, None)
             self._recorders[slot_id] = recorder
+
+        if raced is not None:
+            raced.stop()
+            logging.info("VideoRecorder: stopped raced recording for slot %d", slot_id)
 
         self._pool.submit(recorder.run)
         logging.info("VideoRecorder: started recording slot %d -> %s", slot_id, output_path)

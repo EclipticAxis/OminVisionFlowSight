@@ -1,8 +1,8 @@
 # VisionCore 接管准备：可逆灰度、性能 A/B 与真实硬件验收
 
-> **版本**：1.0.0（2026-12-08）  
+> **版本**：1.0.1（2026-12-08）
 > **范围**：`ai/inference.py`、`gui/settings_dialog.py`、`gui/main_window.py`、`gui/camera_cell.py`、`camera/recorder.py`、`benchmark/benchmark_visioncore_cutover.py` 及对应接管/录像回归测试  
-> **状态**：本地 `codex/visioncore-cutover-readiness` 分支提交 `4d0c7d1`；未合入 main；Pipeline 默认仍为 Legacy
+> **状态**：本地 `codex/visioncore-cutover-readiness` 分支；包含 PR #39 审查修正；未合入 main；Pipeline 默认仍为 Legacy
 
 ---
 
@@ -88,15 +88,20 @@ generation 内计数和回退；MainWindow 落盘前也检查 Worker 当前实�
 | C1 | 默认模式保持 `pipeline_enabled=False`，自动回退默认开启 | 未完成真实硬件、性能与长稳验收前不得翻转默认值 |
 | C2 | 仅实际尝试 Pipeline 的推理帧参与失败计数；跳帧/Legacy 帧不参与 | 修改 stride 或模式分支时保持该口径 |
 | C3 | 任一成功 Pipeline 推理帧清零连续失败计数 | 空检测但无异常仍属成功，不得按检测数量计失败 |
-| C4 | 连续 3 个失败推理帧后自动关闭 Pipeline | 改阈值必须同步 UI 文案、测试与本文档 |
+| C4 | 连续 3 个失败推理帧后自动关闭 Pipeline | 阈值唯一定义于 `visioncore/pipeline/policy.py`，Worker/UI/测试共享；改阈值仍须同步本文档 |
 | C5 | 自动回退只影响后续帧，失败帧绝不重放 Legacy | 防止 Tracker、TargetManager 与事件同帧双写 |
 | C6 | 已返回空结果的 Stage/runtime 异常与上抛到 run 防火带的异常都计数 | 两条异常路径不得重复计数同一帧 |
-| C7 | 手动 `set_pipeline_enabled()` 清零连续失败计数 | 自动回退后的显式重开构成新的灰度尝试 |
+| C7 | 仅实际模式变化才清零计数并推进 generation；重复下发当前值为 no-op | 保存其他 AI 参数不得重置失败窗口；自动回退后的显式重开构成新尝试 |
 | C8 | MainWindow 收到回退信号后持久化 `pipeline_enabled=False` 并提示，不重复调用 setter | 避免覆盖 Worker 状态和重复日志/计数 |
 | C9 | 默认基准只声明编排开销；真实模型必须显式 opt-in | JSON `measurement.scope` 与 notes 不得弱化 |
 | C10 | 真实硬件 E2E 默认跳过，资源必须有界等待并可靠清理 | 不得用 mock 冒充真实摄像头/模型/MainWindow，不得写用户录像目录 |
 | C11 | 基准与 E2E 不得静默接受 Pipeline 中途回退 | 基准禁用回退；E2E 断言零回退且结束时仍为 Pipeline |
 | C12 | 录制状态动画使用 Qt6 `state()`；池化 RecorderThread 以 `_done` 等待收口 | 不得恢复 `isActive()` 或对未 start 的 Thread 盲目 `join()` |
+| C13 | Pipeline 失败帧不刷新 `_slot_last_success_mono`；连续失败超过活跃窗口后，TargetManager.tick 可恢复清扫该 slot | 这是活动信号变化，不是 Target 生命周期算法变化；Legacy 成功帧重新刷新活动时刻 |
+| C14 | 基准 frames_hit/skipped 以每个 slot 的实际 `frame_id % stride` 计数 | 禁止用全局 submitted 推算；必须保留多 slot 非重合配置测试 |
+| C15 | git status 失败时报告 `dirty=null`，不得冒充干净 | git revision/branch 仍回退 `unknown` |
+| C16 | `--compact` 在内存完成一致性比较后省略 `snapshot.per_frame` | 入库仅聚合摘要；全量逐帧快照仅作本地/CI artifact |
+| C17 | RecorderThread.stop 总等待预算 ≤5s；旧 recorder 在 VideoRecorder 锁外停止 | join 只能使用剩余预算，start_record 不得持全局锁等待编码收口 |
 
 ## 4. 使用与维护指南
 
@@ -111,6 +116,7 @@ generation 内计数和回退；MainWindow 落盘前也检查 Worker 当前实�
 
 ```powershell
 venv\Scripts\python.exe benchmark\benchmark_visioncore_cutover.py `
+  --compact `
   --frames 60 --slots 4 --stride 2 --warmup 10 `
   --tag local-cutover-orchestration `
   --output benchmark/results/cutover/20261208_visioncore_cutover_orchestration.json
@@ -120,10 +126,12 @@ venv\Scripts\python.exe benchmark\benchmark_visioncore_cutover.py `
 
 ```powershell
 venv\Scripts\python.exe benchmark\benchmark_visioncore_cutover.py `
+  --compact `
   --real-model models/yolo26n.pt --frames 5 --slots 1 --stride 1 --warmup 1 `
   --output benchmark/results/visioncore_cutover_model.json
 
 venv\Scripts\python.exe benchmark\benchmark_visioncore_cutover.py `
+  --compact `
   --duration 300 --slots 4 --stride 2 `
   --output benchmark/results/visioncore_cutover_soak.json
 ```
@@ -153,6 +161,11 @@ venv\Scripts\python.exe -m pytest `
 修改帧处理顺序时仍须同步 `docs/inferworker-pipeline-parity.md` 与双模式对拍；
 修改回退语义时必须同时修改本节契约、run 级测试和 UI 文案。
 
+自动回退的生产接线由 `test_real_pipeline_mode_faults_trigger_fallback` 覆盖：
+测试不替换 `_run_pipeline_mode`，分别注入 runtime 创建、`Pipeline.run` 与共享
+后处理异常。2026-12-08 变异验证临时删除三处 `_pipeline_frame_error = e`
+后三项全部按预期失败（`3 failed`），恢复后 failover 全套 `10 passed`。
+
 ## 5. 本地验证与留痕
 
 - 功能提交：`4d0c7d1 feat(visioncore): 增加可逆灰度与接管验收`。
@@ -162,18 +175,21 @@ venv\Scripts\python.exe -m pytest `
 - 编排结果：`benchmark/results/cutover/20261208_visioncore_cutover_orchestration.json`。
   接管报告统一放在 `benchmark/results/cutover/` 子目录，与 MOT schema v2 的
   顶层 `benchmark/results/*.json` 校验隔离。
-- 编排双模式各 240 帧一致：Legacy 384.00 FPS / p95 2.73ms，Pipeline
-  374.41 FPS / p95 2.89ms；只表示本次编排测量。
-- 真实 `yolo26n` 30 帧：Legacy 80.00 FPS / p95 14.82ms，Pipeline 76.73 FPS /
-  p95 15.13ms；几何一致。5 帧小样本也保留在结果目录，显示小样本波动，
+- 编排双模式各 240 帧一致：双模式均 384.00 FPS，Legacy p95 2.81ms，Pipeline
+  p95 2.90ms；只表示本次编排测量。
+- 真实 `yolo26n` 30 帧：双模式均 83.57 FPS，Legacy p95 12.75ms，Pipeline
+  p95 14.32ms；几何一致。5 帧小样本也保留在结果目录，显示小样本波动，
   不得单独用作性能结论。
-- 10 秒编排 soak 冒烟：Legacy 3840 帧，Pipeline 3776 帧；1024 帧有界前缀
-  几何一致，时延样本有界。该结果不是长时稳定性证明。
+- 10 秒编排 soak 冒烟：Legacy 3836 帧（hit=1920 / skipped=1916），Pipeline
+  3776 帧（hit=1888 / skipped=1888）；1024 帧有界前缀几何一致，时延样本有界。
+  该结果不是长时稳定性证明。
+- 四份入库报告均为 `--compact` 聚合摘要（约 3KB/份），不含逐帧快照；
+  全量快照只在本地或 CI artifact 中按需生成。
 - 真实硬件 `ASUS FHD webcam` + `models/yolo26n.pt`：
-  `2 passed in 20.37s`，覆盖 Legacy/Pipeline→MainWindow/CameraCell、Pipeline
+  最新复跑 `2 passed in 15.66s`，覆盖 Legacy/Pipeline→MainWindow/CameraCell、Pipeline
   零回退，以及真实录制按钮启停和 MP4 PyAV 解码。因画面无保证目标，使用
   `VDP_E2E_REQUIRE_DETECTION=0`，不声称完成真实目标语义识别验收。
-- 最终全套件：`1879 passed, 2 skipped in 41.26s`；额外跳过项为默认关闭的
+- 审查修正后最终全套件：`1895 passed, 2 skipped in 39.78s`；额外跳过项为默认关闭的
   真实硬件 E2E 模块。
 - 所有代码、测试、文档和结果均通过显式文件清单 `git add` 提交；根目录与
   `models/` 下既有未跟踪模型权重不纳入提交。
@@ -183,6 +199,8 @@ venv\Scripts\python.exe -m pytest `
 - 真实目标语义、真实多摄像头并发、长时 soak 与双方约定的性能回归门槛；
 - 生产配置统一、EventBus/StatePublisher 生产消费者；
 - 模型/跟踪/后处理/调度所有权迁出 InferWorker；
+- `ai/inference_controller.py` 继续保持 orphan，本阶段不接入，也不复制回退逻辑；
+  未来若启用必须先补齐同等失败记账、generation 与生产接线测试；
 - 在证据满足发布标准前，Legacy 继续保留且为默认路径。
 
 ## 7. 本地修改清单

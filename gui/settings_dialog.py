@@ -23,6 +23,7 @@ from gui.animations import AnimationHelper
 from gui.safe_widgets import WheelFocusComboBox, WheelFocusDoubleSpinBox, WheelFocusSpinBox
 from gui.squircle import squircle_asset_url  # noqa: F401  (保留引用：URL 契约)
 from gui.theme import COLORS as C, RADIUS, squircle_border_image
+from visioncore.pipeline.policy import PIPELINE_FAILURE_THRESHOLD
 
 
 class SettingsDialog(QDialog):
@@ -686,7 +687,7 @@ class SettingsDialog(QDialog):
         self._pipeline_auto_fallback_check = QCheckBox("Pipeline 失败后自动回退 Legacy（实验性）")
         self._pipeline_auto_fallback_check.setChecked(bool(self._ai_pipeline_auto_fallback))
         self._pipeline_auto_fallback_check.setToolTip(
-            "开启后，连续 3 个 Pipeline 推理帧失败时自动关闭 Pipeline，"
+            f"开启后，连续 {PIPELINE_FAILURE_THRESHOLD} 个 Pipeline 推理帧失败时自动关闭 Pipeline，"
             "后续帧回退 Legacy 推理并提示。"
         )
         self._pipeline_auto_fallback_check.setCursor(Qt.CursorShape.PointingHandCursor)

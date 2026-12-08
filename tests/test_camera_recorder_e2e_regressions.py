@@ -8,14 +8,21 @@
 [bug-B] camera/recorder.py::_RecorderThread 由 VideoRecorder 线程池执行
     run()、Thread 本体从未 start()；stop() 内 join() 对未 start 的线程
     抛 RuntimeError，录像停止路径同样崩进程。
+[P3-1] camera/recorder.py::stop() 旧实现 _done.wait(5)+join(5) 最坏 10s；
+    VideoRecorder.start_record 持全局锁调 existing.stop()，阻塞所有录像路径。
+    要求 stop 总等待预算 ≤5s（deadline/剩余时间），start_record 锁外停止旧
+    recorder，并发 start 不泄漏被替换的池任务。
 
 本模块全部用合成数据（QWidget 状态机 + numpy 纯色帧），不需要摄像头、
 模型或 GUI 显示；Qt 走 offscreen 平台。
 """
 from __future__ import annotations
 
+import itertools
 import os
 import sys
+import threading
+import time
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -165,3 +172,116 @@ class TestBugBRecorderStop:
         self._push_frames(recorder, 0, n=2)
         recorder.shutdown()
         assert not recorder._recorders
+
+
+class TestP3StopBudgetAndLockFreeStart:
+    """P3-1 回归：stop 预算 ≤5s；start_record 锁外停止旧 recorder 且并发不泄漏。"""
+
+    def test_stop_uses_shared_deadline_budget(self, tmp_path, monkeypatch):
+        thread = _RecorderThread(0, str(tmp_path / "budget.mp4"), 64, 48, 10)
+        waits: list[float] = []
+        joins: list[float] = []
+
+        def fake_wait(timeout=None):
+            waits.append(timeout)
+            time.sleep(0.2)  # 消耗预算，验证 join 拿到的是剩余额度而非新的 5s
+            return False
+
+        monkeypatch.setattr(thread._done, "wait", fake_wait)
+        monkeypatch.setattr(thread, "join", lambda timeout=None: joins.append(timeout))
+        # 模拟 Thread 本体已 start 的防御性 join 分支（池化模式下 ident 恒为 None）。
+        thread._ident = 12345
+
+        thread.stop()
+
+        assert len(waits) == 1
+        assert waits[0] <= 5.0
+        assert len(joins) == 1
+        # join 必须拿到剩余预算：wait 已消耗 ~0.2s，给 0.5s 调度容差。
+        assert 0.0 < joins[0] <= 5.0 - 0.2 + 0.5
+        assert joins[0] < waits[0]
+
+    def test_stop_budget_exhausted_skips_join(self, tmp_path, monkeypatch):
+        thread = _RecorderThread(0, str(tmp_path / "exhausted.mp4"), 64, 48, 10)
+        joins: list[float] = []
+        monkeypatch.setattr(thread._done, "wait", lambda timeout=None: False)
+        monkeypatch.setattr(thread, "join", lambda timeout=None: joins.append(timeout))
+        thread._ident = 12345
+        # 可控时钟：stop() 前两次读返回 1000.0（deadline=1005），之后跳到
+        # 1006.0——预算耗尽。不能用整体偏移的假时钟，deadline 也读同一时钟，
+        # remaining 会恒为 +5。链尾 repeat 防止代码多读导致 StopIteration。
+        ticks = itertools.chain([1000.0, 1000.0, 1006.0], itertools.repeat(1006.0))
+        monkeypatch.setattr(time, "monotonic", lambda: next(ticks))
+
+        thread.stop()
+        assert joins == []
+
+    def test_start_record_stops_previous_outside_lock(self, tmp_path, monkeypatch):
+        recorder = VideoRecorder(output_dir=tmp_path / "rec")
+        lock_states: list[bool] = []
+        real_stop = _RecorderThread.stop
+
+        def spy_stop(self):
+            lock_states.append(recorder._lock.locked())
+            return real_stop(self)
+
+        monkeypatch.setattr(_RecorderThread, "stop", spy_stop)
+
+        recorder.start_record(0, path=str(tmp_path / "a.mp4"), width=64, height=48, fps=10)
+        recorder.start_record(0, path=str(tmp_path / "b.mp4"), width=64, height=48, fps=10)
+        recorder.shutdown()
+
+        assert lock_states, "start_record 必须先停止同 slot 旧 recorder"
+        assert all(locked is False for locked in lock_states), (
+            f"stop 必须在全局锁外执行，实际持锁状态: {lock_states}"
+        )
+
+    def test_concurrent_start_record_does_not_leak_recorder(self, tmp_path, monkeypatch):
+        created: list[_RecorderThread] = []
+        stopped: list[_RecorderThread] = []
+        # patch 之前捕获真实实现：类属性被替换后再调 _RecorderThread.stop
+        # 会解析到 spy 自身，造成无限递归并杀死工作线程。
+        orig_init = _RecorderThread.__init__
+        real_stop = _RecorderThread.stop
+
+        def init_spy(self, *args, **kwargs):
+            orig_init(self, *args, **kwargs)
+            created.append(self)
+
+        def stop_spy(self):
+            stopped.append(self)
+            return real_stop(self)
+
+        monkeypatch.setattr(_RecorderThread, "__init__", init_spy)
+        monkeypatch.setattr(_RecorderThread, "stop", stop_spy)
+
+        recorder = VideoRecorder(output_dir=tmp_path / "rec")
+        barrier = threading.Barrier(2)
+
+        def worker() -> None:
+            barrier.wait()
+            recorder.start_record(0, width=64, height=48, fps=10)
+
+        threads = [threading.Thread(target=worker) for _ in range(2)]
+        try:
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=30.0)
+            assert all(not t.is_alive() for t in threads), "并发 start 工作线程未收敛"
+
+            with recorder._lock:
+                live = dict(recorder._recorders)
+
+            # 并发双 start：恰好创建 2 个 recorder、字典内恰好存活 1 个、
+            # 另一个必须已被 stop（池任务不泄漏）。两种交错（串行/竞态）均满足。
+            assert len(created) == 2
+            assert len(live) == 1
+            assert len(stopped) == 1
+            assert next(iter(live.values())) not in stopped
+        finally:
+            # 断言失败也必须收口：停掉全部已创建 recorder 并关池，
+            # 避免池任务阻塞 queue.get() 导致解释器退出挂起。
+            for r in created:
+                real_stop(r)
+            recorder._pool.shutdown(wait=True)

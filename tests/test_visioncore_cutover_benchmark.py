@@ -7,12 +7,17 @@
   - 双模式真实小回放（FileFrameSource → CaptureStage → submit_core_frame
     → 真实 run 循环，YOLO 桩化、矩形检测真实）：
       * 双模式都产出信号帧，processed == submitted；
-      * stride 相位：frames_hit / frames_skipped 计数正确；
+      * stride 相位：frames_hit / frames_skipped 按每 slot 实际 frame_id
+        独立相位计数正确（含非重合多 slot 回归与 throttle 拒绝不挂起）；
       * warmup 帧不计入时延统计；
       * 确定性输入 → 双模式检测一致（consistent=true，几何零差异）；
       * measurement.scope="orchestration" 明确标注非模型推理；
   - soak 短时长模式（duration 模式循环回放到时长截止）；
-  - CLI main()：--output 落盘 JSON 可被重新加载并过 schema。
+  - git_info 容错：git 失败时 dirty 为 None（JSON null）而非 False，
+    并可区分"确定干净"（False）与"有改动"（True）；
+  - --compact 聚合摘要模式：省略每模式 snapshot.per_frame，保留快照
+    元数据与 comparison；
+  - CLI main()：--output 落盘 JSON 可被重新加载并过 schema（含 --compact）。
 
 不依赖摄像头 / GPU / 真实模型文件（YOLO 主推理桩化为返回 []）。
 
@@ -23,6 +28,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -122,6 +128,8 @@ def test_config_validate_rejects_bad_values():
         bvc.BenchmarkConfig(warmup=-1).validate()
     with pytest.raises(ValueError):
         bvc.BenchmarkConfig(duration_s=0.0).validate()
+    with pytest.raises(ValueError):
+        bvc.BenchmarkConfig(compact="yes").validate()
 
 
 def test_config_defaults_are_valid():
@@ -202,6 +210,55 @@ def test_stride_phase_hit_skip_counts(report_small):
         assert m["frames_hit"] + m["frames_skipped"] == m["frames_submitted"]
 
 
+def test_stride_phase_non_coincident_multi_slot(qapp, tmp_path):
+    """P1-2 回归：多 slot 相位不重合时必须按每 slot 实际 frame_id 计数。
+
+    frames=3, slots=4, stride=2, warmup=0：每 slot 接受 frame_id 1,2,3，
+    仅 id=2 命中 → 每 slot hit=1 / skip=2 → 全局 hit=4 / skip=8。
+    旧的全局 submitted 公式会给出 hit=6 / skip=6，本用例即其失败证据。
+    """
+    cfg = bvc.BenchmarkConfig(frames=3, slots=4, stride=2, warmup=0)
+    report = bvc.run_benchmark(cfg, workdir=tmp_path)
+    for mode in ("legacy", "pipeline"):
+        m = report["modes"][mode]
+        assert m["frames_submitted"] == 3 * 4
+        assert m["frames_hit"] == 4
+        assert m["frames_skipped"] == 8
+        assert m["frames_hit"] + m["frames_skipped"] == m["frames_submitted"]
+        assert m["frames_processed"] == m["frames_submitted"]
+
+
+def test_rejected_submission_does_not_hang(qapp, tmp_path, monkeypatch):
+    """P1-2：提交未被接受（throttle 拒绝）时不挂起等待信号，计入 frames_rejected。"""
+
+    real_build_worker = bvc.build_worker
+
+    def _throttled_build_worker(cfg):
+        worker = real_build_worker(cfg)
+        worker._startup_guard_until = 0.0    # 关闭 startup guard，走 target interval
+        worker._target_ai_interval = 3600.0  # 任意相邻提交都会被 throttle 拒绝
+        orig_register = worker.register_slot
+
+        def _register_then_seed(slot_id):
+            orig_register(slot_id)
+            # register_slot 会清空节流记忆；重新预置上次提交时刻，
+            # 使该 slot 的第一次提交也被拒绝
+            worker._last_submit_ts_by_slot[slot_id] = time.monotonic()
+
+        worker.register_slot = _register_then_seed
+        return worker
+
+    monkeypatch.setattr(bvc, "build_worker", _throttled_build_worker)
+    cfg = bvc.BenchmarkConfig(frames=3, slots=2, stride=2, warmup=1)
+    report = bvc.run_benchmark(cfg, workdir=tmp_path)
+    for mode in ("legacy", "pipeline"):
+        m = report["modes"][mode]
+        assert m["frames_rejected"] > 0
+        assert m["frames_submitted"] == 0
+        assert m["frames_hit"] == 0 and m["frames_skipped"] == 0
+        assert m["frames_hit"] + m["frames_skipped"] == m["frames_submitted"]
+
+
 def test_warmup_excluded_from_latency_stats(report_small):
     # warmup=2/槽 × 2 槽被丢弃：时延样本数 = 测量窗 submitted（16），不是 24
     for mode in ("legacy", "pipeline"):
@@ -254,6 +311,72 @@ def test_compare_runs_flags_detection_count_mismatch():
 
 
 # ---------------------------------------------------------------------------
+# git_info 容错（P2-2）
+# ---------------------------------------------------------------------------
+
+class _FakeCompleted:
+    def __init__(self, stdout: str, returncode: int = 0):
+        self.stdout = stdout
+        self.returncode = returncode
+
+
+def _fake_git_run_factory(status_stdout=None, status_returncode=0):
+    """按 git 子命令分流的伪 subprocess.run；status_stdout=None 表示整体失败。"""
+
+    def _fake_run(cmd, **kwargs):
+        args = list(cmd)[1:]
+        if args[:2] == ["rev-parse", "HEAD"]:
+            return _FakeCompleted("abc123def4567890\n")
+        if args[:2] == ["rev-parse", "--abbrev-ref"]:
+            return _FakeCompleted("main\n")
+        if args[:2] == ["status", "--porcelain"]:
+            if status_stdout is None:
+                return _FakeCompleted("", returncode=status_returncode)
+            return _FakeCompleted(status_stdout)
+        return _FakeCompleted("", returncode=1)
+
+    return _fake_run
+
+
+def test_git_info_dirty_is_none_when_git_fails(monkeypatch):
+    """git 完全不可用时 dirty 必须是 None（JSON null），不得回退 False。"""
+
+    def _boom(*args, **kwargs):
+        raise OSError("git not found")
+
+    monkeypatch.setattr(bvc.subprocess, "run", _boom)
+    info = bvc.git_info()
+    assert info["dirty"] is None
+    assert info["revision"] == "unknown"
+    assert info["short"] == "unknown"
+    assert info["branch"] == "unknown"
+
+
+def test_git_info_dirty_is_none_when_status_fails(monkeypatch):
+    monkeypatch.setattr(
+        bvc.subprocess, "run",
+        _fake_git_run_factory(status_stdout=None, status_returncode=128),
+    )
+    info = bvc.git_info()
+    assert info["dirty"] is None
+    # revision/branch 成功路径不受影响
+    assert info["revision"] == "abc123def4567890"
+    assert info["branch"] == "main"
+
+
+def test_git_info_dirty_distinguishes_clean_and_dirty(monkeypatch):
+    monkeypatch.setattr(bvc.subprocess, "run",
+                        _fake_git_run_factory(status_stdout=""))
+    info = bvc.git_info()
+    assert info["dirty"] is False
+    assert info["short"] == "abc123de"
+
+    dirty_run = _fake_git_run_factory(status_stdout=" M benchmark/x.py\n")
+    monkeypatch.setattr(bvc.subprocess, "run", dirty_run)
+    assert bvc.git_info()["dirty"] is True
+
+
+# ---------------------------------------------------------------------------
 # soak（duration）模式
 # ---------------------------------------------------------------------------
 
@@ -297,6 +420,45 @@ def test_soak_metrics_and_snapshots_are_bounded(qapp, tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# --compact 聚合摘要模式（P3-3）
+# ---------------------------------------------------------------------------
+
+def test_compact_mode_omits_per_frame_but_keeps_comparison(qapp, tmp_path):
+    cfg = bvc.BenchmarkConfig(frames=6, slots=2, stride=2, warmup=1,
+                              compact=True)
+    report = bvc.run_benchmark(cfg, workdir=tmp_path)
+    assert report["schema_version"] == "1.2"
+    assert report["config"]["compact"] is True
+    assert any("--compact" in n for n in report["measurement"]["notes"])
+    cmp_res = report["comparison"]
+    # comparison 在内存基于完整快照完成，不得因输出省略而退化
+    assert cmp_res["ran_both"] is True
+    assert cmp_res["frames_compared"] > 0
+    assert cmp_res["consistent"] is True
+    for mode in ("legacy", "pipeline"):
+        m = report["modes"][mode]
+        snap = m["snapshot"]
+        assert "per_frame" not in snap
+        assert snap["per_frame_omitted"] is True
+        assert {"strategy", "captured_frames", "total_frames",
+                "truncated", "per_frame_omitted"} <= set(snap)
+        # 快照元数据仍与聚合指标自洽
+        assert snap["total_frames"] == m["frames_processed"] > 0
+        assert snap["captured_frames"] > 0
+
+
+def test_compare_runs_tolerates_omitted_per_frame():
+    legacy = {"frames_processed": 3,
+              "snapshot": {"total_frames": 3, "per_frame_omitted": True}}
+    pipeline = {"frames_processed": 3,
+                "snapshot": {"total_frames": 3, "per_frame_omitted": True}}
+    res = bvc.compare_runs(legacy, pipeline)
+    assert res["frames_compared"] == 0
+    assert res["consistent"] is False
+    assert res["notes"]
+
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
@@ -311,6 +473,21 @@ def test_cli_writes_loadable_json(qapp, tmp_path, capsys):
     # stdout 同样打印 JSON（机器可读输出契约）
     printed = json.loads(capsys.readouterr().out)
     assert printed["schema_version"] == bvc.SCHEMA_VERSION
+
+
+def test_cli_compact_flag_writes_summary_json(qapp, tmp_path, capsys):
+    out = tmp_path / "compact.json"
+    rc = bvc.main(["--frames", "6", "--warmup", "1", "--slots", "1",
+                   "--stride", "1", "--compact", "--output", str(out)])
+    assert rc == 0
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["schema_version"] == bvc.SCHEMA_VERSION
+    assert data["config"]["compact"] is True
+    assert "per_frame" not in data["modes"]["legacy"]["snapshot"]
+    assert "per_frame" not in data["modes"]["pipeline"]["snapshot"]
+    # comparison 仍基于完整内存快照产出
+    assert data["comparison"]["frames_compared"] > 0
+    assert data["comparison"]["consistent"] is True
 
 
 def test_make_frame_deterministic():

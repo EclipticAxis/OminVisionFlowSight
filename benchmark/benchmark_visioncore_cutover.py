@@ -30,22 +30,26 @@ JSON 中 ``measurement.scope == "orchestration"`` 明确标注这一点；
     # 真实模型（显式 opt-in；数字含模型推理，硬件相关）
     venv\Scripts\python.exe benchmark\benchmark_visioncore_cutover.py \
         --real-model models/yolo26s.pt --frames 60
+    # 聚合摘要：省略每模式逐帧快照，只留聚合指标与双模式对比
+    venv\Scripts\python.exe benchmark\benchmark_visioncore_cutover.py \
+        --compact --frames 120
 
-输出 JSON schema（schema_version "1.1"）
+输出 JSON schema（schema_version "1.2"）
 =======================================
 {
-  "schema_version": "1.1",
+  "schema_version": "1.2",
   "git":     {"revision", "short", "branch", "dirty"},
   "config":  {"frames", "slots", "stride", "warmup", "duration_s",
-              "seed", "real_model", "inference_stub", "tag"},
+              "seed", "real_model", "inference_stub", "tag", "compact"},
   "measurement": {"scope": "orchestration" | "model_inference",
                   "notes": [ ... 明确说明测了什么、没测什么 ... ]},
   "modes": {
     "<legacy|pipeline>": {
       "frames_submitted", "frames_processed", "frames_hit",
-      "frames_skipped", "wall_time_s", "fps",
+      "frames_skipped", "frames_rejected", "wall_time_s", "fps",
       "latency_s": {"count", "mean", "p50", "p95", "p99", "min", "max"},
       "snapshot": {"per_frame": [{"slot", "det_count", "geometry": [[x1,y1,x2,y2], ...]}]}
+                    # compact=true 时省略 per_frame，仅留元数据（comparison 不受影响）
     }
   },
   "comparison": {"ran_both", "frames_compared", "consistent",
@@ -57,6 +61,17 @@ JSON 中 ``measurement.scope == "orchestration"`` 明确标注这一点；
 t0 = ``submit_core_frame`` 调用前的 perf_counter；信号回调内记录 t1；
 latency = t1 - t0（含提交锁、队列等待、处理与跨线程信号投递）。
 warmup 帧照常回放但不计入时延统计。
+
+hit / skip 口径
+===============
+``frames_hit`` / ``frames_skipped`` 按**每 slot 实际被接受的 frame_id**
+独立相位统计：Worker 每次接受 ``submit_core_frame`` 后该 slot 自增
+frame_id（1 起），``frame_id % stride == 0`` 为命中帧（真正跑推理），
+其余为跳帧（卡尔曼预测填充）。测量窗从 warmup 结束后逐 slot 重置
+计数再汇总；**不得用全局 submitted 推算**——多 slot 相位不重合时
+旧公式会把别的 slot 的命中帧错算进来。提交被 throttle 拒绝
+（frame_id 未推进）计入 ``frames_rejected``：该帧不产生信号，
+也不挂起等待。
 
 soak 模式下 FPS 与帧数仍使用全量；时延百分位使用固定种子的有界蓄水池
 样本，几何一致性只比较固定长度前缀。JSON 分别记录 population_count、
@@ -84,7 +99,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-SCHEMA_VERSION = "1.1"
+SCHEMA_VERSION = "1.2"
 
 # 与 tests/test_file_source_replay_integration.py 相同的高对比几何参数
 # （IoU 匹配稳定、track 不分裂，且已在真实帧对拍中验证可检出）。
@@ -120,6 +135,8 @@ class BenchmarkConfig:
     seed: int = 20261208
     real_model: str | None = None   # 默认 None → 桩化 YOLO，只测编排开销
     tag: str | None = None
+    compact: bool = False           # True → 省略每模式 snapshot.per_frame，
+                                    # 只提交聚合摘要（comparison 不受影响）
 
     def validate(self) -> None:
         if not 1 <= self.slots <= MAX_SLOTS:
@@ -132,6 +149,8 @@ class BenchmarkConfig:
             raise ValueError("warmup 必须 >= 0")
         if self.duration_s is not None and self.duration_s <= 0:
             raise ValueError("duration 必须 > 0")
+        if not isinstance(self.compact, bool):
+            raise ValueError("compact 必须是 bool")
 
 
 # ---------------------------------------------------------------------------
@@ -186,8 +205,13 @@ def _append_reservoir(
 
 
 def git_info(repo: Path = ROOT) -> dict:
-    """采集 git revision / 分支 / 脏标记；失败时字段回退为 "unknown"。"""
+    """采集 git revision / 分支 / 脏标记。
+
+    git 命令失败时 revision/short/branch 回退 "unknown"；dirty 回退
+    None（JSON null）——"无法判断"不得与"确定干净"（False）混淆。
+    """
     def _git(*args: str) -> str | None:
+        """成功返回 stripped stdout（可能为空串），任何失败返回 None。"""
         try:
             out = subprocess.run(
                 ["git", *args], cwd=str(repo), capture_output=True, text=True,
@@ -195,14 +219,17 @@ def git_info(repo: Path = ROOT) -> dict:
             )
         except (OSError, subprocess.SubprocessError):
             return None
-        return out.stdout.strip() or None if out.returncode == 0 else None
+        if out.returncode != 0:
+            return None
+        return out.stdout.strip()
 
     revision = _git("rev-parse", "HEAD")
+    status = _git("status", "--porcelain")
     return {
         "revision": revision or "unknown",
         "short": (revision[:8] if revision else "unknown"),
         "branch": _git("rev-parse", "--abbrev-ref", "HEAD") or "unknown",
-        "dirty": bool(_git("status", "--porcelain")),
+        "dirty": (len(status) > 0) if status is not None else None,
     }
 
 
@@ -321,9 +348,15 @@ def run_mode(mode: str, cfg: BenchmarkConfig, paths: dict[int, Path],
     snapshots: list[dict] = []            # 全量或有界前缀几何快照
     latency_population = 0
     reservoir_rng = random.Random(cfg.seed)
-    counters = {"processed": 0, "submitted": 0, "skipped": 0}
+    # P1-2：hit/skip 按每 slot 实际被接受的 frame_id 独立相位统计，
+    # 不能用全局 submitted 推算（多 slot 相位不重合会算错）。
+    slot_frame_id: dict[int, int] = {s: 0 for s in slot_ids}  # 最近被接受的 frame_id
+    slot_hit: dict[int, int] = {s: 0 for s in slot_ids}
+    slot_skip: dict[int, int] = {s: 0 for s in slot_ids}
+    counters = {"processed": 0, "submitted": 0,
+                "attempts": 0, "rejected": 0}
     pending: dict[int, int] = {s: 0 for s in slot_ids}
-    measuring = {"active": False}          # False = warmup 窗，丢弃时延
+    measuring = {"active": False}  # False = warmup 窗，丢弃时延/快照/相位计数
 
     def _on_detection(slot_id, detections):
         nonlocal latency_population
@@ -357,6 +390,13 @@ def run_mode(mode: str, cfg: BenchmarkConfig, paths: dict[int, Path],
     pipelines: dict[int, Pipeline] = {}
     worker_started = False
 
+    def _last_accepted_frame_id(slot: int) -> int | None:
+        """提交后该 slot 实际被接受的 frame_id；未被接受（frame_id 未推进）返回 None。"""
+        with worker._lock:
+            buf = worker._buffers.get(slot)
+            fid = buf.frame_id if buf is not None else 0
+        return fid if fid > slot_frame_id[slot] else None
+
     def _submit(slot: int) -> None:
         context = pipelines[slot].run(PipelineContext.empty())
         if context.metadata.get("capture.eof"):
@@ -364,15 +404,31 @@ def run_mode(mode: str, cfg: BenchmarkConfig, paths: dict[int, Path],
         frame = context.frame
         assert frame is not None
         _on_detection._t0[slot] = time.perf_counter()
-        counters["submitted"] += 1
+        counters["attempts"] += 1
+        # 先挂账再提交：worker 线程极快产出信号时回调只可能把 pending
+        # 减回 0，绝不出现 -1；拒绝路径再回滚，计数不变量不依赖时序。
         pending[slot] += 1
         worker.submit_core_frame(slot, frame)
+        fid = _last_accepted_frame_id(slot)
+        if fid is None:
+            # 提交未被接受（throttle 拒绝等）：不会产出信号，不得挂起等待
+            pending[slot] -= 1
+            counters["rejected"] += 1
+            return
+        slot_frame_id[slot] = fid
+        if measuring["active"]:
+            counters["submitted"] += 1
+            if fid % cfg.stride == 0:
+                slot_hit[slot] += 1
+            else:
+                slot_skip[slot] += 1
         # 有界等待该帧信号：保证逐帧背靠背，队列不积压
         assert _wait_until(
             lambda: pending[slot] == 0,
             timeout_s=60.0 if cfg.real_model else 5.0,
         ), (
-            f"[{mode}] slot{slot} 第 {counters['submitted']} 次提交未在超时内产出信号"
+            f"[{mode}] slot{slot} 第 {counters['attempts']} 次提交"
+            f"（frame_id={fid}）未在超时内产出信号"
         )
 
     wall0 = wall1 = 0.0
@@ -397,9 +453,9 @@ def run_mode(mode: str, cfg: BenchmarkConfig, paths: dict[int, Path],
             for slot in slot_ids:
                 _submit(slot)
 
-        # ---- 测量窗
+        # ---- 测量窗（warmup 后逐 slot 相位计数随 measuring 开启自然生效，
+        #      无需再重置全局 submitted）
         measuring["active"] = True
-        counters["submitted"] = 0
         wall0 = time.monotonic()
         if soak:
             deadline = wall0 + float(cfg.duration_s)
@@ -429,13 +485,9 @@ def run_mode(mode: str, cfg: BenchmarkConfig, paths: dict[int, Path],
             InferWorker._initialize_backend = orig_init
             InferWorker._warmup = orig_warmup
 
-    # Worker 相位：每次接受提交自增 frame_id（1 起），偶数相位命中
-    first_id = cfg.warmup + 1
-    total = cfg.warmup + counters["submitted"]
-    frames_hit = sum(
-        1 for fid in range(first_id, total + 1) if fid % cfg.stride == 0
-    )
-    counters["skipped"] = counters["submitted"] - frames_hit
+    # 每 slot 独立相位汇总：frame_id % stride == 0 的命中帧才真跑推理
+    frames_hit = sum(slot_hit.values())
+    frames_skipped = sum(slot_skip.values())
     wall_s = wall1 - wall0
     processed = counters["processed"]
     latency = latency_stats(latencies)
@@ -452,7 +504,8 @@ def run_mode(mode: str, cfg: BenchmarkConfig, paths: dict[int, Path],
         "frames_submitted": counters["submitted"],
         "frames_processed": processed,
         "frames_hit": frames_hit,
-        "frames_skipped": counters["skipped"],
+        "frames_skipped": frames_skipped,
+        "frames_rejected": counters["rejected"],
         "wall_time_s": wall_s,
         "fps": (processed / wall_s) if wall_s > 0 and processed else 0.0,
         "latency_s": latency,
@@ -478,8 +531,9 @@ def compare_runs(legacy: dict, pipeline: dict,
     几何超差都记为不一致，但不抛出——对比结果是数据，不是断言。
     """
     notes: list[str] = []
-    a = legacy["snapshot"]["per_frame"]
-    b = pipeline["snapshot"]["per_frame"]
+    # compact 模式省略 per_frame：.get 容错，对比退化为空（notes 说明）
+    a = legacy["snapshot"].get("per_frame") or []
+    b = pipeline["snapshot"].get("per_frame") or []
     n = min(len(a), len(b))
     total_a = legacy.get("frames_processed", len(a))
     total_b = pipeline.get("frames_processed", len(b))
@@ -551,6 +605,11 @@ def run_benchmark(cfg: BenchmarkConfig, workdir: Path | None = None) -> dict:
             f"时延百分位使用至多 {SOAK_LATENCY_SAMPLE_LIMIT} 个确定性蓄水池样本，"
             f"几何一致性使用至多 {SOAK_SNAPSHOT_PREFIX_LIMIT} 帧前缀。"
         )
+    if cfg.compact:
+        notes.append(
+            "--compact：comparison 在内存基于完整逐帧快照完成后，输出省略每模式 "
+            "snapshot.per_frame，仅保留 snapshot 元数据与聚合指标。"
+        )
 
     # 生成确定性输入（双模式共用同一批文件，消除输入差异）
     owns_tmp = workdir is None
@@ -576,6 +635,14 @@ def run_benchmark(cfg: BenchmarkConfig, workdir: Path | None = None) -> dict:
         if owns_tmp:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    # comparison 必须基于内存中的完整快照先完成，再按 compact 剥离输出
+    comparison = compare_runs(results["legacy"], results["pipeline"])
+    if cfg.compact:
+        for mode_result in results.values():
+            snapshot = dict(mode_result["snapshot"])
+            snapshot.pop("per_frame", None)
+            snapshot["per_frame_omitted"] = True
+            mode_result["snapshot"] = snapshot
     report = {
         "schema_version": SCHEMA_VERSION,
         "git": git_info(),
@@ -589,10 +656,11 @@ def run_benchmark(cfg: BenchmarkConfig, workdir: Path | None = None) -> dict:
             "real_model": cfg.real_model,
             "inference_stub": cfg.real_model is None,
             "tag": cfg.tag,
+            "compact": cfg.compact,
         },
         "measurement": {"scope": scope, "notes": notes},
         "modes": results,
-        "comparison": compare_runs(results["legacy"], results["pipeline"]),
+        "comparison": comparison,
     }
     return report
 
@@ -613,12 +681,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", default=None, metavar="PATH",
                         help="JSON 落盘路径（同时打印到 stdout）")
     parser.add_argument("--tag", default=None, help="本次运行的自由标签（写入 JSON）")
+    parser.add_argument("--compact", action="store_true",
+                        help="聚合摘要模式：JSON 省略每模式 snapshot.per_frame"
+                             "（comparison 仍在内存基于完整快照完成）")
     args = parser.parse_args(argv)
 
     cfg = BenchmarkConfig(
         frames=args.frames, slots=args.slots, stride=args.stride,
         warmup=args.warmup, duration_s=args.duration, seed=args.seed,
-        real_model=args.real_model, tag=args.tag,
+        real_model=args.real_model, tag=args.tag, compact=args.compact,
     )
     report = run_benchmark(cfg)
 

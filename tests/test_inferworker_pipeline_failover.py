@@ -61,6 +61,7 @@ def test_pipeline_fallback_defaults_and_next_frame_legacy(qapp, monkeypatch):
     fallback = SignalSpy()
     worker.pipeline_fallback_occurred.connect(fallback)
     pipeline_calls: list[int] = []
+    worker._slot_last_success_mono[0] = 123.0
 
     def _fail_pipeline(slot_id, frame_id, *args, **kwargs):
         pipeline_calls.append(frame_id)
@@ -82,6 +83,7 @@ def test_pipeline_fallback_defaults_and_next_frame_legacy(qapp, monkeypatch):
         assert worker._pipeline_enabled is False
         assert worker._pipeline_fallback_count == 1
         assert len(pipeline_calls) == 3
+        assert worker._slot_last_success_mono[0] == 123.0
         slot_id, message = fallback.calls[0]
         assert slot_id == 0
         assert "连续 3 个推理帧失败" in message
@@ -92,6 +94,7 @@ def test_pipeline_fallback_defaults_and_next_frame_legacy(qapp, monkeypatch):
         assert _wait_until(lambda: spies["detection"].count == 4)
         assert len(pipeline_calls) == 3
         assert spies["detection"].calls[-1][1]
+        assert worker._slot_last_success_mono[0] > 123.0
 
         # 显式重开是新的灰度尝试，清零失败计数，但保留累计回退次数。
         worker.set_pipeline_enabled(True)
@@ -186,6 +189,7 @@ def test_stale_failure_cannot_override_newer_user_generation(qapp, monkeypatch):
     worker = env.worker
     stale_generation = worker._pipeline_generation
 
+    worker.set_pipeline_enabled(False)
     worker.set_pipeline_enabled(True)  # 用户新选择，推进 generation
     for _ in range(3):
         worker._record_pipeline_frame_failure(
@@ -213,4 +217,88 @@ def test_enabling_auto_fallback_starts_a_new_failure_window(qapp, monkeypatch):
     assert worker._pipeline_consecutive_failures == 0
     assert worker._pipeline_last_error is None
     assert worker._pipeline_enabled is True
+
+
+def test_repeated_settings_do_not_reset_failure_window_or_generation(qapp, monkeypatch):
+    from visioncore.pipeline.policy import PIPELINE_FAILURE_THRESHOLD
+
+    env = _build_pipeline_worker(monkeypatch)
+    worker = env.worker
+    generation = worker._pipeline_generation
+    for _ in range(2):
+        worker._record_pipeline_frame_failure(
+            0, 1, RuntimeError("transient"), generation,
+        )
+    assert worker._pipeline_consecutive_failures == 2
+    assert worker._pipeline_failure_threshold == PIPELINE_FAILURE_THRESHOLD
+
+    worker.set_pipeline_enabled(True)
+    worker.set_pipeline_auto_fallback(True)
+
+    assert worker._pipeline_generation == generation
+    assert worker._pipeline_consecutive_failures == 2
+
+    worker.set_pipeline_enabled(False)
+    assert worker._pipeline_generation == generation + 1
+    assert worker._pipeline_consecutive_failures == 0
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["runtime_create", "pipeline_run", "shared_postprocess"],
+)
+def test_real_pipeline_mode_faults_trigger_fallback(qapp, monkeypatch, fault):
+    """真实 _run_pipeline_mode 的三条生产异常接线必须都能触发回退。
+
+    本用例不替换 _run_pipeline_mode，也不手写 _pipeline_frame_error；
+    删除生产实现中的错误标记赋值会直接导致本用例失败（变异验证）。
+    """
+    env = _build_pipeline_worker(monkeypatch)
+    worker = env.worker
+    spies = _connect_spies(worker)
+    fallback = SignalSpy()
+    worker.pipeline_fallback_occurred.connect(fallback)
+
+    if fault == "runtime_create":
+        def _fail_runtime_create(slot_id):
+            raise RuntimeError("runtime create boom")
+
+        monkeypatch.setattr(
+            worker, "_get_or_create_pipeline_runtime", _fail_runtime_create,
+        )
+    elif fault == "pipeline_run":
+        from visioncore.pipeline import Pipeline
+
+        def _fail_pipeline_run(self, context):
+            raise RuntimeError("pipeline run boom")
+
+        monkeypatch.setattr(Pipeline, "run", _fail_pipeline_run)
+    else:
+        def _fail_shared_postprocess(*args, **kwargs):
+            raise ValueError("shared postprocess boom")
+
+        monkeypatch.setattr(
+            worker, "_postprocess_slot_detections", _fail_shared_postprocess,
+        )
+
+    worker.start()
+    try:
+        for expected in (1, 2):
+            worker.submit_frame(0, FRAME)
+            assert _wait_until(
+                lambda: worker._pipeline_consecutive_failures == expected
+            ), f"{fault}: 第 {expected} 个真实故障未进入失败记账"
+            assert worker._pipeline_enabled is True
+
+        worker.submit_frame(0, FRAME)
+        assert _wait_until(lambda: fallback.count == 1), (
+            f"{fault}: 真实 _run_pipeline_mode 连续故障未触发回退"
+        )
+        assert worker._pipeline_consecutive_failures == 3
+        assert worker._pipeline_frame_error is not None
+        assert worker._pipeline_enabled is False
+        if fault == "shared_postprocess":
+            assert spies["error"].count == 1
+    finally:
+        _stop(worker)
 

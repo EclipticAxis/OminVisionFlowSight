@@ -47,6 +47,7 @@ from visioncore.target_manager import TargetManager, detections_to_tracks
 from visioncore.pipeline.frame_context import (
     invoke_with_frame_context as _invoke_with_frame_context,
 )
+from visioncore.pipeline.policy import PIPELINE_FAILURE_THRESHOLD
 
 if TYPE_CHECKING:
     # VisionCore 类型引用 —— 仅用于类型检查，不影响运行时。
@@ -576,7 +577,7 @@ class InferWorker(QThread):
         # 可逆灰度：连续多个 Pipeline 推理帧失败后，从下一帧开始回退 Legacy。
         # 失败帧绝不重复执行 Legacy，避免 Tracker / TargetManager 在同一帧双写。
         self._pipeline_auto_fallback: bool = True
-        self._pipeline_failure_threshold: int = 3
+        self._pipeline_failure_threshold: int = PIPELINE_FAILURE_THRESHOLD
         self._pipeline_consecutive_failures: int = 0
         self._pipeline_fallback_count: int = 0
         self._pipeline_last_error: str | None = None
@@ -627,11 +628,16 @@ class InferWorker(QThread):
         ``_make_redetect_callback`` 工厂，计数与 ROI 行为完全一致
         （接缝对齐第 4 步，见 docs/inferworker-pipeline-parity.md）。
         """
+        normalized = bool(enabled)
+        if normalized == self._pipeline_enabled:
+            # 保存其他 AI 参数时 MainWindow 也会透传当前值；重复设置不得
+            # 重置失败窗口或作废在途 generation。
+            return
         self._pipeline_generation += 1
-        self._pipeline_enabled = bool(enabled)
+        self._pipeline_enabled = normalized
         self._pipeline_consecutive_failures = 0
         self._pipeline_last_error = None
-        logging.info("Pipeline mode %s", "ENABLED" if enabled else "disabled (legacy)")
+        logging.info("Pipeline mode %s", "ENABLED" if normalized else "disabled (legacy)")
 
     @property
     def pipeline_enabled(self) -> bool:
@@ -644,12 +650,15 @@ class InferWorker(QThread):
         自动回退阈值固定为 3 个连续 Pipeline 推理帧。任一成功 Pipeline
         推理帧会清零计数；跳帧和 Legacy 帧不参与计数。
         """
-        self._pipeline_auto_fallback = bool(enabled)
-        if enabled:
+        normalized = bool(enabled)
+        if normalized == self._pipeline_auto_fallback:
+            return
+        self._pipeline_auto_fallback = normalized
+        if normalized:
             # 关闭期间累计的失败属于旧策略窗口，不能在开启瞬间立即触发。
             self._pipeline_consecutive_failures = 0
             self._pipeline_last_error = None
-        logging.info("Pipeline auto fallback %s", "ENABLED" if enabled else "disabled")
+        logging.info("Pipeline auto fallback %s", "ENABLED" if normalized else "disabled")
 
     def _note_pipeline_frame_success(self, expected_generation: int) -> None:
         """记录一个成功的 Pipeline 推理帧，清零连续失败计数。"""

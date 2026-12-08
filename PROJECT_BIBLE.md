@@ -1,6 +1,6 @@
 # VisionBata（VisionDataPlatform）项目白皮书
 
-> **版本**：1.2.2
+> **版本**：1.2.3
 > **最后更新**：2026-12-08
 > **文档类型**：项目全量技术白皮书（PROJECT BIBLE）  
 > **目标读者**：新开发者、AI Agent、项目维护者  
@@ -939,6 +939,7 @@ MainWindow.closeEvent()
 
 | 2026-12-07 | CaptureStage 与 CoreFrame 信封接缝（[设计](docs/capture-stage.md) 1.2.0、[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.7.2）：CaptureStage 将 FrameSource 的 CoreFrame 写入 PipelineContext 并标记 EOF；新增 `submit_core_frame`，源 frame_id/timestamp/source_id 仅作元数据，Worker 自增 frame_id 决定推理相位，submitted_ts 统一负责 last_seen/throttle/latency，不再保留 arrival_ts 副本；裸数组入口 schema 与行为不变，兼容实现按 stub 实际签名逐字段传参；联合相关测试 219 项及全套件 1832 项通过、1 项跳过） | ✅ 已合入 main（PR #38 → `cfde995`） |
 | 2026-12-08 | VisionCore 接管准备与真实硬件验收（[设计](docs/visioncore-cutover-readiness.md) 1.0.0、[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.8.0）：新增默认关闭的实验性 Pipeline 开关、默认开启的连续 3 帧失败下一帧 Legacy 回退与 generation 防迟到覆盖；新增 Legacy/Pipeline 性能 A/B、确定性有界 soak 和真实摄像头 MainWindow E2E；修复录制动画 Qt6 `state()` 与池化 RecorderThread `_done` 停止契约。单摄像头真实硬件双模式/录制 2 项通过，全套件 1879 项通过、2 项跳过；默认 Legacy 与 InferWorker 宿主架构不变 | 🧪 本地分支提交 `4d0c7d1`，未合入 main |
+| 2026-12-08 | PR #39 审查修正（[设计](docs/visioncore-cutover-readiness.md) 1.0.1、[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.8.1）：真实 `_run_pipeline_mode` 三类故障变异验证；多 slot 独立 frame_id 相位；重复设置幂等；阈值单一轻量常量；git dirty 未知态；聚合摘要替代大体量逐帧产物；Recorder 5s 总预算与锁外停止；明确失败帧活动时刻与 orphan controller 边界。全套件 1895 项通过、2 项跳过，真实硬件复跑 2 项通过 | 🧪 本地分支审查修正，未合入 main |
 
 ### 11.3 已知问题
 
@@ -968,7 +969,7 @@ MainWindow.closeEvent()
 
 | 问题 | 说明 |
 |------|------|
-| **真实多路/目标语义 E2E 与长稳验收仍缺失** | 单摄像头真实 `ASUS FHD webcam` + `yolo26n` 的 Legacy/Pipeline→MainWindow/CameraCell、Pipeline 零回退与录制按钮启停已通过（2 项，[接管契约](docs/visioncore-cutover-readiness.md)）；但真实目标语义、多摄像头并发和长时 soak 仍未验证。全套件 1879 项通过、2 项跳过（2026-12-08）。 |
+| **真实多路/目标语义 E2E 与长稳验收仍缺失** | 单摄像头真实 `ASUS FHD webcam` + `yolo26n` 的 Legacy/Pipeline→MainWindow/CameraCell、Pipeline 零回退与录制按钮启停已通过（2 项，[接管契约](docs/visioncore-cutover-readiness.md)）；但真实目标语义、多摄像头并发和长时 soak 仍未验证。全套件 1895 项通过、2 项跳过（2026-12-08）。 |
 | **性能回归门槛未自动化** | 已新增 `benchmark/benchmark_visioncore_cutover.py`，支持同输入 A/B、真实模型 opt-in、机器可读 JSON 与有界 soak；但尚无双方约定的 FPS/时延回归预算或 CI 门禁，10 秒冒烟不得视为长稳证明。 |
 
 ### 12.3 文档层面
@@ -1115,6 +1116,7 @@ if _is_mynew_model(path):
 | `visioncore/source/file_source.py` | 推荐 | NPZ/视频 FileFrameSource：RGB、monotonic、会话 frame_id、EOF/loop/资源生命周期（[契约](docs/file-frame-source.md)） |
 | `visioncore/pipeline/stages/capture_stage.py` | 推荐 | FrameSource→PipelineContext 捕获阶段，CoreFrame 与 EOF metadata（[契约](docs/capture-stage.md)） |
 | `docs/visioncore-cutover-readiness.md` | 推荐 | VisionCore 可逆灰度、generation 防迟到覆盖、性能 A/B、有界 soak 与真实硬件接管验收契约 |
+| `visioncore/pipeline/policy.py` | 按需 | Pipeline 灰度阈值轻量单一常量，Worker 与设置 UI 共享，无 Qt/模型依赖 |
 | `tests/test_core_frame_replay_integration.py` | 推荐 | CaptureStage→submit_core_frame 的源 frame_id/timestamp/source_id 精确传播与双模式回放对拍 |
 | `tests/test_file_source_replay_integration.py` | 推荐 | 文件驱动的双 slot、跳帧、Legacy/Pipeline 与断流回放对拍 |
 | `ai/tracker.py` | ✅ | **核心**：DetectionTracker + UKF 族（Python 参考实现） |
