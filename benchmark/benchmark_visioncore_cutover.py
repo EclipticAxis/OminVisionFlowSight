@@ -39,6 +39,7 @@ JSON 中 ``measurement.scope == "orchestration"`` 明确标注这一点；
 {
   "schema_version": "1.3",
   "git":     {"revision", "short", "branch", "dirty"},
+  "model_provenance": null | {"path", "size_bytes", "sha256"},
   "config":  {"frames", "slots", "stride", "warmup", "duration_s",
               "seed", "real_model", "inference_stub", "tag", "compact"},
   "measurement": {"scope": "orchestration" | "model_inference",
@@ -85,6 +86,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
 import random
 import shutil
@@ -248,6 +250,32 @@ def git_info(repo: Path = ROOT) -> dict:
             len([line for line in untracked.splitlines() if line.strip()])
             if untracked is not None else None
         ),
+    }
+
+
+def model_file_provenance(model_path: str | None) -> dict | None:
+    """流式计算模型文件自身 provenance：path / size_bytes / sha256。
+
+    仅在 --real-model 显式启用时记录；orchestration（桩化）模式返回
+    None。``path`` 原样保留用户传入写法（相对路径不转绝对路径，避免
+    把用户目录写进报告）；SHA-256 按 1 MiB 块流式读取，内存占用与
+    模型大小无关。报告记录的是模型文件内容身份，不依赖 git clean。
+    """
+    if model_path is None:
+        return None
+    digest = hashlib.sha256()
+    size = 0
+    with open(model_path, "rb") as fh:
+        while True:
+            chunk = fh.read(1 << 20)
+            if not chunk:
+                break
+            digest.update(chunk)
+            size += len(chunk)
+    return {
+        "path": model_path,
+        "size_bytes": size,
+        "sha256": digest.hexdigest(),
     }
 
 
@@ -797,6 +825,8 @@ def _run_benchmark_once(
     from PyQt6.QtWidgets import QApplication
 
     qapp = QApplication.instance() or QApplication([])
+    # 在模型加载前固定内容身份；成功测量后再复核，防止运行中换模型。
+    model_provenance = model_file_provenance(cfg.real_model)
 
     scope = "orchestration" if cfg.real_model is None else "model_inference"
     notes = [
@@ -858,6 +888,11 @@ def _run_benchmark_once(
         if owns_tmp:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    if model_provenance is not None and model_file_provenance(
+        cfg.real_model
+    ) != model_provenance:
+        raise RuntimeError("真实模型文件在 benchmark 运行期间发生变化，证据无效")
+
     # comparison 必须基于内存中的完整快照先完成，再按 compact 剥离输出
     comparison = compare_runs(results["legacy"], results["pipeline"])
     if cfg.compact:
@@ -869,6 +904,7 @@ def _run_benchmark_once(
     report = {
         "schema_version": SCHEMA_VERSION,
         "git": git_info(),
+        "model_provenance": model_provenance,
         "config": {
             "frames": cfg.frames,
             "slots": cfg.slots,

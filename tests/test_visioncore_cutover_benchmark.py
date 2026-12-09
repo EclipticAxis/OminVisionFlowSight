@@ -18,6 +18,8 @@
   - --compact 聚合摘要模式：省略每模式 snapshot.per_frame，保留快照
     元数据与 comparison；
   - CLI main()：--output 落盘 JSON 可被重新加载并过 schema（含 --compact）。
+  - --real-model 模型 provenance：流式 SHA-256 / 大小 / 原始路径写入报告，
+    repeat 每次与顶层保留同一身份，orchestration 模式明确为 null。
 
 不依赖摄像头 / GPU / 真实模型文件（YOLO 主推理桩化为返回 []）。
 
@@ -599,3 +601,147 @@ def test_make_frame_deterministic():
     import numpy as np
     assert np.array_equal(a, b), "同 slot 同帧必须逐字节一致"
     assert not np.array_equal(a, c), "不同 slot 的几何必须不同"
+
+
+# ---------------------------------------------------------------------------
+# 模型文件 provenance（--real-model 记录模型内容身份，不依赖 git clean）
+# ---------------------------------------------------------------------------
+
+def _fake_mode_result(mode: str) -> dict:
+    """绕过真实模型加载的最小 run_mode 结果（仅供 provenance 测试）。"""
+    return {
+        "mode": mode,
+        "pipeline_enabled": mode == "pipeline",
+        "pipeline_fallback_count": 0,
+        "frames_submitted": 2,
+        "frames_processed": 2,
+        "frames_hit": 2,
+        "frames_skipped": 0,
+        "frames_rejected": 0,
+        "wall_time_s": 0.1,
+        "fps": 20.0,
+        "latency_s": {
+            "count": 2, "mean": 0.01, "p50": 0.01,
+            "p95": 0.02, "p99": 0.02, "min": 0.01, "max": 0.02,
+        },
+        "memory": {
+            "start_rss_bytes": 1000, "end_rss_bytes": 1100,
+            "peak_rss_bytes": 1100, "delta_rss_bytes": 100,
+            "sample_count": 2,
+        },
+        "profiling": {},
+        "snapshot": {
+            "per_frame": [
+                {"slot": 0, "det_count": 0, "geometry": []},
+                {"slot": 0, "det_count": 0, "geometry": []},
+            ],
+            "strategy": "all", "captured_frames": 2,
+            "total_frames": 2, "truncated": False,
+        },
+    }
+
+
+def _stub_run_mode(monkeypatch):
+    """桩掉 run_mode，避免 provenance 测试真的加载 YOLO 模型。"""
+    monkeypatch.setattr(
+        bvc, "run_mode",
+        lambda mode, cfg, paths, qapp: _fake_mode_result(mode),
+    )
+
+
+def test_model_file_provenance_hashes_and_sizes(tmp_path):
+    import hashlib
+
+    payload = bytes(range(256)) * 10
+    model = tmp_path / "tiny-model.bin"
+    model.write_bytes(payload)
+    prov = bvc.model_file_provenance(str(model))
+    assert prov == {
+        "path": str(model),
+        "size_bytes": len(payload),
+        "sha256": hashlib.sha256(payload).hexdigest(),
+    }
+
+
+def test_model_file_provenance_preserves_relative_path(tmp_path, monkeypatch):
+    import hashlib
+
+    monkeypatch.chdir(tmp_path)
+    payload = b"relative-model-bytes"
+    (tmp_path / "tiny.pt").write_bytes(payload)
+    prov = bvc.model_file_provenance("tiny.pt")
+    # path 原样保留用户传入的相对路径，不转绝对路径（不写用户目录）
+    assert prov["path"] == "tiny.pt"
+    assert prov["size_bytes"] == len(payload)
+    assert prov["sha256"] == hashlib.sha256(payload).hexdigest()
+
+
+def test_model_file_provenance_none_in_orchestration():
+    assert bvc.model_file_provenance(None) is None
+
+
+def test_report_records_model_provenance(qapp, tmp_path, monkeypatch):
+    import hashlib
+
+    payload = b"fake-model-bytes-for-hash-only"
+    model = tmp_path / "tiny.pt"
+    model.write_bytes(payload)
+    _stub_run_mode(monkeypatch)
+    cfg = bvc.BenchmarkConfig(frames=2, slots=1, stride=1, warmup=1,
+                              real_model=str(model))
+    report = bvc.run_benchmark(cfg, workdir=tmp_path)
+    assert report["schema_version"] == bvc.SCHEMA_VERSION  # schema 版本不变
+    assert report["measurement"]["scope"] == "model_inference"
+    assert report["model_provenance"] == {
+        "path": str(model),
+        "size_bytes": len(payload),
+        "sha256": hashlib.sha256(payload).hexdigest(),
+    }
+    json.dumps(report)
+
+
+def test_repeat_report_keeps_model_provenance(qapp, tmp_path, monkeypatch):
+    import hashlib
+
+    payload = b"repeat-model-identity"
+    model = tmp_path / "tiny.pt"
+    model.write_bytes(payload)
+    _stub_run_mode(monkeypatch)
+    cfg = bvc.BenchmarkConfig(frames=2, slots=1, stride=1, warmup=1,
+                              repeat=2, real_model=str(model))
+    report = bvc.run_benchmark(cfg, workdir=tmp_path)
+    expected = {
+        "path": str(model),
+        "size_bytes": len(payload),
+        "sha256": hashlib.sha256(payload).hexdigest(),
+    }
+    assert report["schema_version"] == "1.4"
+    # 顶层与每次重复都保留同一模型身份
+    assert report["model_provenance"] == expected
+    assert len(report["repetitions"]) == 2
+    for repetition in report["repetitions"]:
+        assert repetition["model_provenance"] == expected
+    json.dumps(report)
+
+
+def test_report_rejects_model_changed_during_benchmark(qapp, tmp_path, monkeypatch):
+    import pytest
+
+    model = tmp_path / "mutable.pt"
+    model.write_bytes(b"before-benchmark")
+
+    def _mutating_run_mode(mode, cfg, paths, qapp):
+        if mode == "legacy":
+            model.write_bytes(b"after-benchmark")
+        return _fake_mode_result(mode)
+
+    monkeypatch.setattr(bvc, "run_mode", _mutating_run_mode)
+    cfg = bvc.BenchmarkConfig(
+        frames=2, slots=1, stride=1, warmup=1, real_model=str(model)
+    )
+    with pytest.raises(RuntimeError, match="模型文件.*发生变化"):
+        bvc.run_benchmark(cfg, workdir=tmp_path)
+
+
+def test_orchestration_report_provenance_is_none(report_small):
+    assert report_small["model_provenance"] is None

@@ -33,6 +33,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - name: Install lightweight guard-test dependencies
+        # 仅 pytest + PyYAML，秒级完成；守护测试失败可在安装重型依赖前快速止损。
+        run: python -m pip install "pytest>=8.0.0" "PyYAML>=6.0"
+      - name: Run cutover guard tests
+        run: |
+          pytest tests/test_visioncore_cutover_workflow.py tests/test_visioncore_cutover_gate.py -q
       - name: Install minimal Qt runtime libraries
         run: |
           sudo apt-get update
@@ -54,11 +60,14 @@ jobs:
             --output benchmark/results/cutover/ci_cutover.json
       - name: Enforce acceptance gate at clean PR head
         # CI 冒烟预算用于降低平台抖动；预发布仍使用 gate 默认 5%/10% 严格预算。
+        # --min-fps 15 仅为绝对兜底：防止两种模式同样慢时相对回归检查失真，
+        # 不替代 2 slot、10%/20% 冒烟预算与逐次/聚合回归检查。
         run: |
           EXPECTED="${{ github.event.pull_request.head.sha || github.sha }}"
           python benchmark/check_visioncore_cutover.py \
             benchmark/results/cutover/ci_cutover.json \
             --max-fps-regression 0.10 --max-p95-regression 0.20 \
+            --min-fps 15 \
             --require-memory --expected-revision "$EXPECTED" \
             --output benchmark/results/cutover/ci_cutover_verdict.json
       - name: Upload benchmark and verdict

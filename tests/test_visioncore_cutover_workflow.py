@@ -9,7 +9,13 @@ release-engineering contract:
 * the CI smoke budget stays 2 slots / 10% FPS / 20% P95, and those values
   remain *explicit* CLI overrides so the stricter pre-release defaults in
   ``benchmark/check_visioncore_cutover.py`` (5% / 10%) are never rewritten
-  by the CI smoke configuration.
+  by the CI smoke configuration;
+* the gate keeps an explicit ``--min-fps 15`` absolute floor (a backstop
+  only — it complements, never replaces, the 2-slot / 10% / 20% smoke
+  budgets and the per-run/aggregate regression checks);
+* a lightweight guard-test step (pytest + PyYAML only) runs this file and
+  the gate tests *before* the heavy benchmark dependencies are installed,
+  so contract regressions fail fast.
 """
 from __future__ import annotations
 
@@ -25,6 +31,17 @@ WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "visioncore-cutover.yml"
 CI_MAX_FPS_REGRESSION = "0.10"
 CI_MAX_P95_REGRESSION = "0.20"
 CI_SLOTS = "2"
+
+#: Absolute FPS backstop enforced by the CI gate (both modes, per-run and
+#: aggregate).  It is a floor against "both paths equally slow", not a
+#: replacement for the relative regression budgets above.
+CI_MIN_FPS = "15"
+
+#: Guard tests that must run in CI before the heavy benchmark dependencies.
+GUARD_TEST_FILES = (
+    "tests/test_visioncore_cutover_workflow.py",
+    "tests/test_visioncore_cutover_gate.py",
+)
 
 #: Pre-release strict budgets owned by the gate script defaults.
 STRICT_MAX_FPS_REGRESSION = 0.05
@@ -87,6 +104,53 @@ def test_ci_smoke_gate_budget_stays_explicit_and_loose():
     # Budgets must stay explicit CLI overrides, not implicit script defaults.
     assert f"--max-fps-regression {CI_MAX_FPS_REGRESSION}" in gate[0]
     assert f"--max-p95-regression {CI_MAX_P95_REGRESSION}" in gate[0]
+
+
+def test_ci_gate_keeps_explicit_min_fps_backstop():
+    doc = _load_workflow()
+    gate = [r for r in _step_runs(doc) if "check_visioncore_cutover.py" in r]
+    assert len(gate) == 1, "expected exactly one gate step"
+    assert f"--min-fps {CI_MIN_FPS}" in gate[0], (
+        "CI gate must keep the explicit --min-fps 15 absolute backstop so a "
+        "both-modes-equally-slow run cannot pass on relative regression alone"
+    )
+
+
+def test_ci_runs_guard_tests_before_heavy_dependencies():
+    doc = _load_workflow()
+    runs = _step_runs(doc)
+
+    guard = [
+        r for r in runs
+        if "pytest" in r and all(path in r for path in GUARD_TEST_FILES)
+    ]
+    assert len(guard) == 1, (
+        "expected exactly one step running the cutover guard tests "
+        f"({', '.join(GUARD_TEST_FILES)})"
+    )
+
+    heavy = [i for i, r in enumerate(runs) if "ultralytics" in r or "torch" in r]
+    assert heavy, "expected a heavy benchmark dependency install step"
+    first_heavy = min(heavy)
+
+    light_install = [
+        i for i, r in enumerate(runs)
+        if "pip install" in r and "pytest" in r and "PyYAML" in r
+    ]
+    assert light_install, (
+        "expected a lightweight step installing only pytest + PyYAML for the "
+        "guard tests"
+    )
+    assert all(i < first_heavy for i in light_install), (
+        "lightweight pytest/PyYAML install must run before heavy dependencies"
+    )
+    assert runs.index(guard[0]) < first_heavy, (
+        "guard tests must run before heavy benchmark dependencies are installed"
+    )
+    # 轻量步骤自身不得偷渡重型依赖
+    assert "ultralytics" not in guard[0] and "torch" not in guard[0]
+    for i in light_install:
+        assert "ultralytics" not in runs[i] and "torch" not in runs[i]
 
 
 def test_strict_prerelease_budgets_not_rewritten_by_ci_defaults():

@@ -1,6 +1,6 @@
 # VisionCore 编排性能回归调查与重复测量契约
 
-> **版本**：0.2.1（2026-12-09）
+> **版本**：0.2.2（2026-12-09）
 > **范围**：`ai/inference.py`、`visioncore/pipeline/`、`benchmark/benchmark_visioncore_cutover.py`、`benchmark/check_visioncore_cutover.py`、重复 A/B 与分阶段耗时测试、性能验收 CI
 > **状态**：0.2.0 待合并（基于 main `4654928`）；0.1.x 已合入 main（PR #41 → `b1de891`）；默认仍为 Legacy；A3/A4 与严格性能复测未完成
 
@@ -145,8 +145,8 @@ Worker 方法按 `(id(instance), method)` 去重，禁止多 slot 嵌套包装�
 | 编号 | 修改 | 行为与性能契约 |
 |---|---|---|
 | C1 | Pipeline 入口及 Detector/Tracker adapter 复用 `_should_run_yolo_inference()` 门控 | person/skeleton/gesture 全关时，Pipeline 与 Legacy 都不做无消费者的 denoise，也不调用模型、`tracker.update`、`update_appearance` 或 redetect；共享后处理、矩形输出、Target 单写及跳帧 `predict_step` 不变。同时修复 rectangle-only 生产配置多跑一次且结果被丢弃的 pose 推理 |
-| C3 | `invoke_with_frame_context` 缓存签名选择决策 | 按稳定 callable 弱引用缓存，保持窄签名、`**kwargs`、partial/绑定方法、异常回退与内部 TypeError 单次执行语义；不可弱引用/不可哈希对象回退现算 |
-| C4 | 提升无循环依赖的函数内 import，删除死 import | 不改 Stage 拓扑、数据所有权或事件语义 |
+| C3 | `invoke_with_frame_context` 缓存签名选择决策 | 按稳定 callable 弱引用缓存，保持窄签名、`**kwargs`、partial/绑定方法、异常回退与内部 TypeError 单次执行语义；不可弱引用/不可哈希对象回退现算；签名分析失败仅本次回退且不缓存，恢复后自愈 |
+| C4 | 提升无循环依赖的函数内 import，删除死 import | 不改 Stage 拓扑、数据所有权或事件语义；`visioncore/__init__.py` 已 eager 导出 CoreFrame，`frame_context` 已初始化 `visioncore.pipeline`，模块级提升不新增第三方/GUI 启动加载 |
 
 本轮明确**未实施**零 EventBus 订阅者时跳过 TargetState 投影/事件的 C2
 候选，避免在性能证据已经足够时引入额外的可观察性语义变化。
@@ -203,3 +203,21 @@ Worker 方法按 `(id(instance), method)` 去重，禁止多 slot 嵌套包装�
 - 修改 C3 缓存必须运行 `test_frame_context_decision_cache.py`、CoreFrame 提交与
   回放测试；不得捕获函数体 TypeError 后重放。
 - 本轮全套件：**1967 passed, 2 skipped**。默认仍为 Legacy，A3/A4 未签收。
+
+## 11. PR #42 审查补强（0.2.2）
+
+- CI 在重型依赖前实际执行 `test_visioncore_cutover_workflow.py` 与
+  `test_visioncore_cutover_gate.py`，并显式传入 `--min-fps 15`；轻量守护不再
+  只依赖本地人工运行，绝对下限也不替代既有相对预算。
+- gate 单次与 repeat/聚合统一使用严格有限数值解析，字符串、bool、NaN、inf、
+  缺失均 fail-closed；合法 int/float 与默认 verdict 语义保持兼容。
+- `--real-model` 报告新增 `model_provenance`，在加载前计算 SHA-256并在测量后
+  复核未变化；gate 新增 `--expected-model-sha256`，逐次与聚合都校验模型身份。
+  该字段不改变报告 schema_version，也不让历史无哈希报告通过新的严格选项。
+- C3 不再缓存 `inspect.signature` 失败；C4 已在 PROJECT_BIBLE 补列，模块级
+  import 的既有初始化依据也已写明。
+
+这些是门禁与证据契约修正，不是新的性能通过结论。`4a7967b` 清洁复测的
+R1 失败仍保留，A3/A4 与默认接管状态不变。
+
+审查修正后全套件：**2036 passed, 2 skipped**。

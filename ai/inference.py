@@ -49,10 +49,12 @@ from visioncore.pipeline.frame_context import (
 )
 from visioncore.pipeline.policy import PIPELINE_FAILURE_THRESHOLD
 
-# C1 微优化：以下两个符号原为函数内 lazy import，提升到模块级。
-# 无循环导入风险：visioncore.pipeline / visioncore.core.frame 均不反向
-# 依赖 ai.inference，且 visioncore.pipeline 包已因上方 frame_context
-# 导入在本模块加载时完成初始化。
+# C4 微优化：以下两个符号原为函数内 lazy import，提升到模块级。
+# 无循环导入风险：两者均不反向依赖 ai.inference。导入任意
+# visioncore 子模块前会先执行 visioncore/__init__.py，而该文件已经
+# 经 visioncore.core 导出 Frame；PipelineContext 也已由上方
+# frame_context 触发 visioncore.pipeline 初始化，故这里没有新增
+# 第三方加载或 GUI 副作用，仅省去热路径重复 import 查找。
 from visioncore.core.frame import Frame as CoreFrame
 from visioncore.pipeline import PipelineContext
 

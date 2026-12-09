@@ -1,6 +1,6 @@
 # VisionCore 生产验收：真实语义、多路并发与性能门槛
 
-> **版本**：0.3.1（2026-12-09）
+> **版本**：0.3.2（2026-12-09）
 > **范围**：真实摄像头 E2E、Legacy/Pipeline 性能与内存 A/B、自动验收门槛、cutover CI 及对应测试/结果
 > **状态**：0.3.0 待合并（基于 main `4654928`）；0.2.x 已合入 main（PR #40 → `c5a9635`）；默认仍为 Legacy；A3/A4 与严格性能复测未完成
 
@@ -48,6 +48,7 @@ PR #39 已提供可逆灰度、性能工具和单摄像头真实链路。本阶�
 | G12 | p95 必须有最低样本量 | 默认 `min_latency_samples=30`，短样本只能作冒烟 |
 | G13 | 稳定 track 只能来自真实检出 | 排除 `predicted_only`，记录 `predicted_excluded_count` |
 | G14 | 可选绝对 FPS 下限，防止相对回归掩盖双模式都很慢 | `--min-fps` 显式启用；Legacy/Pipeline 逐次与聚合口径均须达标 |
+| G15 | 真实模型内容身份独立于 git clean 签收 | 报告记录模型 path/size/SHA-256；`--expected-model-sha256` 启用后逐次与聚合均校验 |
 
 G3–G5 是本阶段工具默认建议，不是未经评审的性能承诺；发布负责人可通过
 显式参数调整并保留在结果 JSON 中。
@@ -58,6 +59,13 @@ G14 默认不启用，保持既有报告与调用方兼容。启用后，单次�
 非有限 FPS 证据不得判通过。`--min-fps 15` 对应项目当前“推理 + 显示 ≥15fps”
 目标，但只对明确的真实工作负载有签收意义；编排 stub 的高 FPS 不得替代真实
 模型、GUI 与摄像头组合验收。
+
+G11 的 clean 只覆盖已跟踪代码，不能证明未跟踪模型权重的身份。使用
+`--real-model` 时，benchmark 在模型加载前流式计算 SHA-256，并在成功测量后
+复核文件未变化；报告写入 `model_provenance={path,size_bytes,sha256}`，而
+orchestration 明确为 null。`--expected-model-sha256` 默认不启用以保持历史
+报告兼容；真实模型 A4 必须显式传入预期哈希，缺失字段、orchestration scope、
+单次/聚合哈希不符均失败。历史无模型哈希的报告不得用于该严格签收。
 
 ## 4. 真实硬件配置
 
@@ -101,6 +109,18 @@ venv\Scripts\python.exe benchmark\check_visioncore_cutover.py `
 上述命令默认测量编排长稳。真实模型发布验收必须另跑显式
 `--real-model <模型路径>` 的组合，并核对报告 `measurement.scope=model_inference`；
 真实摄像头语义仍由 A2/A3 E2E 签收，三类证据不得互相替代。
+
+真实模型组合的 provenance 按以下方式固定（示例）：
+
+```powershell
+$modelPath = 'models/yolo26n.pt'
+$modelSha = (Get-FileHash -Algorithm SHA256 $modelPath).Hash.ToLower()
+
+# benchmark 命令显式追加：
+#   --real-model $modelPath
+# 对应 gate 命令显式追加：
+#   --expected-model-sha256 $modelSha
+```
 
 `requirements-dev.txt` 声明 `psutil>=5.9`，仅用于开发验收；Windows 缺少该
 依赖时内存为未测量，`--require-memory` 会失败。Linux 页大小取 `SC_PAGE_SIZE`，
@@ -171,8 +191,10 @@ start→end，不做绝对 RSS 高低比较。
 
 - cutover workflow 的 `pull_request.paths` 与 `push.paths` 均加入
   `ai/inference.py`，避免 Legacy/Pipeline 共享推理与后处理改动绕过性能门禁；
-  新增结构化 workflow 契约测试，CI 仍固定为 2 slot、10%/20% 宽预算冒烟，
-  不得覆盖预发布 5%/10% 默认严格预算。
+  新增结构化 workflow 契约测试。CI 在重型依赖前实际执行轻量 pytest/PyYAML
+  守护测试，并显式使用 `--min-fps 15` 绝对兜底；CI 仍固定为 2 slot、10%/20%
+  宽预算冒烟，不得覆盖预发布 5%/10% 默认严格预算，也不把该兜底解释为真实
+  模型性能证明。
 - 新增 G14 `--min-fps`，只补绝对能力下限，不改变 G3 相对回归门槛，也不
   放宽任何既有预算。
 - 使用上述真实模型 30 帧报告补验 `--min-fps 15`：12 项检查全过，Legacy/
@@ -200,3 +222,18 @@ start→end，不做绝对 RSS 高低比较。
   通过（FPS 418.03/397.83、p95 3.875/4.182ms），但 5 次中 2 次 FPS/p95 失败，
   总 verdict 仍为 FAIL；证据见 `20261208_clean_strict_4a7967b*.json`。
   因此 A4 严格性能与长稳均未签收，不得用“聚合通过”替代 R1 每次全过。
+
+## 10. PR #42 审查修正（0.3.2）
+
+| 审查点 | 修正契约 |
+|---|---|
+| CI 未执行守护 pytest、未传绝对 FPS 下限 | workflow 在重型依赖前安装 pytest/PyYAML 并运行 workflow+gate 测试；gate 显式 `--min-fps 15` |
+| 签名失败被永久缓存 | 失败仅本次旧调用回退且不写缓存；后续重算，恢复后自愈，成功决策才缓存（见 CaptureStage 1.3.1） |
+| 单次/聚合数值类型口径不一致 | 统一只接受有限 int/float 且排除 bool；字符串、NaN、inf、缺失均 fail-closed，不再经 `float()`/`int()` 洗白 |
+| clean 不覆盖未跟踪模型 | 新增 G15 模型 SHA-256、运行前后一致性复核及 `--expected-model-sha256`；严格真实模型验收不得只依赖 git clean |
+| C4 文档与 import 时机 | PROJECT_BIBLE 补列 C4；注明 `visioncore/__init__.py` 已 eager 导出 CoreFrame、`frame_context` 已初始化 pipeline，模块级提升不新增第三方/GUI 加载 |
+
+本轮仍不翻转默认值，不把 CI 冒烟、历史真实模型短跑或缺少模型哈希的报告
+升级为 A3/A4 签收。
+
+审查修正后全套件：**2036 passed, 2 skipped**。

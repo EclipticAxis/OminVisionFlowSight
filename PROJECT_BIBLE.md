@@ -946,8 +946,9 @@ MainWindow.closeEvent()
 | 2026-12-08 | VisionCore 编排性能回归调查（[设计](docs/visioncore-performance-regression.md) 0.1.0）：新增 Stage/Worker 分阶段耗时、独立重复 A/B 与中位数聚合；功能/provenance 每次校验，FPS/p95 按重复中位数判定；墙钟与帧时延统一 perf_counter、detection_ready 事件唤醒；CI 改为 3 次重复；非 DEBUG 不再逐 Stage 计算 context.summary。最终 5 次干净提交验收通过：FPS 回归约 2.71%、p95 增幅约 1.00%，共享后处理成本两路基本相同；全套件 1922 项通过、2 项跳过 | ✅ 已合入 main（PR #41 → `b1de891`） |
 | 2026-12-08 | 性能门禁复审修正（[设计](docs/visioncore-performance-regression.md) §8）：每次独立 A/B 的全部检查必须通过，禁止中位数吸收灾难性回退；探针只包装 `Pipeline.add_stage`/Stage.process 与 Worker 方法去重，生产 `Pipeline.run` 原样测量；soak 时钟纪元分离、顶层聚合字段一致、logger 级别恢复、CI 覆盖 `visioncore/pipeline/**`；父提交自指证据移除，当前签收以 PR 头 CI artifact 为准。全套件 1925 项通过、2 项跳过 | ✅ 已合入 main（PR #41 → `b1de891`） |
 | 2026-12-08 | 性能门禁最终审查修正（[设计](docs/visioncore-performance-regression.md) R3/R9/R10）：实例/类级探针去重键分离，slots-only Stage 不再嵌套；CI 冒烟预算与预发布严格预算分离；重复 A/B 交替首发并记录 mode_order，降低同进程顺序偏差。全套件 1927 项通过、2 项跳过 | ✅ 已合入 main（PR #41 → `b1de891`） |
-| 2026-12-08 | VisionCore 预发布加固与等价性性能修复（[生产验收](docs/visioncore-production-acceptance.md) 0.3.0、[性能调查](docs/visioncore-performance-regression.md) 0.2.0、[CaptureStage](docs/capture-stage.md) 1.3.0、[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.9.0）：cutover CI 双触发覆盖 `ai/inference.py`；新增 `--min-fps` 双模式逐次+聚合绝对下限；C1 对齐 YOLO 关闭时的 denoise/模型/tracker 门控并消除 rectangle-only 无效工作；C3 弱引用缓存签名决策且保持 TypeError 单次执行；校正历史证据引用。main `4654928` 的 60 帧严格基线失败后，开发工作区 5 次 4 slot × 600 帧复测全部非 provenance 检查通过（FPS 502.96/503.22、p95 2.842/2.952ms），dirty provenance 仍正确拒签；全套件 1967 项通过、2 项跳过 | 🚧 待合并；默认 Legacy，A3/A4 未签收 |
+| 2026-12-08 | VisionCore 预发布加固与等价性性能修复（[生产验收](docs/visioncore-production-acceptance.md) 0.3.0、[性能调查](docs/visioncore-performance-regression.md) 0.2.0、[CaptureStage](docs/capture-stage.md) 1.3.0、[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.9.0）：cutover CI 双触发覆盖 `ai/inference.py`；新增 `--min-fps` 双模式逐次+聚合绝对下限；C1 对齐 YOLO 关闭时的 denoise/模型/tracker 门控并消除 rectangle-only 无效工作；C3 弱引用缓存签名决策且保持 TypeError 单次执行；C4 提升已证明无新增副作用的 import 并删除死 import；校正历史证据引用。main `4654928` 的 60 帧严格基线失败后，开发工作区 5 次 4 slot × 600 帧复测全部非 provenance 检查通过（FPS 502.96/503.22、p95 2.842/2.952ms），dirty provenance 仍正确拒签；全套件 1967 项通过、2 项跳过 | 🚧 待合并；默认 Legacy，A3/A4 未签收 |
 | 2026-12-09 | VisionCore 清洁提交严格复测（[生产验收](docs/visioncore-production-acceptance.md) 0.3.1、[性能调查](docs/visioncore-performance-regression.md) 0.2.1）：功能提交 `4a7967b` 上 clean/revision provenance 与聚合 FPS/p95/min-FPS 通过（FPS 418.03/397.83、p95 3.875/4.182ms），但 5 次中 2 次 FPS/p95 失败，R1 总 verdict 仍为 FAIL；保留完整证据，不按成功子集或中位数签收 | 🚧 待合并；默认 Legacy，A3/A4 未签收 |
+| 2026-12-09 | PR #42 审查修正（[生产验收](docs/visioncore-production-acceptance.md) 0.3.2/G15、[性能调查](docs/visioncore-performance-regression.md) 0.2.2、[CaptureStage](docs/capture-stage.md) 1.3.1）：CI 在重型依赖前真实执行轻量 workflow+gate pytest 并加 `--min-fps 15`；签名失败不缓存且可自愈；单次/聚合统一严格有限数值口径；真实模型报告记录 SHA-256 并复核运行前后一致，gate 新增 `--expected-model-sha256`；补齐 C4 与 import 时机说明。全套件 2036 项通过、2 项跳过 | 🚧 待合并（PR #42）；默认 Legacy，A3/A4 未签收 |
 
 ### 11.3 已知问题
 
@@ -977,7 +978,7 @@ MainWindow.closeEvent()
 
 | 问题 | 说明 |
 |------|------|
-| **真实多路、长稳与正式发布证据仍缺失** | 单摄像头 A2 已完成 required label/bbox/stable track/Target/Cell 双模式验收（[生产验收](docs/visioncore-production-acceptance.md)）；A3 多路因当前只有一块摄像头未签收，A4 长时 soak 未签收。main `4654928` 的 60 帧严格复测未过；C1/C3 修复后 dirty 开发复测的全部非 provenance 检查通过，但清洁功能提交 `4a7967b` 的严格 600 帧复测仍有 2/5 次 FPS/p95 失败，严格性能未签收。全套件 1967 项通过、2 项跳过（2026-12-08）。 |
+| **真实多路、长稳与正式发布证据仍缺失** | 单摄像头 A2 已完成 required label/bbox/stable track/Target/Cell 双模式验收（[生产验收](docs/visioncore-production-acceptance.md)）；A3 多路因当前只有一块摄像头未签收，A4 长时 soak 未签收。main `4654928` 的 60 帧严格复测未过；C1/C3 修复后 dirty 开发复测的全部非 provenance 检查通过，但清洁功能提交 `4a7967b` 的严格 600 帧复测仍有 2/5 次 FPS/p95 失败，严格性能未签收。全套件 2036 项通过、2 项跳过（2026-12-09）。 |
 | **性能测量仍有顺序与抖动边界** | gate 已自动化并接入 CI，支持重复 A/B、中位数汇总、单次完整检查、可选绝对 FPS 下限和 PR 头 provenance；小样本/平台抖动仍需关注，CI 冒烟预算与预发布严格预算分离，重复运行交替首发并采用更长样本降低顺序与短跑噪声。 |
 
 ### 12.3 文档层面

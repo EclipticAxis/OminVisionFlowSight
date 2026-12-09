@@ -6,7 +6,8 @@
     - 绑定方法以 __func__ 为键：同类多实例共享决策；
     - functools.partial / 实例 lambda 的决策与缓存；
     - monkeypatch / 替换 callable 必须得到新决策（新键）；
-    - inspect.signature 失败回退（ValueError / TypeError）且回退决策可缓存；
+    - inspect.signature 失败回退（ValueError / TypeError）：本次旧调用回退、
+      失败决策不缓存、逐次重算；签名能力恢复后自愈并缓存成功决策；
     - 函数体内部 TypeError 单次执行、原样传播、不重放（含缓存命中后）；
     - 不可弱引用 / 不可哈希 callable 回退现算、不进缓存；
     - 弱引用回收：callable 死亡后缓存条目自动清除，无强引用泄漏。
@@ -278,8 +279,8 @@ def test_replacing_instance_callable_yields_new_decision():
 # ---------------------------------------------------------------------------
 
 
-def test_signature_value_error_fallback_cached(monkeypatch):
-    """signature 抛 ValueError：回退旧调用，回退决策可缓存。"""
+def test_signature_value_error_fallback_not_cached(monkeypatch):
+    """signature 抛 ValueError：回退旧调用，但失败决策不缓存，逐次重算。"""
     calls = []
 
     def _stub(a, source_id=None):
@@ -302,7 +303,51 @@ def test_signature_value_error_fallback_cached(monkeypatch):
     assert invoke_with_frame_context(_stub, 2, **ctx) == "fallback-result"
     # 回退旧调用：上下文字段一个都不下发（source_id 保持默认 None）。
     assert calls == [(1, None), (2, None)]
-    assert len(hits) == 1, "失败回退决策同样应按 callable 缓存"
+    assert len(hits) == 2, "失败决策不得固化：每次调用重新分析"
+    assert len(_fc._decision_cache) == 0, "失败决策不得写入缓存"
+
+
+def test_signature_failure_then_recovery_self_heals(monkeypatch):
+    """首次分析失败回退旧调用；恢复后重新分析、正确下发声明子集并缓存。
+
+    证明瞬时失败（如 monkeypatch 探测、签名暂时不可用）不会把 callable
+    永久钉在旧调用路径上：无永久退化。
+    """
+    calls = []
+
+    def _stub(a, source_ts=None):
+        calls.append((a, source_ts))
+        return "healed-result"
+
+    real_signature = inspect.signature
+    state = {"fail": True}
+    hits: list = []
+
+    def _flaky(func, *args, **kwargs):
+        if func is _stub:
+            hits.append(func)
+            if state["fail"]:
+                raise ValueError("signature temporarily unavailable")
+        return real_signature(func, *args, **kwargs)
+
+    monkeypatch.setattr(inspect, "signature", _flaky)
+    ctx = dict(source_ts=1.0, source_frame_id=2, source_id="camHeal")
+
+    # 第一次：分析失败，旧调用回退（上下文字段不下发），决策不缓存。
+    assert invoke_with_frame_context(_stub, 1, **ctx) == "healed-result"
+    assert calls == [(1, None)]
+    assert len(_fc._decision_cache) == 0
+
+    # 签名能力恢复：重新分析得到成功决策，按声明子集下发 source_ts。
+    state["fail"] = False
+    assert invoke_with_frame_context(_stub, 2, **ctx) == "healed-result"
+    assert calls[-1] == (2, 1.0), "恢复后必须按声明下发 source_ts"
+    assert len(hits) == 2, "失败后下一次调用必须重新分析"
+
+    # 成功决策已缓存：后续命中缓存，不再重复分析，行为一致。
+    assert invoke_with_frame_context(_stub, 3, **ctx) == "healed-result"
+    assert calls[-1] == (3, 1.0)
+    assert len(hits) == 2, "成功决策必须缓存，不再重复分析"
 
 
 def test_signature_type_error_fallback_uncached_callable():

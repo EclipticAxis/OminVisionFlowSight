@@ -1,8 +1,8 @@
 # CaptureStage 与 CoreFrame 入口契约
 
-> **版本**：1.3.0（2026-12-08）<br>
+> **版本**：1.3.1（2026-12-09）<br>
 > **范围**：`visioncore/pipeline/stages/capture_stage.py`、`visioncore/pipeline/frame_context.py`、`ai/inference.py`、`visioncore/pipeline/stages/inferworker_postprocess_stage.py`、`tests/test_capture_stage.py`、`tests/test_core_frame_submission.py`、`tests/test_frame_context_decision_cache.py`、`tests/test_core_frame_replay_integration.py`、`PROJECT_BIBLE.md`<br>
-> **状态**：1.3.0 待合并；1.2.x 已合入 main（PR #38 → `cfde995`）
+> **状态**：1.3.x 待合并（PR #42）；1.2.x 已合入 main（PR #38 → `cfde995`）
 
 ## 目标与背景
 
@@ -71,6 +71,9 @@ FrameSource
 - 替换 callable / monkeypatch 必须产生新缓存键；不支持原地修改同一
   callable 的 `__signature__` 后继续沿用旧决策。缓存命中与否都必须保持
   窄签名筛选、函数体恰好执行一次和内部 TypeError 原样传播。
+- `inspect.signature` 抛 TypeError/ValueError 时，本次仍按旧调用回退，但
+  失败决策不得写入缓存；下一次必须重新分析，签名能力恢复后自愈并缓存
+  成功决策。只有成功分析得到的“无上下文字段”旧调用才可缓存。
 
 ## 维护指南
 

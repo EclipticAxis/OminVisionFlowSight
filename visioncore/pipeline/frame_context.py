@@ -31,8 +31,10 @@ NEW-2：``ai.inference`` 的 ``_invoke_with_frame_context`` 与
   被回收后条目自动消失，不产生强引用泄漏；monkeypatch / 替换 callable
   产生新对象（或新 ``__func__``），自然得到新决策；
 * 不可弱引用（或不可哈希）的 callable 回退为每次现算，不缓存；
-* ``inspect.signature`` 抛 ``TypeError`` / ``ValueError`` 的回退决策
-  （旧调用）同样按 callable 缓存——签名能力对同一 callable 是确定的。
+* ``inspect.signature`` 抛 ``TypeError`` / ``ValueError`` 时本次回退旧
+  调用，但失败决策**不写入缓存**——下一次调用重新分析，签名能力恢复后
+  自动自愈回正常下发；只有成功得到的决策（含"无上下文字段"的旧调用
+  决策）才按 callable 缓存。
 """
 
 from __future__ import annotations
@@ -52,6 +54,10 @@ FRAME_CONTEXT_KWARGS = ("source_ts", "source_frame_id", "source_id")
 #: 决策哨兵：callable 声明 ``**kwargs``，接收全部上下文字段。
 _ACCEPT_ALL = object()
 
+#: 分析哨兵：``inspect.signature`` 抛 TypeError/ValueError，本次回退旧
+#: 调用但不缓存，下次调用重新分析（可自愈）。
+_SIGNATURE_FAILED = object()
+
 #: 签名决策缓存：底层函数 / 稳定 callable -> 决策
 #: （``_ACCEPT_ALL`` | frozenset(已声明上下文字段) | ``None`` 旧调用）。
 #: WeakKeyDictionary 键为弱引用，callable 回收后条目自动清除。
@@ -67,11 +73,16 @@ def _cache_key(func):
 
 
 def _compute_decision(func):
-    """现算签名决策：``_ACCEPT_ALL`` / frozenset(声明子集) / ``None``。"""
+    """现算签名决策：``_ACCEPT_ALL`` / frozenset(声明子集) / ``None``。
+
+    ``inspect.signature`` 抛 ``TypeError`` / ``ValueError`` 时返回
+    :data:`_SIGNATURE_FAILED` 哨兵（区别于"成功分析但无上下文字段"的
+    ``None``），由调用方决定回退且不写缓存。
+    """
     try:
         parameters = tuple(inspect.signature(func).parameters.values())
     except (TypeError, ValueError):
-        parameters = ()
+        return _SIGNATURE_FAILED
     has_var_keyword = False
     accepted: set[str] = set()
     for parameter in parameters:
@@ -94,7 +105,12 @@ def _compute_decision(func):
 
 
 def _lookup_decision(func):
-    """查缓存的签名决策；不可弱引用/不可哈希的 callable 回退现算。"""
+    """查缓存的签名决策；不可弱引用/不可哈希的 callable 回退现算。
+
+    签名分析失败（TypeError/ValueError）时本次回退旧调用（``None``），
+    但失败决策不写入缓存——下一次调用重新分析，签名能力恢复后自动
+    自愈；成功得到的决策（含旧调用决策）仍按 callable 弱引用缓存。
+    """
     key = _cache_key(func)
     try:
         with _decision_cache_lock:
@@ -103,10 +119,14 @@ def _lookup_decision(func):
         pass
     except TypeError:
         # 不可弱引用或不可哈希：不缓存；with 已退出，签名分析仍在锁外。
-        return _compute_decision(func)
+        decision = _compute_decision(func)
+        return None if decision is _SIGNATURE_FAILED else decision
     # 锁外现算（inspect.signature 可能回调用户代码，避免持锁重入）；
     # 并发重复计算结果一致，后写覆盖无妨。
     decision = _compute_decision(func)
+    if decision is _SIGNATURE_FAILED:
+        # 失败决策不固化：本次回退旧调用，下次调用重新分析（可自愈）。
+        return None
     with _decision_cache_lock:
         try:
             _decision_cache[key] = decision
