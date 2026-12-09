@@ -60,7 +60,7 @@
 - 🔌 **可扩展流水线（VisionCore）**：模块化 Pipeline / Stage 体系，内置去噪、检测、跟踪、目标状态、重检、事件等阶段，支持插件注册（Plugin Registry）、影子（Shadow）旁路验证与 NPZ/视频文件回放。设置面板提供默认关闭的实验性 Pipeline 开关；连续 3 个推理帧失败后可自动回退 Legacy。接管验收工具见 [VisionCore 接管准备](./docs/visioncore-cutover-readiness.md)。
 - 📡 **事件总线与协议发布**：Qt 信号槽解耦的 EventBus 贯通采集 / 推理 / GUI / 录制线程；支持 JSON / CBOR 序列化，提供 UDP、Console 等适配器将目标状态对外发布。
 - 🖥️ **专业暗色 GUI**：Fusion 风格 + 动画系统的深色主题界面，支持多相机网格布局、启动画面、设置对话框与大量功能开关。
-- 🧪 **完善的测试**：`tests/` 下 2136 个 pytest 通过用例（另 2 项跳过），覆盖流水线各阶段、真实图像与文件回放双模式集成、序列化、事件总线、跟踪器行为快照与 Python/Rust 等价性；真实摄像头 E2E 默认跳过、显式启用。
+- 🧪 **完善的测试**：`tests/` 下 2137 个 pytest 通过用例（另 2 项跳过），覆盖流水线各阶段、真实图像与文件回放双模式集成、序列化、事件总线、跟踪器行为快照与 Python/Rust 等价性；真实摄像头 E2E 默认跳过、显式启用。
 
 > 提示：手部手势代码使用 MediaPipe 旧式 Solutions API，依赖版本限定为 `mediapipe>=0.10.14,<0.10.15`；当前验证的 0.10.35 与 1.0.1 已移除该 API，升级前需先迁移至 Tasks API。
 
@@ -211,7 +211,7 @@ OminVisionFlowSight/
 先安装开发依赖（含 pytest 与 Rust 扩展构建用 maturin）：`pip install -r requirements-dev.txt`。
 
 ```bash
-pytest tests/                                          # 全部用例（2136 通过，2 跳过）
+pytest tests/                                          # 全部用例（2137 通过，2 跳过）
 pytest tests/test_capture_stage.py                     # CaptureStage 生命周期与 EOF（13 例）
 pytest tests/test_core_frame_submission.py             # CoreFrame 入口与兼容契约（30 例）
 pytest tests/test_core_frame_replay_integration.py     # 文件信封双模式回放（2 例）
@@ -237,7 +237,7 @@ python tools/check_markdown_fences.py                 # Markdown 围栏配对检
 真实摄像头 + 真实模型 + MainWindow 的 opt-in E2E，以及真实模型性能/soak 命令，
 见 [VisionCore 接管准备](./docs/visioncore-cutover-readiness.md)。
 
-> 说明：全套件 2136 项通过、2 项跳过（2026-12-09，48.84s）；其中真实摄像头 E2E 默认跳过，显式硬件运行为 2 项通过。架构守护用例通过 `tests/_runtime_checks.py` 在子进程中检查 import 副作用，并使用 UTF-8 避免 Windows 中文区域编码影响。
+> 说明：全套件 2137 项通过、2 项跳过（2026-12-09，42.79s）；其中真实摄像头 E2E 默认跳过，显式硬件运行为 2 项通过。架构守护用例通过 `tests/_runtime_checks.py` 在子进程中检查 import 副作用，并使用 UTF-8 避免 Windows 中文区域编码影响。
 
 ## 文档
 

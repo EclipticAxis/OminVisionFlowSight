@@ -171,6 +171,20 @@ def test_all_guard_test_files_are_covered_by_trigger_paths():
             )
 
 
+def test_benchmark_compatibility_tests_run_after_heavy_dependencies():
+    doc = _load_workflow()
+    runs = _step_runs(doc)
+    heavy = [i for i, r in enumerate(runs) if "ultralytics" in r or "torch" in r]
+    compatibility = [
+        i for i, r in enumerate(runs)
+        if "pytest" in r and "tests/test_visioncore_cutover_benchmark.py" in r
+    ]
+    assert heavy and len(compatibility) == 1
+    assert compatibility[0] > min(heavy), (
+        "benchmark compatibility tests must run after numpy/Qt/model dependencies"
+    )
+
+
 def test_strict_prerelease_budgets_not_rewritten_by_ci_defaults():
     from benchmark.check_visioncore_cutover import evaluate_report
 

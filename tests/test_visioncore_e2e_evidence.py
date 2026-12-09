@@ -607,22 +607,6 @@ def test_git_info_shape():
     assert info["dirty"] is None or isinstance(info["dirty"], bool)
 
 
-def test_benchmark_main_script_reexports_evidence_helpers():
-    """bvc.git_info / bvc.model_file_provenance 必须是同一函数对象（迁移兼容）。"""
-    code = (
-        "import sys; sys.path.insert(0, '.')\n"
-        "from benchmark import benchmark_visioncore_cutover as bvc\n"
-        "from benchmark import evidence\n"
-        "assert bvc.git_info is evidence.git_info\n"
-        "assert bvc.model_file_provenance is evidence.model_file_provenance\n"
-    )
-    proc = subprocess.run(
-        [sys.executable, "-c", code],
-        capture_output=True, text=True, cwd=str(ROOT), timeout=120,
-    )
-    assert proc.returncode == 0, proc.stderr
-
-
 def test_e2e_evidence_modules_are_stdlib_only():
     """CI 轻量守护：导入 verdict/evidence 模块不得带入 numpy/PyQt/torch。"""
     assert_import_clean(
