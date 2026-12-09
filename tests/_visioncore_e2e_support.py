@@ -36,6 +36,11 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from PyQt6.QtCore import QCoreApplication  # noqa: E402
 
+# stdlib-only 证据采集（benchmark/evidence.py 与 benchmark/e2e_evidence.py
+# 不引入 numpy/PyQt/torch，模块级导入保持轻量）。
+from benchmark.e2e_evidence import build_document, save_report, utc_now_iso  # noqa: E402
+from benchmark.evidence import git_info, model_file_provenance  # noqa: E402
+
 # ---------------------------------------------------------------------------
 # 环境变量契约
 # ---------------------------------------------------------------------------
@@ -45,6 +50,8 @@ from PyQt6.QtCore import QCoreApplication  # noqa: E402
 #                         InferWorker 自动回退，即空串）。
 # VDP_E2E_TIMEOUT_S=<n>   各环节有界等待秒数（默认 60，含模型加载余量）。
 # VDP_E2E_RECORD=0        关闭录像启停子用例（默认开启，输出到 pytest tmp）。
+# VDP_E2E_REPORT_DIR=<dir> E2E JSON artifact 输出目录（默认空 = 不写盘；
+#                         single 测试写 single.json，multi 测试写 multi.json）。
 
 
 def e2e_enabled() -> bool:
@@ -84,6 +91,22 @@ def e2e_model_path() -> str:
 
 def e2e_required_label() -> str:
     return os.environ.get("VDP_E2E_REQUIRED_LABEL", "person").strip() or "person"
+
+
+def e2e_report_dir() -> Path | None:
+    """VDP_E2E_REPORT_DIR：E2E JSON artifact 输出目录（默认空 = 不写盘）。"""
+    raw = os.environ.get("VDP_E2E_REPORT_DIR", "").strip()
+    return Path(raw) if raw else None
+
+
+def write_e2e_evidence(scope: str, reports: list, out_dir: Path) -> Path:
+    """把一次验收的模式报告（E2EReport/MultiE2EReport）组装为 JSON artifact 落盘。
+
+    文件名固定为 ``<scope>.json``（single.json / multi.json），单路/多路测试
+    各写各的文件，互不覆盖。返回落盘路径。
+    """
+    document = build_document(scope, [report.to_dict() for report in reports])
+    return save_report(document, Path(out_dir) / f"{scope}.json")
 
 
 # ---------------------------------------------------------------------------
@@ -258,6 +281,25 @@ def snapshot_targets(target_manager) -> list[dict]:
     return sorted(snap, key=lambda d: d["target_id"])
 
 
+def _json_safe(value):
+    """把信号参数等任意对象转成可 JSON 序列化结构（未知对象退化为 repr）。"""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, dict):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_json_safe(item) for item in value]
+    return repr(value)
+
+
+def _capture_provenance(report, model_path: str) -> None:
+    """在场景开始时固定 git 状态与模型内容身份（读取失败即抛错，不静默降级）。"""
+    report.git = git_info()
+    report.model_provenance = (
+        model_file_provenance(model_path) if model_path else None
+    )
+
+
 @dataclass
 class E2EReport:
     """一次 E2E 运行的可诊断结果汇总。"""
@@ -280,6 +322,47 @@ class E2EReport:
     elapsed_s: float = 0.0
     semantic_verified: bool = False
     semantic_details: dict = field(default_factory=dict)
+    started_at_utc: str = ""
+    finished_at_utc: str = ""
+    git: dict = field(default_factory=dict)
+    model_provenance: dict | None = None
+
+    def to_dict(self) -> dict:
+        """无损 JSON 快照（含 verdict 所需的 device/provenance/UTC 时间字段）。
+
+        semantic_enforced 直接来自 semantic_details（由 e2e_require_detection()
+        决定）；VDP_E2E_REQUIRE_DETECTION=0 的放宽运行只会得到 false/false，
+        绝不会把放宽写成 semantic_verified=True。
+        """
+        return {
+            "mode": self.mode,
+            "pipeline_enabled": self.mode == "pipeline",
+            "device_name": self.device_name,
+            "device": {"names": [self.device_name], "slot_count": 1},
+            "frames_to_cell": self.frames_to_cell,
+            "cell_frame_size": list(self.cell_frame_size),
+            "detection_ready_count": self.detection_ready_count,
+            "cell_detection_updates": self.cell_detection_updates,
+            "labels_seen": sorted(self.labels_seen),
+            "infer_errors": _json_safe(self.infer_errors),
+            "pipeline_fallback_count": self.pipeline_fallback_count,
+            "camera_errors": _json_safe(self.camera_errors),
+            "targets": _json_safe(self.targets),
+            "recorded_file": self.recorded_file,
+            "recorded_frame_count": self.recorded_frame_count,
+            "record_start_error": self.record_start_error,
+            "recorder_stop_error": self.recorder_stop_error,
+            "elapsed_s": self.elapsed_s,
+            "semantic_verified": self.semantic_verified,
+            "semantic_details": _json_safe(self.semantic_details),
+            "semantic_enforced": bool(
+                self.semantic_details.get("semantic_enforced", False)
+            ),
+            "git": self.git,
+            "model_provenance": self.model_provenance,
+            "started_at_utc": self.started_at_utc,
+            "finished_at_utc": self.finished_at_utc,
+        }
 
     def summary(self) -> str:
         return (
@@ -308,6 +391,62 @@ class MultiE2EReport:
     camera_errors: list[tuple] = field(default_factory=list)
     pipeline_fallback_count: int = 0
     elapsed_s: float = 0.0
+    started_at_utc: str = ""
+    finished_at_utc: str = ""
+    git: dict = field(default_factory=dict)
+    model_provenance: dict | None = None
+
+    @property
+    def semantic_enforced(self) -> bool:
+        """所有 slot 均强制语义验收才为真（任一放宽即为 False）。"""
+        return bool(self.slots) and all(
+            bool(report.semantic_details.get("semantic_enforced", False))
+            for report in self.slots.values()
+        )
+
+    @property
+    def semantic_verified(self) -> bool:
+        return bool(self.slots) and all(
+            report.semantic_verified for report in self.slots.values()
+        )
+
+    def to_dict(self) -> dict:
+        """无损 JSON 快照：聚合字段（verdict 读取）+ 每 slot 完整明细。"""
+        slot_dicts = []
+        for slot, report in sorted(self.slots.items()):
+            entry = report.to_dict()
+            entry["slot"] = slot
+            slot_dicts.append(entry)
+        return {
+            "mode": self.mode,
+            "pipeline_enabled": self.mode == "pipeline",
+            "device_names": list(self.device_names),
+            "device": {
+                "names": list(self.device_names),
+                "slot_count": len(self.device_names),
+            },
+            "frames_to_cell": sum(r.frames_to_cell for r in self.slots.values()),
+            "detection_ready_count": sum(
+                r.detection_ready_count for r in self.slots.values()
+            ),
+            "cell_detection_updates": sum(
+                r.cell_detection_updates for r in self.slots.values()
+            ),
+            "labels_seen": sorted(
+                {label for r in self.slots.values() for label in r.labels_seen}
+            ),
+            "infer_errors": _json_safe(self.infer_errors),
+            "camera_errors": _json_safe(self.camera_errors),
+            "pipeline_fallback_count": self.pipeline_fallback_count,
+            "elapsed_s": self.elapsed_s,
+            "semantic_enforced": self.semantic_enforced,
+            "semantic_verified": self.semantic_verified,
+            "git": self.git,
+            "model_provenance": self.model_provenance,
+            "started_at_utc": self.started_at_utc,
+            "finished_at_utc": self.finished_at_utc,
+            "slots": slot_dicts,
+        }
 
     def summary(self) -> str:
         return (
@@ -422,6 +561,8 @@ def run_e2e_scenario(
     logs = ListLogHandler()
     logging.getLogger().addHandler(logs)
     start = time.monotonic()
+    report.started_at_utc = utc_now_iso()
+    _capture_provenance(report, settings.model_path)
 
     patch_settings_dialog(monkeypatch, settings)
 
@@ -671,6 +812,7 @@ def run_e2e_scenario(
         logging.getLogger().removeHandler(logs)
 
     report.elapsed_s = time.monotonic() - start
+    report.finished_at_utc = utc_now_iso()
     return report
 
 
@@ -697,6 +839,8 @@ def run_multi_e2e_scenario(
     logs = ListLogHandler()
     logging.getLogger().addHandler(logs)
     start = time.monotonic()
+    report.started_at_utc = utc_now_iso()
+    _capture_provenance(report, settings.model_path)
     patch_settings_dialog(monkeypatch, settings)
     window: MainWindow | None = None
     try:
@@ -891,6 +1035,13 @@ def run_multi_e2e_scenario(
                 logging.error("多路清理也出现异常（保留原始异常）: %s", cleanup_errors)
         logging.getLogger().removeHandler(logs)
     report.elapsed_s = time.monotonic() - start
+    report.finished_at_utc = utc_now_iso()
+    # slot 明细与父报告共享同一次运行的 provenance/UTC 时间
+    for slot_report in report.slots.values():
+        slot_report.started_at_utc = report.started_at_utc
+        slot_report.finished_at_utc = report.finished_at_utc
+        slot_report.git = report.git
+        slot_report.model_provenance = report.model_provenance
     return report
 
 

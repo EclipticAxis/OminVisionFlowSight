@@ -20,6 +20,7 @@ release-engineering contract:
 from __future__ import annotations
 
 import inspect
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import yaml
@@ -41,6 +42,7 @@ CI_MIN_FPS = "15"
 GUARD_TEST_FILES = (
     "tests/test_visioncore_cutover_workflow.py",
     "tests/test_visioncore_cutover_gate.py",
+    "tests/test_visioncore_e2e_evidence.py",
 )
 
 #: Pre-release strict budgets owned by the gate script defaults.
@@ -144,6 +146,7 @@ def test_ci_runs_guard_tests_before_heavy_dependencies():
     assert all(i < first_heavy for i in light_install), (
         "lightweight pytest/PyYAML install must run before heavy dependencies"
     )
+
     assert runs.index(guard[0]) < first_heavy, (
         "guard tests must run before heavy benchmark dependencies are installed"
     )
@@ -151,6 +154,21 @@ def test_ci_runs_guard_tests_before_heavy_dependencies():
     assert "ultralytics" not in guard[0] and "torch" not in guard[0]
     for i in light_install:
         assert "ultralytics" not in runs[i] and "torch" not in runs[i]
+
+
+def test_all_guard_test_files_are_covered_by_trigger_paths():
+    doc = _load_workflow()
+    for zone_name in ("pull_request", "push"):
+        patterns = _trigger(doc, zone_name).get("paths")
+        assert isinstance(patterns, list)
+        assert "benchmark/**" in patterns, (
+            f"{zone_name} must keep benchmark/** so benchmark-only changes trigger CI"
+        )
+        for test_file in GUARD_TEST_FILES:
+            assert any(fnmatchcase(test_file, pattern) for pattern in patterns), (
+                f"{test_file} must trigger the {zone_name} workflow; otherwise "
+                "its guard can change without running in CI"
+            )
 
 
 def test_strict_prerelease_budgets_not_rewritten_by_ci_defaults():

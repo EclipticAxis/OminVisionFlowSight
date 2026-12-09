@@ -1,0 +1,184 @@
+{
+  "schema_version": "1.0",
+  "kind": "visioncore_real_camera_e2e",
+  "generated_at_utc": "2026-12-09T06:17:27.893Z",
+  "scope": "single",
+  "reports": [
+    {
+      "mode": "legacy",
+      "pipeline_enabled": false,
+      "device_name": "ASUS FHD webcam",
+      "device": {
+        "names": [
+          "ASUS FHD webcam"
+        ],
+        "slot_count": 1
+      },
+      "frames_to_cell": 10,
+      "cell_frame_size": [
+        640,
+        480
+      ],
+      "detection_ready_count": 3,
+      "cell_detection_updates": 3,
+      "labels_seen": [
+        "backpack",
+        "chair",
+        "clock"
+      ],
+      "infer_errors": [],
+      "pipeline_fallback_count": 0,
+      "camera_errors": [],
+      "targets": [
+        {
+          "target_id": "S0-T0001",
+          "state": "ACTIVE",
+          "slot_id": 0,
+          "track_id": 1,
+          "label": "clock",
+          "source": "tracker"
+        },
+        {
+          "target_id": "S0-T0002",
+          "state": "ACTIVE",
+          "slot_id": 0,
+          "track_id": 2,
+          "label": "backpack",
+          "source": "tracker"
+        },
+        {
+          "target_id": "S0-T0003",
+          "state": "ACTIVE",
+          "slot_id": 0,
+          "track_id": 3,
+          "label": "chair",
+          "source": "tracker"
+        }
+      ],
+      "recorded_file": null,
+      "recorded_frame_count": 0,
+      "record_start_error": null,
+      "recorder_stop_error": null,
+      "elapsed_s": 6.671999999999571,
+      "semantic_verified": false,
+      "semantic_details": {
+        "required_label": "person",
+        "required_detections": 0,
+        "real_detections": 0,
+        "predicted_excluded_count": 0,
+        "bbox_valid": false,
+        "stable_track_ids": [],
+        "target_track_ids": [],
+        "cell_track_ids": [],
+        "target_verified": false,
+        "cell_verified": false,
+        "semantic_observed": false,
+        "semantic_pass": false,
+        "semantic_enforced": false
+      },
+      "semantic_enforced": false,
+      "git": {
+        "revision": "b169ba4499bd7536dce3499f47214b6dbc6f7a34",
+        "short": "b169ba44",
+        "branch": "codex/visioncore-production-acceptance",
+        "dirty": true,
+        "untracked_count": 19
+      },
+      "model_provenance": {
+        "path": "models/yolo26n.pt",
+        "size_bytes": 5544453,
+        "sha256": "9b09cc8bf347f0fc8a5f7657480587f25db09b34bf33b0652110fb03a8ad4fef"
+      },
+      "started_at_utc": "2026-12-09T06:17:17.826Z",
+      "finished_at_utc": "2026-12-09T06:17:24.503Z"
+    },
+    {
+      "mode": "pipeline",
+      "pipeline_enabled": true,
+      "device_name": "ASUS FHD webcam",
+      "device": {
+        "names": [
+          "ASUS FHD webcam"
+        ],
+        "slot_count": 1
+      },
+      "frames_to_cell": 10,
+      "cell_frame_size": [
+        640,
+        480
+      ],
+      "detection_ready_count": 3,
+      "cell_detection_updates": 3,
+      "labels_seen": [
+        "backpack",
+        "chair",
+        "clock"
+      ],
+      "infer_errors": [],
+      "pipeline_fallback_count": 0,
+      "camera_errors": [],
+      "targets": [
+        {
+          "target_id": "S0-T0001",
+          "state": "ACTIVE",
+          "slot_id": 0,
+          "track_id": 1,
+          "label": "clock",
+          "source": "tracker"
+        },
+        {
+          "target_id": "S0-T0002",
+          "state": "ACTIVE",
+          "slot_id": 0,
+          "track_id": 2,
+          "label": "chair",
+          "source": "tracker"
+        },
+        {
+          "target_id": "S0-T0003",
+          "state": "ACTIVE",
+          "slot_id": 0,
+          "track_id": 3,
+          "label": "backpack",
+          "source": "tracker"
+        }
+      ],
+      "recorded_file": null,
+      "recorded_frame_count": 0,
+      "record_start_error": null,
+      "recorder_stop_error": null,
+      "elapsed_s": 3.3900000000003274,
+      "semantic_verified": false,
+      "semantic_details": {
+        "required_label": "person",
+        "required_detections": 0,
+        "real_detections": 0,
+        "predicted_excluded_count": 0,
+        "bbox_valid": false,
+        "stable_track_ids": [],
+        "target_track_ids": [],
+        "cell_track_ids": [],
+        "target_verified": false,
+        "cell_verified": false,
+        "semantic_observed": false,
+        "semantic_pass": false,
+        "semantic_enforced": false
+      },
+      "semantic_enforced": false,
+      "git": {
+        "revision": "b169ba4499bd7536dce3499f47214b6dbc6f7a34",
+        "short": "b169ba44",
+        "branch": "codex/visioncore-production-acceptance",
+        "dirty": true,
+        "untracked_count": 19
+      },
+      "model_provenance": {
+        "path": "models/yolo26n.pt",
+        "size_bytes": 5544453,
+        "sha256": "9b09cc8bf347f0fc8a5f7657480587f25db09b34bf33b0652110fb03a8ad4fef"
+      },
+      "started_at_utc": "2026-12-09T06:17:24.505Z",
+      "finished_at_utc": "2026-12-09T06:17:27.893Z"
+    }
+  ]
+}

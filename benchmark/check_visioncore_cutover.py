@@ -270,13 +270,19 @@ def evaluate_report(
     git = report.get("git") or {}
     dirty = git.get("dirty")
     revision = str(git.get("revision") or "unknown")
-    if dirty is True:
-        git_ok, git_status = False, "fail"
-    elif dirty is None:
-        git_ok = not require_clean_git
-        git_status = "not_measured" if not require_clean_git else "fail"
+    if require_clean_git:
+        # 发布口径：dirty 或未知（None）工作区一律不合格。
+        if dirty is False:
+            git_ok, git_status = True, "pass"
+        else:
+            git_ok, git_status = False, "fail"
     else:
-        git_ok, git_status = True, "pass"
+        # 开发口径（--no-require-clean-git）：dirty/unknown 放行，
+        # 但记为 not_measured，绝不声称已验证干净。
+        if dirty is False:
+            git_ok, git_status = True, "pass"
+        else:
+            git_ok, git_status = True, "not_measured"
     if expected_revision:
         expected = expected_revision.strip()
         revision_match = (
@@ -507,9 +513,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--min-duration", type=float, default=0.0,
                         help="两种模式都必须达到的最短测量秒数")
     parser.add_argument("--require-clean-git", action=argparse.BooleanOptionalAction,
-                        default=True, help="要求证据来自干净且可归因的代码提交（默认开启）")
+                        default=True,
+                        help="要求证据来自干净且可归因的代码提交（默认开启）；"
+                             "--no-require-clean-git 仅供本地开发：dirty/unknown 工作区"
+                             "放行并记为 not_measured，不再声称已验证干净")
     parser.add_argument("--expected-revision", default=None,
-                        help="被测代码 commit SHA（支持短 SHA）")
+                        help="被测代码 commit SHA（支持短 SHA，至少 7 字符）；"
+                             "显式提供时无论 --require-clean-git 开关如何都必须匹配")
     parser.add_argument("--min-latency-samples", type=int, default=30,
                         help="p95 最小样本数，不足则证据不合格")
     parser.add_argument("--min-fps", type=float, default=None,

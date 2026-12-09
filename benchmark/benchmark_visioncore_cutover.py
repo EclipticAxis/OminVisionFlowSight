@@ -86,11 +86,10 @@ from __future__ import annotations
 
 import argparse
 import copy
-import hashlib
 import json
 import random
 import shutil
-import subprocess
+import subprocess  # noqa: F401 - tests 经 bvc.subprocess 打桩 git 失败路径（与 benchmark.evidence 共享同一模块对象）
 import sys
 import tempfile
 import time
@@ -107,6 +106,11 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+
+# git / 模型 provenance 采集已迁至 benchmark.evidence（stdlib-only，
+# 与真实摄像头 E2E 证据共用同一实现）；此处保留 bvc.git_info /
+# bvc.model_file_provenance 别名以兼容既有测试与调用方。
+from benchmark.evidence import git_info, model_file_provenance  # noqa: E402
 
 SCHEMA_VERSION = "1.3"
 
@@ -217,66 +221,6 @@ def _append_reservoir(
     index = rng.randrange(population_count)
     if index < limit:
         values[index] = value
-
-
-def git_info(repo: Path = ROOT) -> dict:
-    """采集 git revision / 分支 / 脏标记。
-
-    git 命令失败时 revision/short/branch 回退 "unknown"；dirty 回退
-    None（JSON null）——"无法判断"不得与"确定干净"（False）混淆。
-    """
-    def _git(*args: str) -> str | None:
-        """成功返回 stripped stdout（可能为空串），任何失败返回 None。"""
-        try:
-            out = subprocess.run(
-                ["git", *args], cwd=str(repo), capture_output=True, text=True,
-                timeout=10,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return None
-        if out.returncode != 0:
-            return None
-        return out.stdout.strip()
-
-    revision = _git("rev-parse", "HEAD")
-    status = _git("status", "--porcelain", "--untracked-files=no")
-    untracked = _git("ls-files", "--others", "--exclude-standard")
-    return {
-        "revision": revision or "unknown",
-        "short": (revision[:8] if revision else "unknown"),
-        "branch": _git("rev-parse", "--abbrev-ref", "HEAD") or "unknown",
-        "dirty": (len(status) > 0) if status is not None else None,
-        "untracked_count": (
-            len([line for line in untracked.splitlines() if line.strip()])
-            if untracked is not None else None
-        ),
-    }
-
-
-def model_file_provenance(model_path: str | None) -> dict | None:
-    """流式计算模型文件自身 provenance：path / size_bytes / sha256。
-
-    仅在 --real-model 显式启用时记录；orchestration（桩化）模式返回
-    None。``path`` 原样保留用户传入写法（绝对路径也会记录，入库/公开
-    artifact 推荐相对路径）；SHA-256 按 1 MiB 块流式读取，内存占用与
-    模型大小无关。报告记录的是模型文件内容身份，不依赖 git clean。
-    """
-    if model_path is None:
-        return None
-    digest = hashlib.sha256()
-    size = 0
-    with open(model_path, "rb") as fh:
-        while True:
-            chunk = fh.read(1 << 20)
-            if not chunk:
-                break
-            digest.update(chunk)
-            size += len(chunk)
-    return {
-        "path": model_path,
-        "size_bytes": size,
-        "sha256": digest.hexdigest(),
-    }
 
 
 def process_rss() -> tuple[int | None, str]:
