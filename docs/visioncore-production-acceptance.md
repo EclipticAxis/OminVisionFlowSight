@@ -1,6 +1,6 @@
 # VisionCore 生产验收：真实语义、多路并发与性能门槛
 
-> **版本**：0.3.2（2026-12-09）
+> **版本**：0.3.3（2026-12-09）
 > **范围**：真实摄像头 E2E、Legacy/Pipeline 性能与内存 A/B、自动验收门槛、cutover CI 及对应测试/结果
 > **状态**：0.3.0 待合并（基于 main `4654928`）；0.2.x 已合入 main（PR #40 → `c5a9635`）；默认仍为 Legacy；A3/A4 与严格性能复测未完成
 
@@ -114,6 +114,9 @@ venv\Scripts\python.exe benchmark\check_visioncore_cutover.py `
 
 ```powershell
 $modelPath = 'models/yolo26n.pt'
+if (-not (Test-Path -LiteralPath $modelPath -PathType Leaf)) {
+  throw "真实模型文件不存在：$modelPath"
+}
 $modelSha = (Get-FileHash -Algorithm SHA256 $modelPath).Hash.ToLower()
 
 # benchmark 命令显式追加：
@@ -237,3 +240,17 @@ start→end，不做绝对 RSS 高低比较。
 升级为 A3/A4 签收。
 
 审查修正后全套件：**2036 passed, 2 skipped**。
+
+后续审查留档（0.3.3）：
+
+- N1 的 `--no-require-clean-git` 语义不一致属于 PR #40 既有问题，已单独登记
+  [Issue #43](https://github.com/EclipticAxis/OminVisionFlowSight/issues/43)；
+  本 PR 不在审查修正中暗改 G11，开发关闭开关与正式 clean 签收需在该 issue
+  中单独决策。
+- N2 的三份 PR #39/#40 历史 PASS 已在接管准备 1.0.4 标注为现行 gate 下失效，
+  原始 JSON 与 stored verdict 不改写。
+- N3 的模型路径不存在会在加载前抛 `FileNotFoundError`，属于配置错误而非
+  测量 verdict；上方命令先用 `Test-Path` 给出明确路径错误。
+- N4 的 `model_provenance.path` 原样保留调用方输入，**绝对路径也会原样记录**，
+  可能包含用户目录。入库/公开 artifact 前应检查路径，推荐使用仓库相对路径；
+  内容身份由 SHA-256 保证，不依赖隐藏绝对路径。

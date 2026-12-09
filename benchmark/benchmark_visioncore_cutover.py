@@ -257,8 +257,8 @@ def model_file_provenance(model_path: str | None) -> dict | None:
     """流式计算模型文件自身 provenance：path / size_bytes / sha256。
 
     仅在 --real-model 显式启用时记录；orchestration（桩化）模式返回
-    None。``path`` 原样保留用户传入写法（相对路径不转绝对路径，避免
-    把用户目录写进报告）；SHA-256 按 1 MiB 块流式读取，内存占用与
+    None。``path`` 原样保留用户传入写法（绝对路径也会记录，入库/公开
+    artifact 推荐相对路径）；SHA-256 按 1 MiB 块流式读取，内存占用与
     模型大小无关。报告记录的是模型文件内容身份，不依赖 git clean。
     """
     if model_path is None:

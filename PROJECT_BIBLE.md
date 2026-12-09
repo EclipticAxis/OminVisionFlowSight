@@ -949,12 +949,14 @@ MainWindow.closeEvent()
 | 2026-12-08 | VisionCore 预发布加固与等价性性能修复（[生产验收](docs/visioncore-production-acceptance.md) 0.3.0、[性能调查](docs/visioncore-performance-regression.md) 0.2.0、[CaptureStage](docs/capture-stage.md) 1.3.0、[Pipeline 契约](docs/inferworker-pipeline-parity.md) 0.9.0）：cutover CI 双触发覆盖 `ai/inference.py`；新增 `--min-fps` 双模式逐次+聚合绝对下限；C1 对齐 YOLO 关闭时的 denoise/模型/tracker 门控并消除 rectangle-only 无效工作；C3 弱引用缓存签名决策且保持 TypeError 单次执行；C4 提升已证明无新增副作用的 import 并删除死 import；校正历史证据引用。main `4654928` 的 60 帧严格基线失败后，开发工作区 5 次 4 slot × 600 帧复测全部非 provenance 检查通过（FPS 502.96/503.22、p95 2.842/2.952ms），dirty provenance 仍正确拒签；全套件 1967 项通过、2 项跳过 | 🚧 待合并；默认 Legacy，A3/A4 未签收 |
 | 2026-12-09 | VisionCore 清洁提交严格复测（[生产验收](docs/visioncore-production-acceptance.md) 0.3.1、[性能调查](docs/visioncore-performance-regression.md) 0.2.1）：功能提交 `4a7967b` 上 clean/revision provenance 与聚合 FPS/p95/min-FPS 通过（FPS 418.03/397.83、p95 3.875/4.182ms），但 5 次中 2 次 FPS/p95 失败，R1 总 verdict 仍为 FAIL；保留完整证据，不按成功子集或中位数签收 | 🚧 待合并；默认 Legacy，A3/A4 未签收 |
 | 2026-12-09 | PR #42 审查修正（[生产验收](docs/visioncore-production-acceptance.md) 0.3.2/G15、[性能调查](docs/visioncore-performance-regression.md) 0.2.2、[CaptureStage](docs/capture-stage.md) 1.3.1）：CI 在重型依赖前真实执行轻量 workflow+gate pytest 并加 `--min-fps 15`；签名失败不缓存且可自愈；单次/聚合统一严格有限数值口径；真实模型报告记录 SHA-256 并复核运行前后一致，gate 新增 `--expected-model-sha256`；补齐 C4 与 import 时机说明。全套件 2036 项通过、2 项跳过 | 🚧 待合并（PR #42）；默认 Legacy，A3/A4 未签收 |
+| 2026-12-09 | PR #42 后续审查留档（[生产验收](docs/visioncore-production-acceptance.md) 0.3.3、[接管准备](docs/visioncore-cutover-readiness.md) 1.0.4）：N1 `--no-require-clean-git` 既有语义缺陷单独登记 Issue #43，不在本 PR 暗改 G11；N2 三份历史 PASS 标注现行 gate 下失效且不改写原证据；N3 增加模型路径 preflight 示例；N4 明确绝对路径会进入报告，公开入库推荐相对路径 | 🚧 待合并（PR #42） |
 
 ### 11.3 已知问题
 
 | 问题 | 严重程度 | 状态 |
 |------|----------|------|
 | DirectML 某些 ONNX 模型可能 fallback CPU | 低 | 取决于 GPU 驱动 |
+| `--no-require-clean-git` 与 dirty 判定语义不一致 | 中 | PR #40 既有问题，已登记 [Issue #43](https://github.com/EclipticAxis/OminVisionFlowSight/issues/43)；PR #42 未改，正式 clean 默认要求不变 |
 | UHD 64x64 模型在随机噪声上假阳性较多 | 低 | 依赖 tracker 置信度过滤 |
 | Rust 扩展未构建时 rust 跟踪后端不可用 | 低 | 默认 python 后端不受影响；构建见 [omintrack 设计文档](docs/rust-tracker-core.md) |
 | MediaPipe Hands 对非连续 ROI 切片抛 c_contiguous 错误且误恢复 writeable | 中 | 已修复并合入 main（PR #4 → `b4286d3`，[设计](docs/mediapipe-hands-compatibility.md) 1.1.0） |

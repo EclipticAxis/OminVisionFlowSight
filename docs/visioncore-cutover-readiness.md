@@ -1,8 +1,8 @@
 # VisionCore 接管准备：可逆灰度、性能 A/B 与真实硬件验收
 
-> **版本**：1.0.3（2026-12-08）
+> **版本**：1.0.4（2026-12-09）
 > **范围**：`ai/inference.py`、`gui/settings_dialog.py`、`gui/main_window.py`、`gui/camera_cell.py`、`camera/recorder.py`、`benchmark/benchmark_visioncore_cutover.py` 及对应接管/录像回归测试  
-> **状态**：1.0.3 证据引用校正版待合并；1.0.x 已合入 main（PR #39 → `41a6f2f`）；Pipeline 默认仍为 Legacy
+> **状态**：1.0.3/1.0.4 证据引用校正版待合并（PR #42）；1.0.x 已合入 main（PR #39 → `41a6f2f`）；Pipeline 默认仍为 Legacy
 
 ---
 
@@ -204,6 +204,14 @@ venv\Scripts\python.exe -m pytest `
   真实硬件 E2E 模块。
 - 所有代码、测试、文档和结果均通过显式文件清单 `git add` 提交；根目录与
   `models/` 下既有未跟踪模型权重不纳入提交。
+- **历史 PASS 的现行失效声明（1.0.4）**：
+  `20261208_visioncore_cutover_soak_10s.json`、
+  `20261208_visioncore_cutover_yolo26n_30f.json` 与
+  `20261208_visioncore_cutover_yolo26n.json` 的 stored verdict 仅表示 PR #39/#40
+  时期结果。按现行 gate 重评，前两者因 `dirty=true` 的 G11 provenance 失败，
+  5 帧报告还因 `latency_sample_count=5 < 30` 的 G12 失败，均不得作为当前接管
+  证据。这里只标注适用性，不修改历史报告或 stored verdict；后续引用必须
+  重新执行现行 gate，并满足 clean/revision、样本量及其余发布契约。
 
 ## 6. 尚未完成的接管工作
 
