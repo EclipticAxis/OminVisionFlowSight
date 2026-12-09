@@ -2,7 +2,7 @@
 
 > **版本**：0.3.3（2026-12-09）
 > **范围**：真实摄像头 E2E、Legacy/Pipeline 性能与内存 A/B、自动验收门槛、cutover CI 及对应测试/结果
-> **状态**：0.3.x 待合并（PR #42，基于 main `4654928`）；0.2.x 已合入 main（PR #40 → `c5a9635`）；默认仍为 Legacy；A3/A4 与严格性能复测未完成
+> **状态**：0.3.x 已合入 main（PR #42 → `91b866b`，基于 main `4654928`）；0.2.x 已合入 main（PR #40 → `c5a9635`）；默认仍为 Legacy；A3/A4 与严格性能复测未完成
 
 ---
 
@@ -190,7 +190,7 @@ start→end，不做绝对 RSS 高低比较。
   最小 Qt 系统库与 benchmark 依赖，事件驱动时延测量、内存检查及
   `expected_revision` 均通过。证据以 CI artifact 与上述本地历史证据并存。
 
-## 9. 预发布加固（0.3.0，待合并）
+## 9. 预发布加固（0.3.0，PR #42）
 
 - cutover workflow 的 `pull_request.paths` 与 `push.paths` 均加入
   `ai/inference.py`，避免 Legacy/Pipeline 共享推理与后处理改动绕过性能门禁；

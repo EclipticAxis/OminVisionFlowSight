@@ -2,7 +2,7 @@
 
 > **版本**：0.9.0（2026-12-08）
 > **范围**：0.8.x 既有契约 + `ai/inference.py`、`visioncore/pipeline/adapters.py`、`visioncore/pipeline/frame_context.py`、性能/签名缓存与双模式对拍测试
-> **状态**：0.9.0 待合并；0.8.x 已合入 main（PR #39 → `41a6f2f`）；默认仍为 Legacy
+> **状态**：0.9.0 已合入 main（PR #42 → `91b866b`）；0.8.x 已合入 main（PR #39 → `41a6f2f`）；默认仍为 Legacy
 
 ## 目标与背景
 

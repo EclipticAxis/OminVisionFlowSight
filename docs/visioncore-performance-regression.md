@@ -2,7 +2,7 @@
 
 > **版本**：0.2.2（2026-12-09）
 > **范围**：`ai/inference.py`、`visioncore/pipeline/`、`benchmark/benchmark_visioncore_cutover.py`、`benchmark/check_visioncore_cutover.py`、重复 A/B 与分阶段耗时测试、性能验收 CI
-> **状态**：0.2.0 待合并（基于 main `4654928`）；0.1.x 已合入 main（PR #41 → `b1de891`）；默认仍为 Legacy；A3/A4 与严格性能复测未完成
+> **状态**：0.2.x 已合入 main（PR #42 → `91b866b`）；0.1.x 已合入 main（PR #41 → `b1de891`）；默认仍为 Legacy；A3/A4 与严格性能复测未完成
 
 ---
 
@@ -120,7 +120,7 @@ Worker 方法按 `(id(instance), method)` 去重，禁止多 slot 嵌套包装�
 | R9 | CI 冒烟与预发布预算分离 | CI 使用 10%/20% 降低平台抖动；预发布默认 5%/10% 不变 |
 | R10 | 重复 A/B 交替首发 | 降低同进程 legacy→pipeline 固定顺序偏差，并记录 mode_order |
 
-## 9. 当前 HEAD 严格复测（0.2.0，待合并）
+## 9. 当前 HEAD 严格复测（0.2.0，PR #42）
 
 在 main `465492823346258a4837e0a5464fbb6f1fcaddcb` 上执行 5 次独立
 4 slot × 60 帧编排 A/B，沿用 R1/R10 与预发布 5%/10% 严格预算：
@@ -138,7 +138,7 @@ Worker 方法按 `(id(instance), method)` 去重，禁止多 slot 嵌套包装�
 干净提交上重新执行同一命令；不得通过放宽预算、删除离群重复或把 CI 宽预算
 冒烟当作严格签收来关闭本项。
 
-## 10. 最小等价性优化与开发复测（0.2.0，待合并）
+## 10. 最小等价性优化与开发复测（0.2.0，PR #42）
 
 ### 10.1 已实施修改
 

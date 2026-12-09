@@ -2,7 +2,7 @@
 
 > **版本**：1.3.1（2026-12-09）<br>
 > **范围**：`visioncore/pipeline/stages/capture_stage.py`、`visioncore/pipeline/frame_context.py`、`ai/inference.py`、`visioncore/pipeline/stages/inferworker_postprocess_stage.py`、`tests/test_capture_stage.py`、`tests/test_core_frame_submission.py`、`tests/test_frame_context_decision_cache.py`、`tests/test_core_frame_replay_integration.py`、`PROJECT_BIBLE.md`<br>
-> **状态**：1.3.x 待合并（PR #42）；1.2.x 已合入 main（PR #38 → `cfde995`）
+> **状态**：1.3.x 已合入 main（PR #42 → `91b866b`）；1.2.x 已合入 main（PR #38 → `cfde995`）
 
 ## 目标与背景
 

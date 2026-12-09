@@ -2,7 +2,7 @@
 
 > **版本**：1.0.4（2026-12-09）
 > **范围**：`ai/inference.py`、`gui/settings_dialog.py`、`gui/main_window.py`、`gui/camera_cell.py`、`camera/recorder.py`、`benchmark/benchmark_visioncore_cutover.py` 及对应接管/录像回归测试  
-> **状态**：1.0.3/1.0.4 证据引用校正版待合并（PR #42）；1.0.x 已合入 main（PR #39 → `41a6f2f`）；Pipeline 默认仍为 Legacy
+> **状态**：1.0.3/1.0.4 已合入 main（PR #42 → `91b866b`）；此前 1.0.x 已合入 main（PR #39 → `41a6f2f`）；Pipeline 默认仍为 Legacy
 
 ---
 
