@@ -2,7 +2,7 @@
 
 > **版本**：0.4.0（2026-12-09）
 > **范围**：真实摄像头 E2E、Legacy/Pipeline 性能与内存 A/B、自动验收门槛、cutover CI 及对应测试/结果
-> **状态**：0.4.0 待合并；0.3.x 已合入 main（PR #42 → `91b866b`）；0.2.x 已合入 main（PR #40 → `c5a9635`）；默认仍为 Legacy；A3/A4 与严格性能复测未完成
+> **状态**：0.4.0 已合入 main（PR #44 → `d783059`）；0.3.x 已合入 main（PR #42 → `91b866b`）；0.2.x 已合入 main（PR #40 → `c5a9635`）；默认仍为 Legacy；A3/A4 与严格性能复测未完成
 
 ---
 
@@ -241,7 +241,7 @@ start→end，不做绝对 RSS 高低比较。
 
 审查修正后全套件：**2036 passed, 2 skipped**。
 
-## 11. 下一阶段：生产证据与 Issue #43（0.4.0，待合并）
+## 11. 下一阶段：生产证据与 Issue #43（0.4.0，PR #44）
 
 - `--no-require-clean-git` 现在只在本地开发显式关闭 clean 时放行 dirty/unknown，
   并将 `git_provenance.status` 记为 `not_measured`；默认发布口径不变，dirty 或

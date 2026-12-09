@@ -2,7 +2,7 @@
 
 > **版本**：0.1.0（2026-12-09）
 > **范围**：`benchmark/evidence.py`、`benchmark/e2e_evidence.py`、`benchmark/benchmark_visioncore_cutover.py`、`tests/_visioncore_e2e_support.py`、`tests/test_visioncore_real_camera_e2e.py`、`tests/test_visioncore_e2e_evidence.py`、cutover CI
-> **状态**：待合并；默认 Legacy；A3/A4 未签收
+> **状态**：已合入 main（PR #44 → `d783059`）；默认 Legacy；A3/A4 未签收
 
 ## 1. 目标与背景
 
