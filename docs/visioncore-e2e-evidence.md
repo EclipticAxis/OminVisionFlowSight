@@ -101,6 +101,8 @@ venv\Scripts\python.exe benchmark/e2e_evidence.py `
 1. `benchmark/evidence.py`、`benchmark/e2e_evidence.py` 与
    `tests/test_visioncore_e2e_evidence.py` 必须保持 stdlib-only；CI 在重型依赖
    前执行这些守护，新增守护文件也必须加入 workflow 触发路径。
+   需要 numpy/Qt/model 的兼容测试不得混入该轻量集合；
+   `tests/test_visioncore_cutover_benchmark.py` 在重型依赖后单独执行。
 2. 改报告字段时必须同时更新 `to_dict()`、verdict、round-trip/类型失败测试、
    本文与 `PROJECT_BIBLE.md`；缺字段不得默认成通过。
 3. 真实硬件结果必须区分 `semantic_enforced`、`semantic_verified` 与 git clean；
@@ -108,7 +110,7 @@ venv\Scripts\python.exe benchmark/e2e_evidence.py `
 
 ## 6. 当前验证与未签收项
 
-- 离线 verdict/schema 专项 **82 项通过**；全套件 **2136 passed, 2 skipped**。
+- 离线 verdict/schema 专项 **81 项通过**；全套件 **2137 passed, 2 skipped**。
 - 离线覆盖报告 round-trip、语义、回退、缺字段/错误类型、单/多路、2/4 路、
   dirty 开关、revision/model SHA 与 CLI 退出码。
 - 本机严格 A2 实跑时画面无 `person`，测试按预期失败，未生成通过证据；

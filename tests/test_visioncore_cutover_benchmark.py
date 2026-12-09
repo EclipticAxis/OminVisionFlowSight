@@ -745,3 +745,11 @@ def test_report_rejects_model_changed_during_benchmark(qapp, tmp_path, monkeypat
 
 def test_orchestration_report_provenance_is_none(report_small):
     assert report_small["model_provenance"] is None
+
+
+def test_benchmark_main_script_reexports_evidence_helpers():
+    """共享 helper 迁移后，原 bvc 名称仍引用同一函数对象。"""
+    from benchmark import evidence
+
+    assert bvc.git_info is evidence.git_info
+    assert bvc.model_file_provenance is evidence.model_file_provenance

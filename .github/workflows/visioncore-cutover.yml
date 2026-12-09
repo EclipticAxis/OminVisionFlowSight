@@ -54,6 +54,8 @@ jobs:
             "av>=10.0.0" "opencv-python-headless>=4.5.0" \
             "ultralytics>=8.4.148" "torch>=2.0.0" \
             "psutil>=5.9.0" "pytest>=8.0.0"
+      - name: Run benchmark compatibility tests
+        run: python -m pytest tests/test_visioncore_cutover_benchmark.py -q
       - name: Run deterministic Legacy/Pipeline benchmark
         run: |
           python benchmark/benchmark_visioncore_cutover.py \

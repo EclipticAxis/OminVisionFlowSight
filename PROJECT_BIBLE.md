@@ -950,7 +950,7 @@ MainWindow.closeEvent()
 | 2026-12-09 | VisionCore 清洁提交严格复测（[生产验收](docs/visioncore-production-acceptance.md) 0.3.1、[性能调查](docs/visioncore-performance-regression.md) 0.2.1）：功能提交 `4a7967b` 上 clean/revision provenance 与聚合 FPS/p95/min-FPS 通过（FPS 418.03/397.83、p95 3.875/4.182ms），但 5 次中 2 次 FPS/p95 失败，R1 总 verdict 仍为 FAIL；保留完整证据，不按成功子集或中位数签收 | ✅ 已合入 main（PR #42 → `91b866b`）；默认 Legacy，A3/A4 未签收 |
 | 2026-12-09 | PR #42 审查修正（[生产验收](docs/visioncore-production-acceptance.md) 0.3.2/G15、[性能调查](docs/visioncore-performance-regression.md) 0.2.2、[CaptureStage](docs/capture-stage.md) 1.3.1）：CI 在重型依赖前真实执行轻量 workflow+gate pytest 并加 `--min-fps 15`；签名失败不缓存且可自愈；单次/聚合统一严格有限数值口径；真实模型报告记录 SHA-256 并复核运行前后一致，gate 新增 `--expected-model-sha256`；补齐 C4 与 import 时机说明。全套件 2036 项通过、2 项跳过 | ✅ 已合入 main（PR #42 → `91b866b`）；默认 Legacy，A3/A4 未签收 |
 | 2026-12-09 | PR #42 后续审查留档（[生产验收](docs/visioncore-production-acceptance.md) 0.3.3、[接管准备](docs/visioncore-cutover-readiness.md) 1.0.4）：N1 `--no-require-clean-git` 既有语义缺陷单独登记 Issue #43，不在本 PR 暗改 G11；N2 三份历史 PASS 标注现行 gate 下失效且不改写原证据；N3 增加模型路径 preflight 示例；N4 明确绝对路径会进入报告，公开入库推荐相对路径 | ✅ 已合入 main（PR #42 → `91b866b`） |
-| 2026-12-09 | VisionCore 生产证据阶段与 Issue #43 修复（[E2E 证据](docs/visioncore-e2e-evidence.md) 0.1.0、[生产验收](docs/visioncore-production-acceptance.md) 0.4.0）：开发 `--no-require-clean-git` 放行 dirty/unknown 并记 not_measured，expected_revision 仍强制；新增真实摄像头 single/multi JSON artifact、UTC/git/model SHA provenance、stdlib-only verdict 与 CI 轻量守护，逐 slot 校验语义和链路计数。真实单路 chain-only 落盘及拒签验证完成，严格 A2 因画面无 person 未通过；全套件 2136 项通过、2 项跳过 | 🚧 待合并；默认 Legacy，A3/A4 未签收 |
+| 2026-12-09 | VisionCore 生产证据阶段与 Issue #43 修复（[E2E 证据](docs/visioncore-e2e-evidence.md) 0.1.0、[生产验收](docs/visioncore-production-acceptance.md) 0.4.0）：开发 `--no-require-clean-git` 放行 dirty/unknown 并记 not_measured，expected_revision 仍强制；新增真实摄像头 single/multi JSON artifact、UTC/git/model SHA provenance、stdlib-only verdict 与 CI 轻量守护，逐 slot 校验语义和链路计数；CI 另在重型依赖后执行 benchmark 兼容测试。真实单路 chain-only 落盘及拒签验证完成，严格 A2 因画面无 person 未通过；全套件 2137 项通过、2 项跳过 | 🚧 待合并；默认 Legacy，A3/A4 未签收 |
 
 ### 11.3 已知问题
 
@@ -981,7 +981,7 @@ MainWindow.closeEvent()
 
 | 问题 | 说明 |
 |------|------|
-| **真实多路、长稳与正式发布证据仍缺失** | 单摄像头 A2 已完成 required label/bbox/stable track/Target/Cell 双模式验收（[生产验收](docs/visioncore-production-acceptance.md)）；A3 多路因当前只有一块摄像头未签收，A4 长时 soak 未签收。main `4654928` 的 60 帧严格复测未过；C1/C3 修复后 dirty 开发复测的全部非 provenance 检查通过，但清洁功能提交 `4a7967b` 的严格 600 帧复测仍有 2/5 次 FPS/p95 失败，严格性能未签收。全套件 2136 项通过、2 项跳过（2026-12-09）。 |
+| **真实多路、长稳与正式发布证据仍缺失** | 单摄像头 A2 已完成 required label/bbox/stable track/Target/Cell 双模式验收（[生产验收](docs/visioncore-production-acceptance.md)）；A3 多路因当前只有一块摄像头未签收，A4 长时 soak 未签收。main `4654928` 的 60 帧严格复测未过；C1/C3 修复后 dirty 开发复测的全部非 provenance 检查通过，但清洁功能提交 `4a7967b` 的严格 600 帧复测仍有 2/5 次 FPS/p95 失败，严格性能未签收。全套件 2137 项通过、2 项跳过（2026-12-09）。 |
 | **性能测量仍有顺序与抖动边界** | gate 已自动化并接入 CI，支持重复 A/B、中位数汇总、单次完整检查、可选绝对 FPS 下限和 PR 头 provenance；小样本/平台抖动仍需关注，CI 冒烟预算与预发布严格预算分离，重复运行交替首发并采用更长样本降低顺序与短跑噪声。 |
 
 ### 12.3 文档层面

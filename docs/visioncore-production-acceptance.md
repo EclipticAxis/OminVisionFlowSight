@@ -255,7 +255,7 @@ start→end，不做绝对 RSS 高低比较。
   提供 fail-closed 验收与 `--require-multi` / `--require-slots 4`。
   CI 轻量守护同步覆盖无硬件 schema/verdict 测试。
 
-本阶段全套件：**2136 passed, 2 skipped**。真实 chain-only artifact 与拒签
+本阶段全套件：**2137 passed, 2 skipped**。真实 chain-only artifact 与拒签
 细节见 E2E 证据文档 §6；A3 仍缺第二/第四块摄像头，A4 仍需严格性能与长稳。
 
 后续审查留档（0.3.3）：
