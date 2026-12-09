@@ -2,7 +2,7 @@
 
 > 桌面级多路视频智能分析平台 —— 在一台普通 PC 上，同时接入多路摄像头，实时完成目标检测、跟踪、姿态与属性识别，并将结构化结果对外发布。
 
-[![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue.svg)](./LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11--3.12-blue.svg)](https://www.python.org/)
 [![Rust](https://img.shields.io/badge/tracker%20core-Rust%20(PyO3)-orange.svg)](./rust/omintrack)
 [![Platform](https://img.shields.io/badge/platform-Windows-lightgrey.svg)](#技术栈)
@@ -202,7 +202,7 @@ OminVisionFlowSight/
 ├── main.py         # GUI 主程序入口
 ├── demo.py         # 最小可运行单路 Demo
 ├── requirements.txt
-├── LICENSE         # PolyForm Noncommercial License 1.0.0
+├── LICENSE         # MIT License
 └── .gitignore
 ```
 
@@ -258,16 +258,15 @@ python tools/check_markdown_fences.py                 # Markdown 围栏配对检
 
 ## 许可证
 
-本项目采用 **[PolyForm Noncommercial License 1.0.0](./LICENSE)**（原文见仓库根目录 `LICENSE` 文件，官方链接：<https://polyformproject.org/licenses/noncommercial/1.0.0>）。
+本项目采用 **[MIT License](./LICENSE)**（原文见仓库根目录 `LICENSE` 文件，官方链接：<https://opensource.org/licenses/MIT>）。
 
 在遵守许可证原文的前提下，我们对许可意图做出如下说明：
 
-- ✅ **允许**：个人学习、研究、实验、爱好项目以及其他**非商业用途**下的使用、修改、分发，以及基于本项目创建衍生作品。
-- 🚫 **核心限制**：使用者**在主观上不得以盈利为目的**，**在客观上不得通过本软件或其衍生作品直接获取商业利益**。
-- ❤️ **关于打赏与捐赠**：开发者因提交 Pull Request、代码贡献、修改、创建分支或维护本项目而收到的**自愿赞助、打赏、捐赠**，属于主观上不以盈利为目的的行为，**不受本许可证限制**。
-- 💼 **商业使用**：任何以商业产品、付费服务、SaaS、二次销售或其他直接盈利为目的的使用，均**不被本许可证允许**。如需商业授权，请联系项目作者单独协商。
+- ✅ **允许**：任何用途（包括商业用途）下的使用、复制、修改、合并、发布、分发、再许可与销售，以及基于本项目创建衍生作品。
+- 📜 **唯一义务**：在所有副本或实质性部分中保留原始版权声明与本许可证原文。
+- ⚠️ **无担保**：本软件按“现状”提供，作者与版权方不提供任何明示或默示担保，也不对使用产生的任何索赔或损害承担责任。
 
-> “非商业目的”等术语的正式定义以 `LICENSE` 原文为准（包括但不限于 Personal Uses 与 Noncommercial Organizations 等相关条款）。本说明仅用于帮助理解，不构成对许可证条款的修改。
+> 本说明仅用于帮助理解；许可条款的正式定义以 `LICENSE` 原文为准。
 
 ## 贡献指南
 
@@ -282,8 +281,7 @@ python tools/check_markdown_fences.py                 # Markdown 围栏配对检
 
 - **内容向 PR 必须沉淀文档**：按 [文档沉淀规范](./PROJECT_BIBLE.md#17-文档沉淀规范pr-契约)（§17）将设计意图与契约写入 `docs/` 并同步白皮书——PR 模板与 CI 会检查（完整流程见 [CONTRIBUTING.md](./CONTRIBUTING.md)）；
 - 参与贡献前请确认你已阅读并同意 [许可证](#许可证) 条款；
-- 本项目因采用 **PolyForm Noncommercial License 1.0.0**，你的贡献同样遵循上述**非商业使用限制**——请勿将本软件或其衍生作品用于任何以盈利为目的的场景；
-- 为开发者提供的**自愿赞助、打赏或捐赠**不受此限制（详见上文许可证说明）；
+- 本项目采用 **MIT License**，你的贡献将按同一许可证授权发布；
 - 提交的代码应尽量附带或更新相应测试（`pytest tests/`）。
 
 ## 致谢
@@ -291,5 +289,4 @@ python tools/check_markdown_fences.py                 # Markdown 围栏配对检
 - [Ultralytics](https://github.com/ultralytics) — YOLOv8 / YOLO26 检测与姿态模型；
 - [PINTO0309](https://github.com/PINTO0309) — 集成的 UHD 轻量人体检测与 CHC 头部属性 ONNX 模型；
 - [PyO3](https://pyo3.rs/) / [maturin](https://github.com/PyO3/maturin) / [nalgebra](https://nalgebra.org/) — Rust 跟踪内核的扩展绑定、构建与线性代数基础；
-- [PolyForm Project](https://polyformproject.org/) — PolyForm Noncommercial License 1.0.0；
 - 以及所有在 `docs/` 与 `architecture/` 中留下设计与审计文档的贡献者。
