@@ -150,6 +150,109 @@ def test_unknown_git_is_not_clean():
     assert next(c for c in verdict["checks"] if c["name"] == "git_provenance")["status"] == "not_measured"
 
 
+# ---------------------------------------------------------------------------
+# Issue #43: require_clean_git=False 时 dirty/unknown 放行（not_measured），
+# expected_revision 无论开关都必须匹配
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("dirty", [True, False, None])
+@pytest.mark.parametrize("require_clean", [True, False])
+def test_git_provenance_dirty_switch_matrix(dirty, require_clean):
+    report = make_report()
+    report["git"]["dirty"] = dirty
+    verdict = evaluate_report(report, require_clean_git=require_clean)
+    check = next(c for c in verdict["checks"] if c["name"] == "git_provenance")
+    if require_clean:
+        # 发布口径保持现状：只有明确干净才通过
+        expected_ok = dirty is False
+        expected_status = "pass" if dirty is False else "fail"
+    else:
+        # 开发口径：dirty/unknown 放行但不声称已验证干净
+        expected_ok = True
+        expected_status = "pass" if dirty is False else "not_measured"
+    assert check["passed"] is expected_ok
+    assert check["status"] == expected_status
+    assert check["actual"]["dirty"] is dirty
+    assert check["threshold"] == {"require_clean_git": require_clean}
+    # 其余检查在默认预算内均通过，verdict 完全由 git_provenance 决定
+    assert verdict["passed"] is expected_ok
+
+
+@pytest.mark.parametrize("require_clean", [True, False])
+@pytest.mark.parametrize("dirty", [True, False, None])
+def test_expected_revision_mismatch_fails_regardless_of_clean_switch(
+    dirty, require_clean
+):
+    report = make_report()
+    report["git"]["dirty"] = dirty
+    report["git"]["revision"] = "abc1234def"
+    verdict = evaluate_report(
+        report,
+        require_clean_git=require_clean,
+        expected_revision="deadbeef",
+    )
+    check = next(c for c in verdict["checks"] if c["name"] == "git_provenance")
+    assert verdict["passed"] is False
+    assert check["passed"] is False
+    assert check["status"] == "fail"
+
+
+@pytest.mark.parametrize("require_clean", [True, False])
+def test_expected_revision_match_obeys_clean_switch(require_clean):
+    report = make_report()
+    report["git"]["dirty"] = True
+    report["git"]["revision"] = "abc1234def"
+    verdict = evaluate_report(
+        report,
+        require_clean_git=require_clean,
+        expected_revision="abc1234",
+    )
+    check = next(c for c in verdict["checks"] if c["name"] == "git_provenance")
+    if require_clean:
+        # 开关开启时 revision 匹配也不能洗白 dirty 工作区
+        assert verdict["passed"] is False
+        assert check["status"] == "fail"
+    else:
+        assert verdict["passed"] is True
+        assert check["status"] == "not_measured"
+
+
+@pytest.mark.parametrize("dirty", [True, None])
+def test_cli_no_require_clean_git_allows_dirty_or_unknown(tmp_path: Path, dirty):
+    report = make_report()
+    report["git"]["dirty"] = dirty
+    source = tmp_path / "report.json"
+    source.write_text(json.dumps(report), encoding="utf-8")
+    # 默认（要求 clean）→ exit 1
+    assert main([str(source)]) == 1
+    # 开发模式显式关闭 → exit 0 且 git_provenance 记为 not_measured
+    output = tmp_path / "verdict.json"
+    assert main([
+        str(source), "--no-require-clean-git", "--output", str(output),
+    ]) == 0
+    verdict = json.loads(output.read_text(encoding="utf-8"))
+    check = next(c for c in verdict["checks"] if c["name"] == "git_provenance")
+    assert check["status"] == "not_measured"
+    assert verdict["budget"]["require_clean_git"] is False
+
+
+def test_cli_expected_revision_enforced_without_clean_git(tmp_path: Path):
+    report = make_report()
+    report["git"]["dirty"] = True
+    report["git"]["revision"] = "abc1234def"
+    source = tmp_path / "report.json"
+    source.write_text(json.dumps(report), encoding="utf-8")
+    assert main([
+        str(source), "--no-require-clean-git",
+        "--expected-revision", "abc1234",
+    ]) == 0
+    assert main([
+        str(source), "--no-require-clean-git",
+        "--expected-revision", "deadbeef",
+    ]) == 1
+
+
 def test_latency_sample_minimum():
     report = make_report()
     for mode in report["modes"].values():

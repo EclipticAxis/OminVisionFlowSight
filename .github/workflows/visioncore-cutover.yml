@@ -7,6 +7,7 @@ on:
       - "visioncore/pipeline/**"
       - "ai/inference.py"
       - "tests/test_visioncore_cutover_*.py"
+      - "tests/test_visioncore_e2e_evidence.py"
       - ".github/workflows/visioncore-cutover.yml"
   push:
     branches: [main]
@@ -15,6 +16,7 @@ on:
       - "visioncore/pipeline/**"
       - "ai/inference.py"
       - "tests/test_visioncore_cutover_*.py"
+      - "tests/test_visioncore_e2e_evidence.py"
       - ".github/workflows/visioncore-cutover.yml"
 
 permissions:
@@ -38,7 +40,7 @@ jobs:
         run: python -m pip install "pytest>=8.0.0" "PyYAML>=6.0"
       - name: Run cutover guard tests
         run: |
-          pytest tests/test_visioncore_cutover_workflow.py tests/test_visioncore_cutover_gate.py -q
+          pytest tests/test_visioncore_cutover_workflow.py tests/test_visioncore_cutover_gate.py tests/test_visioncore_e2e_evidence.py -q
       - name: Install minimal Qt runtime libraries
         run: |
           sudo apt-get update

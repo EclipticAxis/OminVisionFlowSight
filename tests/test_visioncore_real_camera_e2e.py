@@ -41,6 +41,9 @@ set VDP_E2E_RECORD=0
 
 // 5. 画面无目标时放宽“必须检出”硬断言（默认要求检出真实目标）
 set VDP_E2E_REQUIRE_DETECTION=0
+
+// 6. 落盘机器可读 JSON artifact（verdict 见 benchmark/e2e_evidence.py）
+set VDP_E2E_REPORT_DIR=benchmark\results\e2e
 =====================================================================
 
 环境变量契约（详见 tests/_visioncore_e2e_support.py 模块 docstring）。
@@ -71,6 +74,7 @@ from tests._visioncore_e2e_support import (
     e2e_enabled,
     e2e_model_path,
     e2e_record_enabled,
+    e2e_report_dir,
     e2e_require_detection,
     e2e_required_label,
     e2e_timeout_s,
@@ -78,6 +82,7 @@ from tests._visioncore_e2e_support import (
     resolve_target_devices,
     run_e2e_scenario,
     run_multi_e2e_scenario,
+    write_e2e_evidence,
 )
 
 if not e2e_enabled():
@@ -213,6 +218,12 @@ def test_real_camera_mainwindow_e2e_legacy_pipeline_parity(
         f"双模式检测帧数差异超容差: diff={det_diff} tol={det_tol} | {header}"
     )
 
+    # 全部断言通过后才落盘证据 artifact（VDP_E2E_REPORT_DIR 默认空 = 不写）。
+    out_dir = e2e_report_dir()
+    if out_dir is not None:
+        evidence_path = write_e2e_evidence("single", [legacy, pipeline], out_dir)
+        print(f"E2E JSON artifact: {evidence_path}")
+
 
 def test_real_camera_recording_start_stop(
     qapp, target_device, tmp_path, monkeypatch
@@ -287,4 +298,10 @@ def test_real_camera_multi_slot_legacy_pipeline(
             assert left.semantic_verified and right.semantic_verified, (
                 f"slot{slot} A2 语义未通过 | {header}"
             )
+
+    # 与 single 分开落盘（multi.json），互不覆盖。
+    out_dir = e2e_report_dir()
+    if out_dir is not None:
+        evidence_path = write_e2e_evidence("multi", [legacy, pipeline], out_dir)
+        print(f"E2E JSON artifact: {evidence_path}")
 

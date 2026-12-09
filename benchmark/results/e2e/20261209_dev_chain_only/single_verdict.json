@@ -1,0 +1,182 @@
+{
+  "kind": "visioncore_real_camera_e2e_verdict",
+  "schema_version": "1.0",
+  "checked_at_utc": "2026-12-09T06:22:52.087Z",
+  "verdict": "fail",
+  "failed_count": 4,
+  "not_measured_count": 2,
+  "options": {
+    "require_multi": false,
+    "require_slots": null,
+    "require_clean_git": false,
+    "expected_revision": null,
+    "expected_model_sha256": null
+  },
+  "checks": [
+    {
+      "name": "schema_version",
+      "status": "pass",
+      "detail": "schema_version='1.0' 期望 '1.0'"
+    },
+    {
+      "name": "kind",
+      "status": "pass",
+      "detail": "kind='visioncore_real_camera_e2e' 期望 'visioncore_real_camera_e2e'"
+    },
+    {
+      "name": "generated_at_utc",
+      "status": "pass",
+      "detail": "generated_at_utc='2026-12-09T06:17:27.893Z' 不是 ISO-8601 UTC 时间戳"
+    },
+    {
+      "name": "scope",
+      "status": "pass",
+      "detail": "scope='single' 期望 ('single', 'multi')"
+    },
+    {
+      "name": "reports",
+      "status": "pass",
+      "detail": "2 份模式条目"
+    },
+    {
+      "name": "modes.legacy_exactly_one",
+      "status": "pass",
+      "detail": "legacy 模式条目必须恰好 1 份，得到 1"
+    },
+    {
+      "name": "modes.pipeline_exactly_one",
+      "status": "pass",
+      "detail": "pipeline 模式条目必须恰好 1 份，得到 1"
+    },
+    {
+      "name": "reports[0](legacy).mode",
+      "status": "pass",
+      "detail": "pipeline_enabled=False 与 mode='legacy' 不一致"
+    },
+    {
+      "name": "reports[0](legacy).device",
+      "status": "pass",
+      "detail": "slot_count=1 与 names=['ASUS FHD webcam'] 数量不一致"
+    },
+    {
+      "name": "reports[0](legacy).semantic_enforced",
+      "status": "fail",
+      "detail": "semantic_enforced=False"
+    },
+    {
+      "name": "reports[0](legacy).semantic_verified",
+      "status": "fail",
+      "detail": "semantic_verified=False"
+    },
+    {
+      "name": "reports[0](legacy).pipeline_fallback_count",
+      "status": "pass",
+      "detail": "pipeline_fallback_count=0"
+    },
+    {
+      "name": "reports[0](legacy).frames_to_cell",
+      "status": "pass",
+      "detail": "frames_to_cell=10"
+    },
+    {
+      "name": "reports[0](legacy).detection_ready_count",
+      "status": "pass",
+      "detail": "detection_ready_count=3"
+    },
+    {
+      "name": "reports[0](legacy).cell_detection_updates",
+      "status": "pass",
+      "detail": "cell_detection_updates=3"
+    },
+    {
+      "name": "reports[0](legacy).timestamps",
+      "status": "pass",
+      "detail": "finished_at_utc 早于 started_at_utc: 2026-12-09 06:17:17.826000+00:00 -> 2026-12-09 06:17:24.503000+00:00"
+    },
+    {
+      "name": "reports[0](legacy).elapsed_s",
+      "status": "pass",
+      "detail": "elapsed_s=6.671999999999571（必须 finite 且 >= 0）"
+    },
+    {
+      "name": "reports[0](legacy).git",
+      "status": "not_measured",
+      "detail": "clean-git 检查已关闭: revision='b169ba4499bd7536dce3499f47214b6dbc6f7a34' branch='codex/visioncore-production-acceptance' dirty=True"
+    },
+    {
+      "name": "reports[0](legacy).model_provenance",
+      "status": "pass",
+      "detail": "path='models/yolo26n.pt' sha256=9b09cc8bf347… size_bytes=5544453"
+    },
+    {
+      "name": "reports[0].single_slot_count",
+      "status": "pass",
+      "detail": "scope=single 要求 device.slot_count == 1，得到 1"
+    },
+    {
+      "name": "reports[1](pipeline).mode",
+      "status": "pass",
+      "detail": "pipeline_enabled=True 与 mode='pipeline' 不一致"
+    },
+    {
+      "name": "reports[1](pipeline).device",
+      "status": "pass",
+      "detail": "slot_count=1 与 names=['ASUS FHD webcam'] 数量不一致"
+    },
+    {
+      "name": "reports[1](pipeline).semantic_enforced",
+      "status": "fail",
+      "detail": "semantic_enforced=False"
+    },
+    {
+      "name": "reports[1](pipeline).semantic_verified",
+      "status": "fail",
+      "detail": "semantic_verified=False"
+    },
+    {
+      "name": "reports[1](pipeline).pipeline_fallback_count",
+      "status": "pass",
+      "detail": "pipeline_fallback_count=0"
+    },
+    {
+      "name": "reports[1](pipeline).frames_to_cell",
+      "status": "pass",
+      "detail": "frames_to_cell=10"
+    },
+    {
+      "name": "reports[1](pipeline).detection_ready_count",
+      "status": "pass",
+      "detail": "detection_ready_count=3"
+    },
+    {
+      "name": "reports[1](pipeline).cell_detection_updates",
+      "status": "pass",
+      "detail": "cell_detection_updates=3"
+    },
+    {
+      "name": "reports[1](pipeline).timestamps",
+      "status": "pass",
+      "detail": "finished_at_utc 早于 started_at_utc: 2026-12-09 06:17:24.505000+00:00 -> 2026-12-09 06:17:27.893000+00:00"
+    },
+    {
+      "name": "reports[1](pipeline).elapsed_s",
+      "status": "pass",
+      "detail": "elapsed_s=3.3900000000003274（必须 finite 且 >= 0）"
+    },
+    {
+      "name": "reports[1](pipeline).git",
+      "status": "not_measured",
+      "detail": "clean-git 检查已关闭: revision='b169ba4499bd7536dce3499f47214b6dbc6f7a34' branch='codex/visioncore-production-acceptance' dirty=True"
+    },
+    {
+      "name": "reports[1](pipeline).model_provenance",
+      "status": "pass",
+      "detail": "path='models/yolo26n.pt' sha256=9b09cc8bf347… size_bytes=5544453"
+    },
+    {
+      "name": "reports[1].single_slot_count",
+      "status": "pass",
+      "detail": "scope=single 要求 device.slot_count == 1，得到 1"
+    }
+  ]
+}
