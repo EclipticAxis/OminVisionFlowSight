@@ -1,0 +1,301 @@
+# MotCore-V2 跟踪器超越计划 — 会话暂停交接快照（Handoff）
+
+> **日期**：2026-12-23  
+> **分支**：`codex/mot-v2-tracker`（从本地 `main` 的 `e8cb5a1` 切出；`main` 未做任何提交或文件修改，`main` 原本领先 `public/main` 1 个 MIT 许可证提交）  
+> **配套主设计文档**：`docs/mot-v2-tracker-design.md`（接口、缓存格式、协议契约、基线审计）  
+> **目标**（用户明确指定）：对现有 Track 多目标跟踪器进行改进、迭代与创新，在 **MOT17 / MOT20 上超过全部开源强跟踪器**；最终仍需遵守仓库 **Python（`ai/`）与 Rust（`rust/omintrack`）双实现等价契约** 和实时部署要求。
+
+---
+
+## 0. 新会话 5 分钟快速上手（按顺序读）
+
+1. 读 `AGENTS.md` 与本文件；再读 `docs/mot-v2-tracker-design.md` §3（字段/缓存/评测契约）。
+2. 看共享类型 `benchmark/mot_v2_types.py`（纯 stdlib + numpy：`DetFrame`、`SeqMeta`、`SequenceInput`）。
+3. 看两个原型实现：
+   - 原型 V1（已修复+向量化）：`benchmark/mot_v2_proto/tracker.py`（`MotV2Config`、`MotV2Prototype`），22 个测试全过。
+   - 原型 V2 共识内核（Gauss 写完代码、测试还差 2 处断言修正，见 §6-P0）：`benchmark/mot_v2_proto/consensus_tracker.py`（`ConsensusMotConfig`、`ConsensusMotTracker`、模块级 `_consensus_peel` 纯函数）。
+4. 用现成工具跑基线：
+   - 一键官方基线：`benchmark/run_mot_v2_official_baselines.py`（已在 1 序列冒烟验证与官方面板数值完全一致）。
+   - 多进程消融排行：`benchmark/run_mot_v2_ablation.py`（支持 `mot_v2_proto` 与 `legacy_vdp`；需按 §6-P0 增加 `consensus_mot` 分支）。
+5. 严格遵守仓库硬规则：阶段 0~2 不改 `ai/tracker.py`、`ai/tracker_backend.py`、`rust/` 默认行为与既有 13 个 golden；进入产品代码必须 Python/Rust 同步 clean-room 实现并跑双端等价测试。
+
+---
+
+## 1. Git 状态与文件归属（防止误提交用户文件）
+
+本次工作全部在分支 `codex/mot-v2-tracker` 上，已做快照提交保存（查看 `git log -1` 获取快照 hash）。**本次未创建任何第三方开源代码进仓库**。
+
+### 1.1 属于本次 MotCore-V2 工作的文件（可以提交/继续修改）
+- 文档：
+  - `docs/mot-v2-tracker-design.md`（新）
+  - `docs/mot-v2-tracker-handoff.md`（新，本文件）
+  - `PROJECT_BIBLE.md`（已同步 §11.2 特性表和 §16.1 索引；状态均标“开发中”，合入 main 前按 §17 回改）
+- 评测/缓存/特征/基线脚本（均在 `benchmark/`）：
+  - `benchmark/mot_v2_types.py`（共享类型，顶层只 stdlib+numpy）
+  - `benchmark/mot_v2_cache.py`（缓存原子写/加载/断点追加合并 `meta.json`，顶层无 torch/cv2）
+  - `benchmark/mot_v2_eval.py`（`LegacyVDPAdapter`、连续运行 `run_tracker_sequence`、GT 物化 `materialize_subset_gt`、行过滤 `filter_rows_for_mode`、`run_trackeval_for_tags` 等）
+  - `benchmark/mot_v2_protocols.json`（冻结协议；`mot20_*` 的 `seqs` 保持 `"auto_all"` 运行时从缓存发现，只有 `mot17_train_frcnn_half_dev` 的 `tuning_allowed=true`）
+  - `benchmark/mot_v2_features.py`（`P3FeatureExtractor`、`BatchedOSNetExtractor`、`compute_sequence_gmc`）
+  - `benchmark/build_mot_v2_caches.py`（带断点续跑与动态批 OSNet 转换的缓存构建 CLI）
+  - `benchmark/run_mot_v2_ablation.py`（并行消融 + 外部结果合并排行，内部用 `ProcessPoolExecutor`）
+  - `benchmark/run_mot_v2_official_baselines.py`（一键官方基线脚本，外部子进程用 `ThreadPoolExecutor`，主进程顺序 TrackEval）
+  - `benchmark/mot_v2_proto/`：`__init__.py`（目前只导出 `MotV2Config`、`MotV2Prototype`）、`kalman.py`、`appearance.py`、`tracker.py`（V1 向量化版）、`consensus_tracker.py`（V2 共识版新文件）
+- 新测试（均为新文件，未改任何既有测试）：
+  - `tests/test_mot_v2_bench_infra.py`（11 测试）
+  - `tests/test_mot_v2_features.py`（22 测试）
+  - `tests/test_mot_v2_proto.py`（22 测试：原 15 + 向量化对拍 7）
+  - `tests/test_mot_v2_consensus.py`（约 11~12 测试，目前 2 个断言需修正，见 §6-P0）
+
+### 1.2 用户在开工前就存在的未跟踪文件（严禁加入我们的提交，也不要删除）
+- `.mavis/`
+- `benchmark/results/cutover/20261208_visioncore_perf_*.json`（5 个旧 VisionCore 性能 JSON）
+- 模型权重：`models/yolov8m.pt`、`models/yolov8s.pt`、根目录 `yolo*.pt`（`yolo11n-obb.pt`、`yolo26n-*.pt`、`yolo26n.pt`、`yolov8n.pt`）
+- **提交规则**：永远显式按文件路径 `git add <path>`，禁止 `git add -A` / `git add .`。
+
+---
+
+## 2. 磁盘数据与缓存资产（全部在仓库外 G: 盘）
+
+### 2.1 原始数据集现状
+- `G:\基准测试\MOTChallenge\MOT17\train`：7 个场景 × 3 检测后缀（`02,04,05,09,10,11,13` 各有 `-FRCNN/-DPM/-SDP`）共 21 目录，GT/seqinfo/公开 `det.txt` 齐全。FRCNN 7 序列总帧数约 5,313（`02:600, 04:1050, 05:837, 09:525, 10:654, 11:900, 13:750`），帧率 30fps。
+- `G:\基准测试\MOTChallenge\MOT17\test`：有图片与公开检测，**无 GT**（MOT17 test GT 从未公开，MOTChallenge 已于 2026-04-16 关闭评测，无法本地算 test HOTA，切勿编造 test 分数）。
+- `G:\基准测试\MOTChallenge\MOT20\train`：**全部 4 序列（`MOT20-01, 02, 03, 05`）的 `seqinfo.ini`、`gt/gt.txt`、`det/det.txt` 和全部 8,931 帧 JPG 图片已下载并 100% 校验**（逐张检查 JPEG SOI `FF D8 FF` 与 EOI `FF D9`）。帧率 **25fps**，长度：`01:429, 02:2782, 03:2405, 05:3315`（共 8,931 帧，比 MOT17 更拥挤、更长！）。
+- `G:\基准测试\DanceTrack\val`：25 序列 GT 齐全（泛化盲测集，**禁止在上面调参**）。DanceTrack `train` 未下载。
+
+### 2.2 模型与转换产物
+- `models/osnet_x0_25_256x128_msmt17.onnx`：原始 OSNet-x0.25 ReID（固定 batch=1，两个输出，`outputs[0]` 是 512 维 embedding）。
+- `G:\基准测试\_models\osnet_x0_25_dynbatch.onnx`：由 `benchmark/build_mot_v2_caches.py::ensure_dynamic_osnet` 生成的动态 batch 版本（修正输入/输出 `dim_param='batch'`、Reshape 常量首维 `1→-1`、清 `value_info` 重推形状）。CPU EP 下与原模型 **max abs diff = 0.0（逐位一致）**，batch=32 吞吐约 **1800 crops/s**（DirectML 融合卷积不支持动态 batch，必须用 CPU EP）。
+- 模型权重现成可用：`models/yolo26s.pt`、`models/yolo26n.pt`、`models/yolov8s.pt`、`models/yolov8m.pt` 等。本机 GPU：**NVIDIA RTX 5080 Laptop（16GB）** + Radeon 890M 核显；CPU：Ryzen AI 9 HX 370（12 核 24 线程）。
+
+### 2.3 已构建的缓存（`G:\基准测试\_mot_v2_cache\`）
+缓存契约见 `docs/mot-v2-tracker-design.md` §3.2（`meta.json` + `<seq>/detections.npz` + `<seq>/gmc.npz`）。OSNet 只对 `conf>=0.1` 提取（其余行零向量占位），P3 为未白化逐框独立描述子（满足子集不变性）。
+
+| 路径（相对 `_mot_v2_cache/`） | 检测来源 | 分辨率 / conf | 状态 | GMC |
+|---|---|---|---|---|
+| `mot17/train/public-frcnn` | 官方公开 FRCNN `det.txt` | 原始 conf 0.05~1 | **7 序列完整**（含 OSNet+P3） | ✅ |
+| `mot17/train/public-frcnn-plain` | 官方公开 FRCNN `det.txt` | 仅框无特征 | **7 序列完整**（给纯运动官方基线用） | 无 |
+| `mot17/train/yolo26s_c030` | YOLO26s 私有 | `imgsz=640, conf=0.03` | 7 序列完整（**640 分辨率漏检严重，不建议作主指标**） | ✅（已后补复制） |
+| `mot17/train/yolo26s_i1440_c03` | YOLO26s 私有 | **`imgsz=1440, conf=0.03, NMS iou=0.7`** | **7 序列完整（推荐主私有候选缓存）** | ✅（已从 public-frcnn 复制同一份矩阵并设 `has_gmc=true`） |
+| `mot20/train/yolo26s_i1600_c03` | YOLO26s 私有 | `imgsz=1600, conf=0.03` | **部分完成：仅 `MOT20-01` 完成，缺 `02,03,05`** | `01` 有 |
+| `mot20/train/public-frcnn` | MOT20 官方公开 `det.txt` | 原始公开框 | **部分完成：仅 `MOT20-01` 完成，缺 `02,03,05`** | `01` 有 |
+| `mot20/train/yolo26s_c030` | 早期 640 失败残留 | `640` | **陈旧残缺残留（`MOT20-01`），忽略或删除** | 无 |
+
+**恢复构建 MOT20 剩余缓存（断点续跑，已完成的 `MOT20-01` 自动跳过）**：
+```powershell
+venv\Scripts\python.exe -X utf8 benchmark/build_mot_v2_caches.py `
+  --dataset mot20 --split train `
+  --gt-root "G:\基准测试\MOTChallenge\MOT20\train" `
+  --cache-root "G:\基准测试\_mot_v2_cache" --seqs all `
+  --modes private,public --imgsz 1600 --model models/yolo26s.pt --conf 0.03 --iou 0.7 `
+  --private-det-key yolo26s_i1600_c03 --public-det-key public-frcnn --with-gmc
+```
+跑完后检查两个缓存的 `meta.json` 中 `sequences` 均为 `['MOT20-01','MOT20-02','MOT20-03','MOT20-05']` 且 `has_gmc=true`，并用 `load_sequence` 验证 4 序列全部可加载。
+
+---
+
+## 3. 外部官方开源基线沙箱（仓库外，严格隔离许可证）
+
+### 3.1 位置与许可证
+全部放在 `G:\基准测试\_external_trackers\`（不在本仓库内，不进 git）：
+- `ByteTrack/`：官方 `ifzhang/ByteTrack`（MIT），源码在 `yolox/tracker/{byte_tracker.py, basetrack.py, kalman_filter.py, matching.py}`，`tools/track.py`、`LICENSE`；已补空 `__init__.py` 包垫片。
+- `BoT-SORT/`：官方 `NirAharon/BoT-SORT`（MIT），`tracker/{bot_sort.py, basetrack.py, kalman_filter.py, matching.py, gmc.py}`、`tools/track.py`、`LICENSE`；补了 `tracker/__init__.py`。
+- `TrackTrack_official/`：官方 `kamkyu94/TrackTrack`（CVPR 2025，MIT），`tt_src/trackers/{tracker.py, track.py, kalman_filter.py, utils.py, cmc.py}`、`tt_src/run.py`、`LICENSE`、`SOURCE.txt`。
+- `OCSORT_official/`：官方真实仓库 **`https://github.com/noahcao/OC_SORT`（下划线不是连字符！）**，master 分支（2026 重构版），`ocs_src/`、`LICENSE`、`README.md`。注意 master 的 `OCSort.update` 返回 `Nx5 [x1,y1,x2,y2,id]`。
+- `_shims/`：
+  - `cython_bbox.py`：纯 NumPy IoU 垫片（inclusive 像素公式，与官方 cython_bbox 对齐，随机 1000 对框误差 0.0）。
+  - `fast_reid/fast_reid_interfece.py`（官方文件名就是拼错的 `interfece`）：`FastReIDInterface` 占位类 + `set_inference_hook` 注入缓存特征查找（按 `dets` 坐标精确/近似查缓存行并 L2 归一化）。
+  - `filterpy/`：OC-SORT 头部 import 需要的最小 `stats.logpdf` / `common` 垫片。
+- 联网经验（本机网络特殊，下次拉新外部仓库直接用这些方法，别再踩坑）：
+  - `github.com` 网页/直连、`raw.githubusercontent.com`、`data.jsdelivr.com`（>50MB 大仓库）经常超时或 403；
+  - **最稳通道**：`https://gh-proxy.com/https://raw.githubusercontent.com/<owner>/<repo>/<branch>/<path>`（1~3 秒返回！）；小仓库文件也可试 `https://cdn.jsdelivr.net/gh/<owner>/<repo>@<branch>/<path>`（大仓库可能 403/404）；
+  - PyPI JSON 可用 `https://pypi.org/pypi/ultralytics/json`（最新版已查到 `8.4.254`），但 `files.pythonhosted.org` 下载大 wheel 多次在 448KB 截断，**不要在主项目 venv 升级 ultralytics**（保持本机 `ultralytics 8.4.148` 不动）。若需跑最新 Ultralytics Tracker（AGPL-3.0），只在仓库外隔离环境解压运行。
+
+### 3.2 外部运行器脚本
+1. `G:\基准测试\_external_trackers\runner\run_external.py`
+   - 支持 adapter：`bytetrack_official`、`botsort_official`、`vdp_legacy`。
+   - CLI：`--adapter, --cache-dir, --seqs, --out-dir, --params-json, --app-source {none,p3,reid}`，输出 `<out-dir>/<seq>.txt`（**全序列连续输出**）与 `run_meta.json`。
+   - 支持参数键（均已核实）：
+     - ByteTrack：`track_thresh`(0.6)、`track_buffer`(30)、`match_thresh`(0.9)、`mot20`(False)、`post_min_box_area`(100)、`post_max_aspect`(1.6)。
+     - BoT-SORT：`track_high_thresh`(0.6)、`track_low_thresh`(0.1)、`new_track_thresh`(0.7)、`track_buffer`(30)、`match_thresh`(0.8)、`proximity_thresh`(0.5)、`appearance_thresh`(0.25)、`mot20`、`cmc_method`（`"none"` 或 **`"cache"` 吃缓存 `gmc.npz`**，已实现）、`post_min_box_area`(10)、`post_max_aspect`(1.6)；`--app-source reid` 时用缓存 `feat_reid` 注入 `with_reid=True`（输出走 BoT-SORT 官方未过滤 `is_activated` + 后过滤原逻辑，与官方一致）。
+2. `G:\基准测试\_external_trackers\runner\run_external_more.py`
+   - 支持 adapter：`tracktrack_official`、`ocsort_official`，CLI 同上外加 `--max-frames`。
+   - 已修正的关键点：`args` 补了 `img_w/img_h`；`--app-source none` 用所有框共享的**常单位向量**（避免零向量触发 TrackTrack `update_features` 的 `0/0` NaN）；`app-source reid` 加载缓存 `feat_reid`（未提取的低分零向量行替换为常单位向量保证范数非零）；GMC 走缓存 `gmc.npz`（key `"M"`）；后过滤复刻官方 `run.py:71-76`（`w/h<=1.6`、`w*h>min_box_area`）。
+   - TrackTrack 官方参数已按源码核实：全局多数默认 `det_thr=0.6, init_thr=0.7, match_thr=0.70, tai_thr=0.55, min_len=3, min_box_area=100, penalty_p=0.2, penalty_q=0.4, reduce_step=0.05, max_time_lost=frameRate*2`（30fps 即 60 帧）。
+   - **已知偏差（写报告时必须声明）**：当前 `run_external_more.py` 传 `dets_95=dets`，因此 TrackTrack 的 NMS 0.95 被抑制候选找回（`dets_del`）输入为空，且未跑官方离线的 `gb_interpolation` / `AFLink` 后处理。若要测“官方 TrackTrack 系统完全体”，下一步应额外生成一份 NMS IoU=0.95 的宽松候选缓存作为 `dets_95` 输入（在线单次视频检测仍可在线完成），并单列标注 `dets_95` 协议。
+3. 仓库内一键入口：`benchmark/run_mot_v2_official_baselines.py`（已冒烟验证与官方面板数值完全一致）。注意它默认 BoT-SORT GMC+OSNet 的 tag 名是 `botsort_official_cachegmc_osnet`（拼接自 `cmc="cache"`）。
+
+---
+
+## 4. 已验证的基线数据与核心结论
+
+### 4.1 历史口径审计（已写入 `docs/mot-v2-tracker-design.md` §5）
+- 旧私有检测缓存全部是 `conf=0.25` 截断（`0.1~0.25` 低分框根本没存）。
+- 旧离线 runner `run_tracking_offline.py` 不传 `frame` 也不传 `reid_backend`，历史所有 MOT 评测都是**零外观**运行。
+- 官方 BoT-SORT（`tools/track.py` `--default-parameters`）与 TrackTrack（`set_parameters`）都含**按序列特调参数**；本项目公平主口径**禁止按序列调参**（统一全局参数）。实测 BoT-SORT 特调 `05→buffer14 / 13→buffer25` 在 train `half_dev` 反而比统一参数低（53.52 vs 53.64）；TrackTrack `set_parameters` 里特调编号多是 test 序列号（在 train FRCNN 上全部落到默认 0.6/0.7），其 MOT20 `'08'` 分支还被紧随的 `if...else` 覆盖成死代码。
+- 官方 ByteTrack `track_thresh=0.6` 的真实语义（读源码核实）：Stage1 `score > track_thresh`；Stage2 `0.1 < score < track_thresh` 且 IoU 距离上限 0.5；新建轨要求 `score >= track_thresh + 0.1`；`match_thresh=0.9` 是距离上限且配合 `fuse_score`（IoU×score）；`mot20=True` 关 `fuse_score` 官方用 `match_thresh=0.7`。
+
+### 4.2 检测分辨率真相（决定刷榜上限的关键）
+- 线上产品默认 `ai/inference.py:470`：`self._model_imgsz = 640`。
+- 官方 ByteTrack 检测配置 `exps/example/mot/yolox_x_mix_det.py`：**`test_size=(800, 1440)`**，`test_conf=0.001`，`nmsthre=0.7`；MOT20 配置 **`test_size=(896, 1600)`**（README 还写 `1600×896 / 1920×736`）。
+- 在 `imgsz=640` 下，1080p MOT17 的小行人缩到只有 5~15 像素，实测：
+  - 仓库旧缓存 `det_yolo26s_v1`（640, conf≥0.25）原始检测对 GT 召回在 `MOT17-02` 只有 **0.300**、`MOT17-04` 只有 **0.357**（公开 FRCNN 也只有 0.39 / 0.61）；
+  - 我们的 `yolo26s_c030`（640, conf≥0.5）原始召回更是只有 **0.20 / 0.23**！这就是私有 640 缓存上官方 ByteTrack 只有 HOTA 35.56 / DetA 24.66 的原因——**低分辨率检测漏检卡死，不是关联算法问题**。
+- 因此私有检测对拍已升级到 **`imgsz=1440`（MOT17）/ `imgsz=1600`（MOT20）** 的 `yolo26s_i1440_c03` / `yolo26s_i1600_c03` 高召回低分缓存。下次第一件事就是把官方面板放到这个新缓存上跑出“私有高召回”基线榜。
+
+### 4.3 外观特征跨帧身份 AUC（真实 GT ID 验证，不要相信相邻帧表象）
+- 在留出序列 `MOT17-04/11` 的 GT 行人框上，按跨帧间隔 `gap>=20` 测余弦配对 AUC（同 GT ID vs 异 GT ID）：
+  - OSNet-x0.25（MSMT17 预训练，512 维）：**AUC 0.9164**（`same_mu≈0.737, diff_mu≈0.49`）。
+  - YOLO26s 原生 P3（64 维池化或 512 全维）/ P4 / P3+P4 拼接：AUC 均只有 **0.75~0.78**（COCO 检测特征学的是类别/局部纹理而非身份；Ultralytics 2026 论文自己的消融里外观对 MOT17 也只贡献约 +1.6 IDF1）。
+  - Worker B 初版“逐帧均值白化”相邻帧测试显得 gap 大（0.91），实测主要是**空间位置重合**假象；且逐帧减均值会随当帧人数改变描述子坐标原点、破坏子集行不变性，**不要在缓存里做逐帧白化**。缓存里 P3 统一存未白化 L2 向量，P3 仅作后续辅助轻量线索，主外观用 OSNet `feat_reid`。
+
+### 4.4 官方面板在 MOT17 公开 FRCNN `half_dev` 上的实测榜（同输入、统一全局参数）
+
+TrackEval COMBINED（每个官方后过滤均已复刻）：
+
+| 方法（统一全局参数） | HOTA | AssA | DetA | IDF1 | MOTA | IDSW |
+|---|---|---|---|---|---|---|
+| TrackTrack 官方 + 同一份 OSNet（`0.6/0.7/0.7`, buffer 60） | 53.96 | 62.96 | 46.45 | 61.97 | 51.37 | **186** |
+| BoT-SORT 官方 + GMC + OSNet（默认 buffer 30） | 53.64 | 61.63 | 46.92 | 60.87 | 51.77 | 293 |
+| BoT-SORT 官方 + GMC 纯运动 | 53.46 | 61.24 | 46.91 | 60.65 | 51.67 | 319 |
+| TrackTrack 官方 纯运动（常向量） | 53.58 | 62.12 | 46.43 | 61.26 | 51.37 | 231 |
+| ByteTrack 官方（默认 0.6/0.9） | 52.07 | 59.25 | 46.00 | 59.53 | 51.27 | 308 |
+| OC-SORT 官方（`use_byte=True` / 默认） | 52.03 / 51.67 | 59.57 / 59.10 | 45.67 / 45.37 | 58.84 / 58.18 | 50.14 / 49.95 | 303 / 289 |
+| Ultralytics 8.4.148 参照（TrackTrack 关 ReID/GMC / BoT-SORT 关 ReID/GMC / ByteTrack YAML） | 52.70 / 52.35 / 51.50 | 60.65 / 59.27 / 57.82 | - | - | - | 307 / 366 / 438 |
+| 现有 VDP `DetectionTracker`（ukf, rust, 零外观） | **44.57** | 45.83 | 43.65 | 51.07 | 46.56 | 672 |
+| 原型 V1 初版最好单点（`H_gmc`） | 52.55 | 59.87 | 46.33 | 59.62 | 51.27 | 399 |
+
+### 4.5 官方对手“统一全局参数调优”后的更强基线（已完成并落盘，必须当主标尺）
+
+目录：`G:\基准测试\_mot_v2_runs\official_global_tuning_half_dev_v2\`（完整指标见 `ranked_summary.json` / `eval/summary.md`，`trackers/` 有各基线 `half_dev` 输出文件可直接复用做对照，不必重跑！）。
+
+| 对手配置（全局统一、只在 half_dev 选出的变体） | HOTA | AssA | DetA | IDF1 | MOTA | IDSW |
+|---|---|---|---|---|---|---|
+| **`offbo_bt_buf60`：BoT-SORT + GMC + OSNet，`track_buffer=60`，其余官方默认** | **54.54** | **63.61** | **47.01** | **62.67** | 51.84 | 263 |
+| `offtt_tt_len2`：TrackTrack 全局 `min_len=2`，其余默认 | 54.26 | 63.05 | 46.91 | 62.20 | **51.72** | 238 |
+| `offtt_tt_m075_tai05_len2`：TrackTrack `match_thr=0.75, tai=0.5, min_len=2` | 54.14 | 62.75 | 46.93 | 61.92 | 51.74 | 244 |
+| `offtt_tt_d065_i075`：TrackTrack `det=0.65, init=0.75` | 54.09 | 63.28 | 46.43 | 62.14 | 51.35 | **177** |
+| `offbo_bt_def`（BoT-SORT buffer 30） | 53.64 | 61.63 | 46.92 | 60.87 | 51.77 | 293 |
+| `offtt_tt_def`（TrackTrack 默认） | 53.96 | 62.96 | 46.45 | 61.97 | 51.37 | 186 |
+
+**重要提醒**：对手的调优目前只是小网格（BoT-SORT 只测了 `track_buffer={30,60}`，TrackTrack 只测了有限几项）。为了赢得无可争议，下次在 `half_dev` 上还应补全对手的全局参数搜索（例如 BoT-SORT `track_buffer=90/120`、`track_high_thresh=0.45/0.55/0.65`、`proximity_thresh`、TrackTrack `min_len=2/3` 与 `match_thr/det_thr` 组合），确定对手在 dev 上的**真实最强全局配置**后再对比；最终盲测在 `half_val`（完全未用来选参）。
+
+### 4.6 原型 V1 实验中学到的教训（避免重复浪费）
+- V1 默认把 VDP 的 HOTA 从 44.57 提到 51.51（+6.94），但还差 TrackTrack 的关联稳定性。
+- V1 的 **马氏门默认开启在 public det 上起反作用**（IDSW 从 349 升到 430）——`use_maha_gate=False` 更稳或放宽阈值。
+- `qoe_occlusion_r_boost` 默认 4.0 在遮挡重叠检测上把 KF 观测噪声 R 放大 4 倍导致增益骤降（隐藏减速器），做基线对照时可设 `1.0` 关闭。
+- V1 旧 `defer` 曾把延后框永久丢弃（DetA 崩到 35）；主会话已修复为“下一帧正常参与匹配、仍未匹配则正常出生”（测试 `22 passed`）。
+- V1 `_pair_cost` 原来用 `(1-alpha)*cost_geo + alpha*(1-app_sim)` 加权平均会**惩罚几何好配**；主会话新增 `app_fusion_mode`：`botsort_min`（外观只降不升代价）和 `hybrid`（活跃小权重 + Lost 外观主导找回 + Lost 高外观可放宽马氏门），并接通了原先未使用的 `appear_thresh`（作为余弦相似度下限，新增字段默认值不影响原 15 测试）。V1 里 `botsort_min` 确实降低了 IDSW（最低 283），但 `hybrid` 部分高配比组合（如 `match_thresh=0.7` 的 `H_m07`）会出现 **IDSW 飙到 818 但 HOTA 看似 52.48** 的异常——不要单看 HOTA 选参，必须同时卡 `IDSW`、`AssA`、`IDF1`、`MOTA`！
+- V1 的 TAI 和 `reassign` 在 public det 默认门控下触发为 0（TAI 阈值被 Pass1/3 先消化掉了重叠框；`reassign` 在 `tracker.py` 里还有一个**只改 `b.misses=1` 却不回滚 `b.kf` 状态**的逻辑 bug——**不要在 V1 里依赖 `_reassign`**）。死字段：V1 的 `motion_type`、`ocm_delta_t`、`seed` 未接线。
+- V1 已经过 Herschel 的**严格数值等价向量化**：测试内 `_SlowRefTracker` 慢速参考对拍 4 组复杂序列 **box/score 误差均为 0.000e+00**，关联部分提速约 4.7~5.6 倍，22 个测试全绿。
+
+### 4.7 官方 TrackTrack 源码核心机制（读懂后才能超越它）
+从磁盘 `TrackTrack_official/tt_src/trackers/` 读源码核实的真相：
+1. **主关联根本不用匈牙利**（`linear_assignment` 在 `utils.py:215-216` 被注释掉）！`iterative_assignment` 用的是 **`associate`（`utils.py:175-190`）= 互为 `argmin` 的“相互最近邻/共识”匹配**，外层 `while True` 每轮成交所有“双方互为首选 且 `cost < match_thr`”的对，成交后从代价矩阵清除行列，`match_thr -= reduce_step(0.05)` 递减收紧阈值继续撮合，直到无配对。它避免了匈牙利在两人争抢时“全局最小化妥协拉郎配”，所以 **IDSW 只有 186**。
+2. **严格出生确认与淘汰**（`track.py:120`、`tracker.py:82-92`）：轨迹必须累计匹配观测 `len(history) >= min_len(=3)` 才从 `New` 变 `Tracked` 并被 `update` 返回输出；`New` 轨只要有一帧未匹配上就在当帧 `mark_removed()`（假轨迹活不过 3 帧）。丢失轨寿命 `max_time_lost = frameRate * 2`（30fps 下 60 帧）。
+3. **真正的轨迹感知 NMS 出生抑制**（`utils.py:245-268` `track_aware_nms`）：`init_tracks` 在匹配和新生轨匹配之后执行，剩余高分候选与**任何存活轨（含 New、含刚更新后的轨）IoU > `tai_thr(0.55)`** 即拦截出生；剩余新候选之间也按置信分高低做 NMS。`init_thr=0.7` 控制最低出生置信度。
+4. **代价与 KF**：`cost = 0.5*iou_dist(HMIoU=纵向高IoU×2D IoU) + 0.5*cos_dist + 0.1*conf_trend_dist + 0.05*angle_dist`，低分列加 `penalty_p=0.2`，`iou<=0.10` 直接置无效（cost=1），clip `[0,1]`。`conf_trend_dist` 用线性趋势外推 `score + (score - prev_score)`；特征 EMA `beta = 0.95 + 0.05*(1-score)`（低分更新更慢）；KF 状态 `cxcywh`，观测噪声内置 NSA `innovation_cov *= (1 - confidence)`。
+5. **TrackTrack 可被超越的软肋（我们的创新切入点）**：
+   - 它的 TAI **只看 IoU**（>0.55 一刀切拦截）——两个真实目标贴身重叠时，真实新生目标也会被压住，牺牲 `DetA`/`AssRe`（它的 DetA 46.45 甚至低于 BoT-SORT 的 47.01，这正是我们的突破口！）→ 用我们的 **`tai_app_exempt_sim` 外观原型豁免**：重叠 IoU 虽高但 OSNet 余弦相似度明显低（是不同的人）时放行出生。
+   - 它每条轨只存**一个 EMA 向量**（`self.feat`）——朝向/遮挡切换后均值漂移 → 用我们的**多原型外观库（K=4 原型 + 置信度自适应学习率 + 遮挡防污染写入）**（对应 `ConsensusMotTracker` 的 `_ProtoBank`）。
+   - 它的共识剥离没有显式利用 Mahalanobis 不确定度、也没有多原型外观增益；我们可在共识代价里融合 OSNet 原型相似度、尺度阻尼 KF（`ScaleDampedKalman`）和 GMC。
+
+---
+
+## 5. 原型 V2（`consensus_tracker.py`）现状说明
+
+- 文件已落盘：`benchmark/mot_v2_proto/consensus_tracker.py`（37KB）和 `tests/test_mot_v2_consensus.py`（约 11~12 个测试）。子代理 Gauss 写完代码后被主会话按暂停指令关闭，**尚未通过全部测试**。
+- 提供组件（已确认在文件中）：
+  - `ConsensusMotConfig`（dataclass，行 41 起；含 `assoc_mode: "consensus_peel" / "hungarian"`、`init_match_thr=0.70`、`reduce_step=0.05`、`low_conf_mode: "mixed_penalty" / "two_stage"`、`min_track_len=3`、`strict_new_removal=True`、`track_buffer=60`、`birth_conf_thresh=0.7`、`w_iou/w_app/w_conf/w_angle/w_maha` 权重、`hmiou_strength`、`proto_bank_size`、`tai_enabled/tai_iou_thresh/tai_app_exempt_sim`、`ocr_enabled/oru_enabled/gmc_enabled` 等）。
+  - `_consensus_peel(cost_matrix, gate_matrix, init_thr, reduce_step)`（模块级纯函数，行 156）。
+  - 内部 `_ProtoBank`（矩阵化多原型库）、`ConsensusMotTracker(config=None, im_width=None, im_height=None, fps=30.0)`（实现标准协议 `update(dets, *, gmc=None, dt=1.0) -> [(tid, xyxy, score)]` 和 `reset()`）。
+- 新会话若发现该文件有语法或未定义引用问题，直接运行 `pytest tests/test_mot_v2_consensus.py -q --tb=short` 按报错修即可。
+
+---
+
+## 6. 下一步待办清单（按优先级 P0 → P3 精确执行）
+
+### P0：收尾小修与断点恢复（预计 30~60 分钟）
+
+1. **修 `tests/test_mot_v2_consensus.py` 里的 2 个断言（已定位原因，属于测试写错而非算法坏）**：
+   - `test_single_frame_noise_removed_strict`（约 102-104 行）：测试断言“出生当帧 `self.tracks` 里就没有 `history_count==1` 的轨”。按契约新生轨在出生当帧 `history_count=1, misses=0` 且 `state='new'`（**不输出**——测试的 `noise_out == []` 已经通过），只有下一帧未匹配才触发 `strict_new_removal` 删除。修法：在断言删除前先再跑一帧空帧（`_run(trk, [_empty_frame()])`），再断言噪声轨不在 `trk.tracks` 且 `history_count==1` 的轨不存在。
+   - `test_consensus_peel_vs_hungarian`（约 170-172 行）：测试用 `cost3 = [[0.55,0.90],[0.90,0.50]]`，在 `init_thr=0.6` 时 `(0,0)` 和 `(1,1)` **都是互为最优且都 `<0.6`**，按定义第一轮就会一起成交 `{(0,0),(1,1)}`，所以函数返回 `{(0,0),(1,1)}` 是对的、测试期望 `{(0,0)}` 写错了。修法：改测试矩阵使第二对第一轮超过阈值、第二轮才过，例如 `cost3 = np.array([[0.55, 0.90], [0.90, 0.68]])`：`reduce_step=0.2` 时第二轮阈值降为 `0.4`，`(1,1)` 过不了 → `got3 == {(0,0)}`；`reduce_step=0.05` 时第二轮阈值 `0.55` 也不够 `0.68`（自己先跑 `_consensus_peel` 核对数值，或直接用断言锁定“第一轮只含 `(0,0)`、后续阈值降低时按预期包含/不包含”的明确行为）。改完跑 `venv\Scripts\python.exe -m pytest tests/test_mot_v2_consensus.py -q` 全绿。
+2. **导出共识类与接入并行消融器**：
+   - 在 `benchmark/mot_v2_proto/__init__.py` 追加导出 `ConsensusMotConfig, ConsensusMotTracker`（从 `.consensus_tracker` import）。
+   - 在 `benchmark/run_mot_v2_ablation.py` 的 `_run_one_config` 中（现有 `elif tracker_type == "legacy_vdp":` 前/后）加：
+     ```python
+     elif tracker_type == "consensus_mot":
+         from benchmark.mot_v2_proto.consensus_tracker import ConsensusMotConfig, ConsensusMotTracker
+         trk = ConsensusMotTracker(ConsensusMotConfig(**params), meta.im_width, meta.im_height, fps=meta.frame_rate)
+     ```
+   - 跑一遍全部新基建/原型测试确认无回归：
+     `venv\Scripts\python.exe -m pytest tests/test_mot_v2_bench_infra.py tests/test_mot_v2_features.py tests/test_mot_v2_proto.py tests/test_mot_v2_consensus.py -q`
+3. **续跑 MOT20 缓存**：执行 §2.3 的断点续跑命令（已完成 `MOT20-01` 会跳过；现在后台没有任何我们残留进程占 GPU，速度会比上次快很多）。
+4. **用一键脚本跑出“高分辨率私有缓存 `yolo26s_i1440_c03`”上的官方基线榜**（`half_dev`，这是新的主战场）：
+   ```powershell
+   venv\Scripts\python.exe -X utf8 benchmark/run_mot_v2_official_baselines.py `
+     --cache-dir "G:\基准测试\_mot_v2_cache\mot17\train\yolo26s_i1440_c03" `
+     --gt-base-dir "G:\基准测试\MOTChallenge\MOT17\train" `
+     --benchmark MOT17 --split train --mode half_dev `
+     --out-dir "G:\基准测试\_mot_v2_runs\baselines_yolo26s_i1440_half_dev"
+   ```
+   脚本已实测可用（1 序列冒烟 6.6 秒、数值与官方面板一致）。同时跑公开 `public-frcnn` 的 `track_buffer=90/120` 等补充对手网格，完善 §4.5 的 dev 最强基线标尺。
+5. **全套测试原生崩溃核查（如实记录，已定位到触发位置与性质）**：
+   - 开工前干净工作区基线：`pytest tests/` → **2137 passed, 2 skipped（47.6s，EXIT=0）**。
+   - 加入本次 4 个新测试文件（`test_mot_v2_*.py`）后，跑全套 `pytest tests/` 三次均在 **约 68%~70% 的同一个位置**发生 Windows 原生访问冲突 `0xC0000005`（PowerShell 包装下退出码有时显示 `-1073741819`，有时为 `1`）。
+   - `pytest -v` 日志精确定位：最后打印的通过用例是 `tests/test_squircle.py::test_squircle_asset_pngs_exist PASSED [70%]`，紧接着在 **fixture teardown（`_pytest/fixtures.py:1163 finish`）** 处原生段错误，下一个用例为 `test_stylesheet_border_image_urls_exist`。
+   - 即使加 `--ignore=tests/test_mot_v2_features.py`（排除我们的 GPU P3/ONNX 测试文件）也在同一位置复现；而单独跑 `pytest tests/test_squircle.py`（10 passed, 0.17s）和 `pytest tests/test_sidebar_options_animation.py tests/test_squircle.py`（16 passed, 7.9s）都正常通过。
+   - **性质判断**：这是新增纯 Python 测试文件插入测试顺序后，改变了 Python 循环 GC 的触发时机，在 `test_squircle` 附近的 fixture teardown 阶段回收前序 Qt/C++ 测试遗留对象触发的原生析构崩溃（PyQt 混合测试隔离问题），不是 MotCore-V2 逻辑代码断言失败（我们的新模块完全不创建 Qt 对象）。详细日志在 `$env:TEMP\\handoff_pytest_verbose.log`（重启机器会清临时目录，可用 `pytest tests/ -v --tb=no` 复现）。
+   - **已实测验证**：刚跑完“排除全部 4 个 `test_mot_v2_*.py` 的原始套件”，结果为 **`2137 passed, 2 skipped in 41.50s`（EXIT=0）**，与开工前基线完全一致——证明原有生产代码、Rust 扩展和原有测试均未受影响。
+   - **下个会话处理建议**：需要全套件一起绿时，可在 `tests/test_squircle.py` 的 `qapp` fixture（或全局 Qt 测试 conftest）teardown 后显式 `gc.collect()` + `QCoreApplication.processEvents()` 把 Qt 对象销毁提前到确定位置（单独小改动+测试验证，勿掩盖其他断言）。在我们完成双实现落地前，日常迭代验证用新增的 `tests/test_mot_v2_*.py` + 跟踪器专项 `test_tracker_rust_equivalence.py` / `test_tracker_snapshot.py` 即可。
+
+### P1：公平对标与消融（只在 `half_dev` 上选参）
+
+在 `half_dev` 上对比三类同输入设置（所有参数全局统一、TrackEval COMBINED）：
+- 战场 A1（公开检测 + OSNet + GMC）：`public-frcnn` 缓存，对手最强基线 `offbo_bt_buf60` = **HOTA 54.54 / AssA 63.61 / IDF1 62.67 / IDSW 263**（补全 BoT-SORT buffer 90/120 后若对手更高则取更高者）。
+- 战场 A2（高分辨率私有检测 `yolo26s_i1440_c03` + 同一份 OSNet + 同一份 GMC）：把 §6-P0.4 跑出的官方面板和全局调优网格跑全，确立私有高召回下最强对手 HOTA/AssA/IDF1/IDSW 门槛。
+- 在 A1 和 A2 上都跑 `ConsensusMotTracker`（`tracker_type="consensus_mot"`）的第一轮系统消融：
+  1. 关联引擎机制对照：`assoc_mode="consensus_peel"` vs `"hungarian"`（同一代价矩阵，直接量化共识剥离贡献）；`reduce_step=0.05`（递减收紧）vs `0.0`（固定阈值纯共识剥离）vs `init_match_thr` ∈ `{0.6, 0.7, 0.8}`。
+  2. 我们的核心创新 A/B（每次只开一个变量验证增量）：
+     - **外观豁免 TAI**：`tai_app_exempt_sim=0.45` vs `0.0`（纯 IoU TAI）vs `tai_enabled=False`，观察拥挤序列 DetA/AssRe 是否提升且 IDSW 不升；
+     - **多原型记忆**：`proto_bank_size=4` vs `1`；`proto_lr_scale` / `w_app`（外观权重占比）网格；
+     - **确认与寿命**：`min_track_len` ∈ `{2,3}`、`strict_new_removal` True/False、`track_buffer` ∈ `{30,60,90}`；
+     - **低分模式**：`low_conf_mode` `"mixed_penalty"` vs `"two_stage"`、`penalty_low` ∈ `{0.15,0.2,0.3}`、`second_iou_min` ∈ `{0.3,0.5}`；
+     - **运动与恢复**：`gmc_enabled` True/False（MOT17 运动序列 05/10/11/13 上 GMC 已证明提升大）；`nsa_conf_enabled` True/False；`vel_tau_sec` ∈ `{2,5,20}`；`ocr_enabled`、`oru_enabled` 逐个叠加。
+  3. **选参纪律**：只根据 `half_dev` 指标与 `IDSW`/`AssA`/`DetA`/`IDF1`/`MOTA` 综合表现选配置；**严禁为了 HOTA 好看选 IDSW 暴涨/MOTA 掉分的配置**（V1 已踩过这个坑）。锁定一个候选后，才**一次性**在 `mot17_train_frcnn_half_val`、MOT20（`full` 或 `half_val`）和 `dancetrack_val_full` 上做盲测泛化验收（不得根据盲测结果回头调参再刷同一盲测集，若调参必须换用新的外部验证数据并如实披露）。
+
+### P2：补充更强的对手与系统级能力（口径 B）
+
+- **Deep OC-SORT / Hybrid-SORT / BoostTrack++**：若网络方便可用 `gh-proxy` 拉官方源码到 `G:\基准测试\_external_trackers\` 按现有隔离模式扩 adapter（注意 Deep OC-SORT 官方 repo 名可能是 `GerardMaggiolino/Deep-OC-SORT`，StrongSORT 为 GPL-3.0 绝不进 MIT 仓库）。也可用本机 Ultralytics 8.4.148 内置 `DeepOCSORT`/`Hybrid` 等作为补充参照（标签明确标“Ultralytics 内置实现”）。
+- **TrackTrack `dets_95` 完全体**：用 YOLO26s 在 `imgsz=1440` 下额外输出一份 NMS IoU=0.95 的宽松候选（`conf=0.03`）作为 TrackTrack 的 `dets_95` 输入，并同步测试我们原型的“特权低分/被抑制候选池只延寿不出生”（已在 `MotV2Config` 通过 `track_low_thresh` + `birth_conf_thresh` 体现核心思想：低分只匹配已有轨不新建）。
+- **ROI 局部重检测（我们产品独有的检测器内能力）**：纯 tracker 测试冻结后再做系统级增强——对丢失成熟轨在阻尼预测框处调局部 ROI 检测并用外观原型过滤找回，能同时提升 AssA 和 DetA；评测时与纯 `update(dets)` 口径分表报告。
+
+### P3：胜出后落地 Python + Rust 双实现（严格遵守仓库契约）
+
+只有当 Python 原型在 `half_dev` 调优后、且在 `half_val`/MOT20 盲测上明确压过同口径最强官方开源基线（HOTA、AssA、IDF1 同时胜出，IDSW 更低）后，才进入产品落地：
+1. 先读 `docs/rust-tracker-core.md` §3 全部契约。新增独立模块（如 `ai/mot_v2/` + `rust/omintrack/src/mot_v2*.rs`），通过显式 opt-in profile/参数接入，**保持现有 `DetectionTracker` 默认行为与旧 13 个 golden 完全不变**。
+2. Rust 全 `f64`，矩阵求逆用显式 LU/Cholesky 保持一致路径，所有并列 tie-break 规则确定性固定（`track_id` / 索引升序）。外观相似度只对通过几何门的候选对计算以省算力。
+3. 改 `rust/` 后必须执行：
+   `venv\Scripts\python.exe -m maturin develop --manifest-path rust\omintrack\Cargo.toml --release`
+4. 新增 `mot_v2` 双端等价测试（目标坐标容差远小于 `1e-6`、ID/状态精确一致）与专属新 golden；运行：
+   - `pytest tests/test_tracker_rust_equivalence.py`
+   - `pytest tests/test_tracker_snapshot.py`（老快照不应变）
+   - 全套件 `pytest tests/`（并解决 P0.5 记录的原生 teardown 崩溃隔离问题）
+5. 同步 `docs/` 设计文档状态头与 `PROJECT_BIBLE.md`（§11.2、§16），按 `<type>(<scope>): <summary>` 提交，body 列契约要点。
+
+---
+
+## 7. 工程踩坑备忘（下次少花一小时排错）
+
+1. **Windows 多进程 fork 炸弹（本次真实发生过，务必牢记）**：
+   - 任何包含 `ProcessPoolExecutor` 的脚本（包括调用了内部用 `ProcessPoolExecutor` 的 `benchmark.run_mot_v2_ablation.run_experiment` 的脚本）**必须写 `if __name__ == "__main__": main()` 保护**，绝不能把主流程裸写在模块顶层。Windows spawn 会让每个子进程重新执行主脚本顶层代码，瞬间递归派生成百上千个进程把 CPU 打满并导致 `BrokenProcessPool`（本次我犯过一次，已通过 `taskkill` 精准清理，并已安全重跑出正确结果）。
+   - 调外部官方运行器时**只用 `ThreadPoolExecutor` + `subprocess.run`**（像 `benchmark/run_mot_v2_official_baselines.py` 那样），主进程顺序跑 `run_trackeval_for_tags`，最稳。
+2. **不要按名字滥杀进程**：机器上还有用户自己的 `comfy-mcp.exe` 进程（PID 27124、30728）和其他目录（如 `E:\论文\Vision Bata\...`）的实验任务。停后台任务时只用 `Get-CimInstance Win32_Process -Filter "Name='python.exe'"` 匹配我们精确的脚本路径/参数并核对 PID 后 `taskkill /PID <pid> /T /F`（不要用 `/T` 杀 `pwsh.exe` 外壳）。
+3. **Python 脚本路径**：把临时 `.py` 放在 `%TEMP%` 运行时，Python 把脚本目录而非当前目录放进 `sys.path[0]`，脚本第一行必须写 `sys.path.insert(0, r'E:\Vision Bata')`。永远写临时 `.py` 文件用 PowerShell `@'...'@` 单引号 here-string + `Set-Content -Encoding UTF8` 落盘，不要在 PowerShell 里用双引号 `python -c "..."` 嵌套引号。
+4. **PowerShell 输出混排**：不要在一条管道里混用 `Select-Object` 对象和裸字符串（Format-Table 会把后续字符串渲染成空白）；分开写或用 `Write-Output`。PowerShell 重定向日志用 `*> $env:TEMP\xxx.log` 后，读日志确认进程退出码（`EXIT` 写入文件末尾）。
+5. **网络与下载**：
+   - Windows `curl.exe` 必须加 `--ssl-no-revoke`（否则报 `schannel CRYPT_E_REVOCATION_OFFLINE` 直接失败），并加 `--max-time 25` **硬墙钟超时**（Python `requests` 的 `read timeout` 只要慢流每 20 秒来 1 字节就不会超时，曾把下载吊死十几分钟）。
+   - 多线程下载文件时不要跨几十线程共享一个默认 `HTTPAdapter`（默认 `pool_maxsize=10` 会把 48 线程卡成 10 并发）；用每线程独立 Session 或直接 `requests.get`/`curl`。
+   - 记录下载进度时，**必须统计真实成功且通过文件完整性校验的数量**，不能用 `as_completed` 完成数（本次因此漏了 157~511 张 JPG，靠 EOI 校验 + curl 重试才补齐）。
+   - hf-mirror 的 API `/api/datasets/<repo>` 返回 `siblings` 全量文件列表（注意限流 429，单次拉取不要循环猛刷）；大 zip 走 `cas-bridge.xethub.hf.co` 只有 ~0.1MB/s，小文本 `/resolve/main/` 几 MB 走 hf-mirror 很快（1~2 秒）。
+6. **工具使用细节**：同一文件不要并行发多个 `apply_patch`（会互相覆盖行号导致部分 hunk 丢失）；`apply_patch` 遇到中文箭头/标点可能匹配失败，此时用 Python 读行、`assert` 原内容后按索引替换并 `ast.parse` 校验最可靠。
+7. **License 红线**：本仓库现为 MIT（`e8cb5a1`）。Ultralytics 为 AGPL-3.0、StrongSORT 为 GPL-3.0，其代码只能在仓库外隔离沙箱算基线分数，**严禁复制粘贴进 `ai/` 或 `rust/`**。ByteTrack / BoT-SORT / OC-SORT / TrackTrack 虽为 MIT，但为了架构干净与自研创新，同样只作外部基线，产品代码按算法原理 clean-room 自写。

@@ -951,6 +951,7 @@ MainWindow.closeEvent()
 | 2026-12-09 | PR #42 审查修正（[生产验收](docs/visioncore-production-acceptance.md) 0.3.2/G15、[性能调查](docs/visioncore-performance-regression.md) 0.2.2、[CaptureStage](docs/capture-stage.md) 1.3.1）：CI 在重型依赖前真实执行轻量 workflow+gate pytest 并加 `--min-fps 15`；签名失败不缓存且可自愈；单次/聚合统一严格有限数值口径；真实模型报告记录 SHA-256 并复核运行前后一致，gate 新增 `--expected-model-sha256`；补齐 C4 与 import 时机说明。全套件 2036 项通过、2 项跳过 | ✅ 已合入 main（PR #42 → `91b866b`）；默认 Legacy，A3/A4 未签收 |
 | 2026-12-09 | PR #42 后续审查留档（[生产验收](docs/visioncore-production-acceptance.md) 0.3.3、[接管准备](docs/visioncore-cutover-readiness.md) 1.0.4）：N1 `--no-require-clean-git` 既有语义缺陷单独登记 Issue #43，不在本 PR 暗改 G11；N2 三份历史 PASS 标注现行 gate 下失效且不改写原证据；N3 增加模型路径 preflight 示例；N4 明确绝对路径会进入报告，公开入库推荐相对路径 | ✅ 已合入 main（PR #42 → `91b866b`） |
 | 2026-12-09 | VisionCore 生产证据阶段与 Issue #43 修复（[E2E 证据](docs/visioncore-e2e-evidence.md) 0.1.0、[生产验收](docs/visioncore-production-acceptance.md) 0.4.0）：开发 `--no-require-clean-git` 放行 dirty/unknown 并记 not_measured，expected_revision 仍强制；新增真实摄像头 single/multi JSON artifact、UTC/git/model SHA provenance、stdlib-only verdict 与 CI 轻量守护，逐 slot 校验语义和链路计数；CI 另在重型依赖后执行 benchmark 兼容测试。真实单路 chain-only 落盘及拒签验证完成，严格 A2 因画面无 person 未通过；全套件 2137 项通过、2 项跳过 | ✅ 已合入 main（PR #44 → `d783059`）；默认 Legacy，A3/A4 未签收 |
+| 2026-12-23 | MotCore-V2 跟踪质量评测与原型沙箱基建（[设计](docs/mot-v2-tracker-design.md) 0.1.0）：新增共享类型契约、原子写检测/特征/GMC 缓存与加载器、不污染原始 GT 的 full/half_dev/half_val TrackEval 评测器、多进程并行消融排行工具、YOLO P3 描述子/动态批 OSNet 外观/GMC 相机矩阵构建器；修复离线评测零外观与低分检测被 conf=0.25 截断两类历史口径盲区；不改 `ai/tracker.py` 与 `rust/` 默认行为 | 🚧 开发中（分支 `codex/mot-v2-tracker`，未合入 main） |
 
 ### 11.3 已知问题
 
@@ -1136,6 +1137,14 @@ if _is_mynew_model(path):
 | `ai/tracker.py` | ✅ | **核心**：DetectionTracker + UKF 族（Python 参考实现） |
 | `ai/tracker_backend.py` | ✅ | **核心**：Rust/Python 双后端适配层 |
 | `rust/omintrack/src/tracker.rs` | ✅ | **核心**：Rust 跟踪核心（等价契约见 [rust-tracker-core](docs/rust-tracker-core.md)） |
+| `docs/mot-v2-tracker-design.md` | 推荐 | MotCore-V2 重构计划、缓存/评测/原型字段契约与官方强基线实测审计（开发中） |
+| `docs/mot-v2-tracker-handoff.md` | 按需 | MotCore-V2 会话交接快照（已完成工作、外部沙箱/缓存路径、官方基线分数、待办命令与踩坑记录） |
+| `benchmark/mot_v2_types.py` | 按需 | MotCore-V2 共享类型契约（纯 stdlib+numpy：DetFrame/SeqMeta/SequenceInput 与 GMC 方向） |
+| `benchmark/mot_v2_cache.py` | 按需 | 检测/OSNet/P3/GMC 缓存原子写入与校验加载（顶层无 torch/cv2，供外部隔离环境复用） |
+| `benchmark/mot_v2_eval.py` | 按需 | 连续因果序列评测、half-split GT 物化、TrackEval COMBINED 汇总（不修改原始 GT） |
+| `benchmark/mot_v2_features.py` | 按需 | YOLO P3 原生描述子（hook 共享一次前向）、批处理 OSNet 提取器与稀疏光流 GMC 计算 |
+| `benchmark/build_mot_v2_caches.py` | 按需 | 可断点续跑的私有低分/官方公开双检测缓存构建 CLI（动态批 OSNet 转换内置） |
+| `benchmark/run_mot_v2_ablation.py` | 按需 | 多进程并行参数消融与外部基线结果合并 TrackEval 排行（限制 BLAS 单线程防争抢） |
 | `gui/squircle.py` + `gui/theme.py` | 推荐 | squircle 圆角基础设施与资产清单 |
 | `tools/gen_squircle_assets.py` | 按需 | squircle 资产再生成 |
 | `tools/check_markdown_fences.py` | 按需 | Markdown 围栏配对检查（pytest 守护与 CI markdown-fences 同源，契约见 [markdown-fence-check](docs/markdown-fence-check.md)） |

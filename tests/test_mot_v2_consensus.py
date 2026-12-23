@@ -1,0 +1,174 @@
+# -*- coding: utf-8 -*-
+"""共识关联跟踪器（benchmark/mot_v2_proto/consensus_tracker.py）单元测试。
+
+全部合成数据，不依赖 GPU / 外部数据集，运行 <10s。
+"""
+
+from __future__ import annotations
+
+import time
+
+import numpy as np
+import pytest
+from scipy.optimize import linear_sum_assignment
+
+from benchmark.mot_v2_proto.consensus_tracker import (
+    ConsensusMotConfig,
+    ConsensusMotTracker,
+    _ProtoBank,
+    _consensus_peel,
+)
+from benchmark.mot_v2_types import DetFrame
+
+EXPECTED_CONFIG_FIELDS = {
+    "vel_tau_sec": 5.0, "q_pos_ratio": 0.05, "q_vel_ratio": 0.00625,
+    "r_pos_ratio": 0.05, "r_size_ratio": 0.05, "nsa_conf_enabled": False,
+    "use_maha_gate": False, "maha_gate": 13.277,
+    "track_high_thresh": 0.6, "track_low_thresh": 0.1,
+    "birth_conf_thresh": 0.7, "track_buffer": 60, "min_track_len": 3,
+    "strict_new_removal": True, "max_output_misses": 0,
+    "assoc_mode": "consensus_peel", "init_match_thr": 0.70,
+    "reduce_step": 0.05, "w_iou": 0.5, "w_app": 0.5, "w_conf": 0.1,
+    "w_angle": 0.0, "w_maha": 0.0, "normalize_cost_weights": True,
+    "hmiou_strength": 1.0, "iou_min_gate": 0.1, "angle_dt": 3,
+    "low_conf_mode": "mixed_penalty", "penalty_low": 0.2,
+    "second_iou_min": 0.5, "no_app_on_low": True,
+    "appearance_source": "reid", "proto_bank_size": 4, "proto_ema_base": 0.95,
+    "proto_lr_scale": 4.0, "proto_merge_sim": 0.85, "proto_age_decay": 0.995,
+    "app_update_min_conf": 0.2, "app_update_max_ioa": 0.35,
+    "app_update_on_low": False,
+    "tai_enabled": True, "tai_iou_thresh": 0.55, "tai_app_exempt_sim": 0.45,
+    "ocr_enabled": False, "ocr_iou_thresh": 0.3, "oru_enabled": False,
+    "gmc_enabled": True,
+}
+
+
+def _frame(boxes, confs, feats=None):
+    xyxy = np.asarray(boxes, dtype=np.float32).reshape(-1, 4)
+    conf = np.asarray(confs, dtype=np.float32).reshape(-1)
+    feat = None
+    if feats is not None:
+        feat = np.asarray(feats, dtype=np.float32).reshape(len(xyxy), -1)
+    return DetFrame(xyxy=xyxy, conf=conf, feat_reid=feat)
+
+
+def _empty_frame():
+    return DetFrame(xyxy=np.zeros((0, 4), np.float32),
+                    conf=np.zeros(0, dtype=np.float32))
+
+
+def _moving_box(t, x0=100.0, y0=100.0, w=40.0, h=60.0, vx=2.0, vy=1.0):
+    return [x0 + vx * t, y0 + vy * t, x0 + vx * t + w, y0 + vy * t + h]
+
+
+def _run(tracker, frames):
+    return [tracker.update(f) for f in frames]
+
+
+def test_config_fields_and_defaults():
+    cfg = ConsensusMotConfig()
+    for name, default in EXPECTED_CONFIG_FIELDS.items():
+        assert hasattr(cfg, name), f"缺字段 {name}"
+        assert getattr(cfg, name) == default, f"{name} 默认值不符"
+
+
+def test_single_target_min_track_len_3():
+    trk = ConsensusMotTracker()
+    frames = [_frame([_moving_box(t)], [0.9]) for t in range(20)]
+    outs = _run(trk, frames)
+    assert outs[0] == [] and outs[1] == []
+    for t in range(2, 20):
+        assert len(outs[t]) == 1
+        assert outs[t][0][0] == 1
+        assert np.allclose(outs[t][0][1], _moving_box(t), atol=3.0)
+        assert outs[t][0][2] == pytest.approx(0.9)
+
+
+def test_single_target_min_track_len_1():
+    cfg = ConsensusMotConfig(min_track_len=1)
+    trk = ConsensusMotTracker(cfg)
+    out = trk.update(_frame([_moving_box(0)], [0.9]))
+    assert len(out) == 1 and out[0][0] == 1
+
+
+def test_single_frame_noise_removed_strict():
+    trk = ConsensusMotTracker()
+    frames = [_frame([_moving_box(t)], [0.9]) for t in range(20)]
+    frames.append(_frame([_moving_box(20), [500.0, 500.0, 540.0, 560.0]],
+                         [0.9, 0.95]))
+    outs = _run(trk, frames)
+    noise_out = [o for o in outs[20] if o[0] != 1]
+    assert noise_out == []
+    assert all(tr.history_count >= trk.cfg.min_track_len or tr.misses >= 1
+               for tr in trk.tracks)
+    assert not any(tr.history_count == 1 for tr in trk.tracks)
+
+
+def test_strict_new_removal_continuity():
+    present = [_frame([_moving_box(t)], [0.9]) for t in range(2)]
+    absent = [_empty_frame() for _ in range(3)]
+    trk = ConsensusMotTracker()
+    _run(trk, present + absent)
+    assert trk.tracks == []  # 未成熟且 strict：立即删除
+    cfg = ConsensusMotConfig(strict_new_removal=False)
+    trk2 = ConsensusMotTracker(cfg)
+    _run(trk2, present + absent)
+    assert len(trk2.tracks) == 1  # 宽松：保留未成熟轨
+    assert trk2.tracks[0].state == "new"
+    assert trk2.tracks[0].misses == 3
+
+
+def test_track_buffer_recover_vs_expire():
+    box = [100.0, 100.0, 140.0, 160.0]
+    cfg = ConsensusMotConfig(track_buffer=10)
+    trk = ConsensusMotTracker(cfg)
+    frames = [_frame([box], [0.9]) for _ in range(5)]
+    frames += [_empty_frame() for _ in range(5)]  # N=5 < buffer
+    frames.append(_frame([box], [0.9]))
+    outs = _run(trk, frames)
+    assert outs[-1][0][0] == 1  # 恢复原 ID
+    cfg2 = ConsensusMotConfig(track_buffer=10)
+    trk2 = ConsensusMotTracker(cfg2)
+    frames2 = [_frame([box], [0.9]) for _ in range(5)]
+    frames2 += [_empty_frame() for _ in range(15)]  # N=15 > buffer
+    frames2.append(_frame([box], [0.9]))
+    _run(trk2, frames2)
+    assert trk2._next_id == 3  # ID 1 已删除，重生为 ID 2
+
+
+@pytest.mark.parametrize("low_conf_mode", ["two_stage", "mixed_penalty"])
+def test_low_conf_extension(low_conf_mode):
+    cfg = ConsensusMotConfig(low_conf_mode=low_conf_mode)
+    trk = ConsensusMotTracker(cfg)
+    frames = []
+    for t in range(20):
+        conf = 0.9 if t < 10 or t >= 16 else 0.3  # 10..15 低分（>0.1 <0.6）
+        frames.append(_frame([_moving_box(t)], [conf]))
+    outs = _run(trk, frames)
+    for t in range(9, 20):
+        assert len(outs[t]) == 1 and outs[t][0][0] == 1, f"帧 {t} 丢 ID"
+
+
+def test_consensus_peel_vs_hungarian():
+    cost = np.array([[0.10, 0.15, 0.90],
+                     [0.15, 0.10, 0.90],
+                     [0.12, 0.90, 0.90]])
+    gate = np.ones((3, 3), bool)
+    pairs = _consensus_peel(cost, gate, init_thr=0.5, reduce_step=0.05)
+    got = {(i, j) for i, j, _ in pairs}
+    assert got == {(0, 0), (1, 1)}  # 只拿互为最优子集
+    r, c = linear_sum_assignment(cost)
+    hun = set(zip(r.tolist(), c.tolist()))
+    assert (2, 2) in hun and (2, 2) not in got  # 匈牙利强行配妥协对
+    # 确定性
+    assert _consensus_peel(cost, gate, 0.5, 0.05) == pairs
+    # gate 排除假配对
+    gate2 = gate.copy(); gate2[1, 1] = False
+    got2 = {(i, j) for i, j, _ in _consensus_peel(cost, gate2, 0.5, 0.05)}
+    assert (1, 1) not in got2
+    # reduce_step 生效：大步长第二轮阈值不够
+    cost3 = np.array([[0.55, 0.90], [0.90, 0.50]])
+    got3 = {(i, j) for i, j, _ in _consensus_peel(cost3, np.ones((2, 2), bool), 0.6, 0.2)}
+    assert got3 == {(0, 0)}
+    got4 = {(i, j) for i, j, _ in _consensus_peel(cost3, np.ones((2, 2), bool), 0.6, 0.05)}
+    assert got4 == {(0, 0), (1, 1)}
