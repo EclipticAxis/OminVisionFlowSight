@@ -7,6 +7,50 @@
 
 ---
 
+## 2026-12-24 续作更新（当前有效状态，优先于下方 2026-12-23 历史快照阅读）
+
+> 下方 `§0～§7` 保留 2026-12-23 暂停时的原始交接快照用于追溯，其中部分结论已被本轮受控实验推翻或更新，**凡冲突处一律以本节和 `docs/mot-v2-tracker-design.md`（0.2.0）§3、§6～§9 为准**。最新分数只引用本地实测评测目录，绝不外推 MOT17 test。
+
+### A. P0 执行状态（2026-12-24）
+
+| P0 项 | 状态 | 产物与关键结论 |
+|---|---|---|
+| P0.1 修 2 个错误断言 | ✅ 完成 | `tests/test_mot_v2_consensus.py` 全绿；注意交接建议的 `cost3` 在 `reduce_step=0.05` 下也不接受 `0.68`，实际改用轮次可分矩阵 `cost4` 精确锁定降阈值行为，未改算法 |
+| P0.2 导出与接入并行消融器 | ✅ 完成 | `benchmark/mot_v2_proto/__init__.py` 导出共识类；`run_mot_v2_ablation.py` 支持 `tracker_type="consensus_mot"`；带合成间谍分发测试 |
+| P0.3 续跑 MOT20 缓存 | 断点续跑推进中（后台已挂自动验收） | 两套缓存（`yolo26s_i1600_c03` 与 `public-frcnn`）均已完成 `01` 和 `02`，续跑 `03/05`；修掉了构建器在部分目标 `need=False` 时重写并删除其 `gmc.npz` 的真实 bug（`pending_write_targets`），并修复了 ORT CPU EP 在绑核下默认 24 线程自旋导致缓存构建极慢的问题（`BatchedOSNetExtractor.cpu_threads` 默认取进程亲和核数，torch 同步 `set_num_threads`）。自动验收与 MOT20 盲测流水线在后台等待构建退出 |
+| P0.4 高分辨率基线榜与对手补网格 | ✅ 完成 | 新增仓库内 `benchmark/run_mot_v2_official_grid.py`（支持断点 `resume`、`reuse` 全序列输出只读复用并统一重评 TrackEval、Pareto 前沿）。A2 面板 + 69 新网格（共 74 标签）与 A1 39 新网格 + 24 复用（共 63 标签）全部完成 |
+| P0.5 全套件原生崩溃核查 | ✅ 根因定位并修复 | 推翻交接“纯 GC 时机”猜测（`gc.disable()` 后仍崩）。真实原因是模块中途析构 `QGuiApplication` 叠加 `gui/animations.py` 回调解引用已析构 C++ 对象 / 延迟定时器重启死对象。修复后标准 `pytest tests/` 无原生崩溃全绿（详见 `docs/qt-animation-lifecycle-safety.md`） |
+
+### B. 更新后的官方 dev 最强基线标尺（`half_dev`，TrackEval COMBINED）
+
+- **战场 A1（`public-frcnn` 公开检测 + OSNet + GMC）**：补跑 `track_buffer=90/120/150` 后，原标尺 `offbo_bt_buf60`（HOTA 54.54）已被 **`offbo_bt_buf120` = HOTA 54.89 / AssA 64.40 / DetA 47.03 / IDF1 63.16 / MOTA 51.87 / IDSW 257** 取代！目录 `G:\基准测试\_mot_v2_runs\official_a1_global_tuning_v3_half_dev`。后续 A1 盲测/盲测引用必须同时带上 `offbo_bt_buf120`（不可只拿旧 54.54 当对手天花板）。
+- **战场 A2（`yolo26s_i1440_c03` 私有高分辨率 + OSNet + GMC）**：
+  - 未调参面板（`baselines_yolo26s_i1440_half_dev`）最高只有 TrackTrack 默认 **HOTA 50.50 / IDSW 79**（BoT-SORT GMC+OSNet 49.61）。**原因不是分辨率没用，而是 FRCNN 默认阈值错配 YOLO26s 置信度**：A2 在 `conf>=0.1` 时原始检测匹配真阳性 39,999（DetRe 59.59%），比 A1 多 +7,880 个，但按 `conf>=0.6/0.7` 召回掉到 39.07%/32.42%。
+  - **全局调优后的 A2 最强对手标尺是 `a2tt_d40_i45`（TrackTrack 全局 `det_thr=0.4, init_thr=0.45`）= HOTA 52.49 / AssA 59.22 / DetA 47.05 / IDF1 63.38 / MOTA 48.59 / IDSW 187**。目录 `G:\基准测试\_mot_v2_runs\official_a2_yolo26s_i1440_tuning_half_dev`。
+
+### C. P1 原型消融与预注册盲测结论（重要：P3 未触发，不要直接做产品落地）
+
+1. **V2 最坚实的正资产是“共识剥离 + GMC”本身**：同代价矩阵下 `consensus_peel` 相对 `hungarian` 在 A1 默认点 +1.85 HOTA、IDSW 164 对 273；在 A2 校准锚点上更是 +3.15～3.57 HOTA，IDSW 从 426 降到 ~114–128。GMC 在 A1/A2 分别贡献约 +0.69 / +1.26 HOTA。
+2. **TAI 外观豁免与多原型外观库在本轮未测出正增量（负结果，务必接受）**：
+   - 默认 `tai_iou_thresh=0.55` 时 TAI 在 A1（公开框自带 NMS）**完全不触发**（所有 TAI 变体与关闭 TAI 输出 SHA-256 相同），在 A2 默认高阈值下也几乎不触发。
+   - 把 `tai_iou_thresh` 降到 0.45/0.50 让 TAI 真正生效后，12 格全因子对照显示：增益来自**纯 IoU TAI 阈值本身**；外观豁免（`tai_app_exempt_sim` 0.5/0.6）相对 `exempt_sim=0.0`（纯 IoU TAI）增量 **≤0.01 HOTA、IDSW 零变化**；新加的 `tai_active_only`（排除 `lost` 轨鬼影框，对齐官方 `Tracked or New`）独立增量也 ≈0；`proto_bank_size` K=1 与 K=4 也无稳定差异。**不要在未重新设计机制前继续在这几个超参上浪费调参预算。**
+3. **预注册一次性 `half_val` 盲测结果（未过 P3 门，严禁回头调参重刷 `half_val`）**：
+   - **A1 正式盲测**（`public-frcnn` `half_val`，预注册锁定 `A1_LOCKED = {min_track_len:2, track_buffer:90, oru_enabled:true, proto_lr_scale:8.0}`）：`half_dev` 曾达 HOTA 55.17，但盲测掉到 **HOTA 51.92 / AssA 62.09 / IDF1 58.73 / MOTA 47.94 / IDSW 134**（11 个配置里排第 10）。盲测最高对手 `offbo_bt_buf60` 为 **52.63 / 63.42 / 43.83 / 59.99 / 48.09 / 167**，新 dev 对手冠军 `offbo_bt_buf120` 盲测为 52.49。我方只有 IDSW 更低，**HOTA/AssA/IDF1 全部未胜出**。掉分高度集中在强相机运动序列 `MOT17-13`（我方逐序列 55.27 对对手 60.46），高度怀疑 ORU 虚拟观测插值在相机运动下产生错误校正。目录 `G:\基准测试\_mot_v2_runs\p1_blind_a1_half_val_locked`。
+   - **A2 补充盲测**（`yolo26s_i1440_c03` `half_val`，锁定 `A2_LOCKED = {track_high_thresh:0.45, birth_conf_thresh:0.5, min_track_len:3, tai_iou_thresh:0.38, tai_app_exempt_sim:0.0}`）：`half_dev` 53.42，盲测 **HOTA 51.11 / AssA 58.21 / IDF1 61.32（全场最高）/ MOTA 47.58（全场最高）/ IDSW 134**（第 3/8）。对盲测 HOTA 对手榜首 `a2tt_d40_i50`（51.59 / 58.68 / IDF1 60.70 / MOTA 45.28 / IDSW 172），我方 **IDF1/MOTA/IDSW 胜但 HOTA -0.48、AssA -0.47 未同时胜出**——同样**未满足 P3 硬门**。目录 `G:\基准测试\_mot_v2_runs\p1_blind_a2_half_val_locked`。
+   - **纪律声明**：`half_val` 只按预注册跑了一次；后续**不得根据 `half_val` 结果回头调参再刷 `half_val`**。P3（进入 `ai/` 与 `rust/omintrack` 双实现落地）前提未满足，本轮**明确不进入 P3**；`ai/tracker.py`、`ai/tracker_backend.py`、`rust/` 与 13 个既有 golden 全程零改动。若继续算法迭代，必须换用/新增外部验证数据（新序列划分或新数据集并如实披露旧 `half_val` 已暴露一次），并重新预注册。
+4. **MOT20 与 DanceTrack**：
+   - MOT20 盲测已在任何 MOT20 评测前预注册写死（`G:\基准测试\_mot_v2_runs\specs\p1_preregistration_mot20_blind.json`）：`mode=full` 下 B1 `public-frcnn` 输入测 `A1_LOCKED`、B2 `yolo26s_i1600_c03` 输入测 `A2_LOCKED`，对手为 `run_mot_v2_official_baselines.py` 固定的 MOT20 官方预设参数。缓存验收与盲测流水线结果落盘在 `G:\基准测试\_mot_v2_runs\p1_blind_mot20_full_B1_public` 与 `..._B2_private`（完成状态以这两目录的 `leaderboard.md` 为准，设计文档 §9 同步记录）。
+   - `dancetrack_val_full` **未测**：本地 `_mot_v2_cache` 无 `dancetrack` 缓存，且 `G:\基准测试\DanceTrack\val` 25 条 GT（20fps、约 3 万帧）**没有公开 `det/det.txt`**（`seqmaps` 是第 26 个非序列目录）。不要误调 `resolve_protocol` 后直接跑而报缓存不存在。
+
+### D. 对下方旧交接 §1～§7 的逐条勘误索引
+
+- **§1.1**：“只有 `mot17_train_frcnn_half_dev` 的 `tuning_allowed=true`”与 `benchmark/mot_v2_protocols.json` 实际不符（`mot20_train_half_dev.tuning_allowed` 也是 `true`，且测试 `test_resolve_protocol` 显式断言其为 True，代码只校验类型不强制）。冻结 JSON 未改动；本项目执行纪律按设计 §3.3.5 只拿 `mot17_train_frcnn_half_dev` 调参，MOT20 一律只作盲测。
+- **§4.7.3**：官方 TrackTrack TAI 并非“对任何存活轨含 Lost 抑制”。读 `tt_src/trackers/tracker.py:24` 的 `init_tracks` 源码：`tracks = [t for t in self.tracks if t.state == TrackState.Tracked or t.state == TrackState.New]`，**明确排除 `Lost` 轨**（然后做轨-候选与候选-候选 NMS）。原型 `tai_active_only=False` 默认保留旧行为以对全部 `self.tracks` 抑制，`tai_active_only=True` 才是只对 `misses==0` 活跃轨抑制，但实测增量 ≈0。
+- **§6-P0.5**：“纯 GC 时机导致”已被 `gc.disable()` 复现实验证伪，真实根因和修复契约见 `docs/qt-animation-lifecycle-safety.md`。
+- **§6-P0.3**：`build_mot_v2_caches.py` 的 `source_fingerprints` 现在记录 `feature_imgsz` 等（历史旧缓存无该键；MOT20 `01` 私有为昨晚 i1600 原文件未动，public 因缺 `gmc.npz` 在本轮以同 `--imgsz 1600` 补算，双缓存内部特征分辨率一致）。
+
+---
+
 ## 0. 新会话 5 分钟快速上手（按顺序读）
 
 1. 读 `AGENTS.md` 与本文件；再读 `docs/mot-v2-tracker-design.md` §3（字段/缓存/评测契约）。
@@ -299,3 +343,11 @@ TrackEval COMBINED（每个官方后过滤均已复刻）：
    - hf-mirror 的 API `/api/datasets/<repo>` 返回 `siblings` 全量文件列表（注意限流 429，单次拉取不要循环猛刷）；大 zip 走 `cas-bridge.xethub.hf.co` 只有 ~0.1MB/s，小文本 `/resolve/main/` 几 MB 走 hf-mirror 很快（1~2 秒）。
 6. **工具使用细节**：同一文件不要并行发多个 `apply_patch`（会互相覆盖行号导致部分 hunk 丢失）；`apply_patch` 遇到中文箭头/标点可能匹配失败，此时用 Python 读行、`assert` 原内容后按索引替换并 `ast.parse` 校验最可靠。
 7. **License 红线**：本仓库现为 MIT（`e8cb5a1`）。Ultralytics 为 AGPL-3.0、StrongSORT 为 GPL-3.0，其代码只能在仓库外隔离沙箱算基线分数，**严禁复制粘贴进 `ai/` 或 `rust/`**。ByteTrack / BoT-SORT / OC-SORT / TrackTrack 虽为 MIT，但为了架构干净与自研创新，同样只作外部基线，产品代码按算法原理 clean-room 自写。
+8. **PowerShell 后台日志缓冲（2026-12-24 实测踩坑）**：在本机 PowerShell 7 里，`cmd *> log.txt` 会把原生子进程的 stdout/stderr 转成流对象送进 `Out-File`（有内部 `StreamWriter` 缓冲），即使 Python 用 `print(..., flush=True)`，前几百行也可能十几分钟不落盘，导致误判进程假死或误读断点状态。后台长任务统一用 **`cmd > log.txt 2>&1`**（直接字节重定向）或在 Python 驱动里 `open(log_path, 'wb')` 后把文件句柄传给 `subprocess.run(..., stdout=fh, stderr=subprocess.STDOUT)`。
+9. **父 pytest 不要乱加孤立 `-X utf8`**：`tests/test_visioncore_e2e_evidence.py::test_cli_end_to_end_via_subprocess` 用 `subprocess.run(text=True)`（未指定 `encoding`）按父进程 locale 解码子进程输出。父进程加 `-X utf8` 后父端按 UTF-8 解码，但 `sys.executable` 是 venv 重定向器、子进程不继承 `-X utf8`、按 GBK 输出中文 JSON，导致子进程 stdout 读取线程抛 `UnicodeDecodeError` 返回 `None`。全套件用仓库标准 `venv\Scripts\python.exe -m pytest tests/`；独立中文脚本自己加 `-X utf8` 即可。
+10. **ORT / torch 线程池不认进程绑核掩码**：ONNX Runtime `SessionOptions` 默认 `intra_op_num_threads=0` 按物理机核数建线程池，绑到 2 核进程里会 24 线程自旋卡死吞吐（实测默认组 150s 跑不完 35 个 batch，改 2 线程后 738 crops/s）。凡是限制 CPU 亲和性的实验/特征提取，ORT `cpu_threads` 与 `torch.set_num_threads` 都要对齐实际可用核数（仓库已内置 `available_cpu_count()`）。
+11. **与机器上其它目录的用户计时实验共存规范（2026-12-24 实测）**：机器上有 `E:\论文\Vision Bata\experiments\...` 的正式 CPU 吞吐/时延矩阵，worker 绑在逻辑 CPU `0..7`（物理核 `0–3`）。**绝对不要杀、暂停、重命名或修改这些进程/目录**。需要并行推进本仓库实验时：
+    - 用亲和性启动器（`SetProcessAffinityMask` 后 `subprocess.call` 继承，退出码用有符号 32 位传回，避免 `0xC0000005` 无符号溢出 `OverflowError`）把本仓库进程限制在逻辑核 `8..23`（物理核 `4–11`）内，且错开各子任务的物理核；
+    - 定期检查对方 `matrix_run.log` 是否出现 `FAILED` 及完成轮次 `wall` / `inference_output_ratio` 是否漂移（本轮并行期间对方几十轮全部 `ok`、wall 稳定在 35.1–36.1s）；
+    - 停本仓库自己的进程时，必须同时核对命令行子串（注意 `'build_mot_v2_caches.py' in cmd_list` 对带 `'benchmark/'` 前缀的元素会因精确相等失败，要拼接字符串或逐元素子串匹配）和当前 CPU 亲和性集合双重确认后才按 PID 停；优先只杀子工作进程，不要用 `/T` 带掉外层 `pwsh` 外壳。
+12. **工具调用纪律**：`apply_patch` 单次调用中同一文件只能出现一次 `*** Update File:`（内部用多个 `@@` 段分隔多处修改），且不要留空的尾部 Update 块；需要“先生成/写入脚本或 spec JSON、再立即执行”的两步操作时，**绝不能放在同一个并行工具批次里**（后发的执行会先于文件落盘运行，实测已踩两次），必须串行或放在同一 shell 命令内顺序执行。

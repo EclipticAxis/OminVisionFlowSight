@@ -15,6 +15,10 @@
 4. 出生抑制与外观豁免（TAI）：候选框与现存轨 IoU >= tai_iou_thresh 时
    默认抑制出生；仅当候选特征与每一个重叠轨的原始原型相似度都
    < tai_app_exempt_sim（无外观库的重叠轨一律不豁免）才放行。
+   tai_active_only=False（默认）检查全部 self.tracks；True 只检查
+   misses == 0 且 state ∈ {"tracked","new"} 的活跃轨（含刚出生后仍在循环内
+   追加的新生轨，与官方 TrackTrack init_tracks 的 Tracked or New 集合一致，
+   排除 lost 或未匹配新生轨的预测鬼影框）。
 5. 严格生命周期收尾：所有匹配阶段只往 _matched 登记表写配对，KF 校正 /
    misses 递增全部推迟到统一落地阶段，未匹配轨恰好 misses += 1 一次。
 
@@ -100,6 +104,7 @@ class ConsensusMotConfig:
     tai_enabled: bool = True
     tai_iou_thresh: float = 0.55
     tai_app_exempt_sim: float = 0.45  # 0.0 = 永不豁免（纯 IoU TAI）
+    tai_active_only: bool = False
 
     # 遮挡恢复
     ocr_enabled: bool = False
@@ -815,10 +820,11 @@ class ConsensusMotTracker:
     def _birth(self, high_ids):
         """出生阶段：剩余高分 det 按 (-conf, det_idx) 依次尝试。
 
-        TAI：候选与现存轨（含本帧刚出生）IoU >= tai_iou_thresh 时抑制，
-        除非外观启用、候选特征有效、且每一个有重叠的轨（有外观库时）的
-        raw_max_sim_vec 都 < tai_app_exempt_sim——无外观库的重叠轨一律不
-        允许豁免（保守拦截）。
+        TAI：tai_active_only=False 时与全部现存 self.tracks 比较（历史默认）；
+        True 时只与 misses==0 且 state ∈ {"tracked","new"} 的活跃轨（含本帧刚出生）
+        比较。候选与池内轨 IoU >= tai_iou_thresh 时默认抑制出生，除非外观启用、
+        候选特征有效、且每一个有重叠的轨（有外观库时）的 raw_max_sim_vec 都
+        < tai_app_exempt_sim——无外观库的重叠轨一律不允许豁免（保守拦截）。
         """
         cfg = self.cfg
         cands = [int(di) for di in high_ids if di not in self._det_matched]
@@ -827,11 +833,17 @@ class ConsensusMotTracker:
             c = float(self._conf[di])
             if c < cfg.birth_conf_thresh:
                 continue
+            pool = []
             if cfg.tai_enabled and self.tracks:
+                pool = (
+                    [tr for tr in self.tracks if tr.misses == 0 and tr.state in ("tracked", "new")]
+                    if cfg.tai_active_only else self.tracks
+                )
+            if pool:
                 cand = self._xyxy[di].reshape(1, 4)
-                ious = _iou_matrix(cand, np.stack([tr.box for tr in self.tracks]))[0]
+                ious = _iou_matrix(cand, np.stack([tr.box for tr in pool]))[0]
                 overlappers = [
-                    tr for tr, v in zip(self.tracks, ious >= cfg.tai_iou_thresh) if v
+                    tr for tr, v in zip(pool, ious >= cfg.tai_iou_thresh) if v
                 ]
                 if overlappers:
                     exempt = False

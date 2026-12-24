@@ -26,7 +26,7 @@ from benchmark.mot_v2_eval import (
     run_trackeval_for_tags,
     write_mot_results,
 )
-from benchmark.mot_v2_types import DetFrame, SeqMeta
+from benchmark.mot_v2_types import DetFrame, SeqMeta, SequenceInput
 
 
 # ---------------------------------------------------------------------------
@@ -597,3 +597,251 @@ def test_resolve_protocol(tmp_path):
         resolve_protocol(protocols_path, "no_such_protocol")
     with pytest.raises(ValueError, match="cache_dataset_dir"):
         resolve_protocol(protocols_path, "mot20_train_full")
+# ---------------------------------------------------------------------------
+# F. 消融器 tracker_type 分发（不启动真实外部基线，全部合成小缓存）
+# ---------------------------------------------------------------------------
+
+def test_ablation_run_one_config_dispatches_consensus_mot(tmp_path, monkeypatch):
+    """consensus_mot 分支：params -> ConsensusMotConfig 透传、meta 尺寸/帧率
+    透传、update 逐帧被调用、结果按 MOT 行格式落盘。"""
+    from benchmark import run_mot_v2_ablation as abl
+    from benchmark.mot_v2_proto.consensus_tracker import (
+        ConsensusMotConfig,
+        ConsensusMotTracker,
+    )
+
+    seq_length = 6
+    meta = SeqMeta(name="SYN-1", im_width=100, im_height=80,
+                   seq_length=seq_length, frame_rate=30.0)
+    # 静止目标：同一框逐帧重复，保证单轨持续匹配、每帧都有输出
+    box = np.array([[10.0, 10.0, 30.0, 50.0]], dtype=np.float32)
+    frames = [DetFrame(xyxy=box.copy(),
+                       conf=np.array([0.9], dtype=np.float32))
+              for _ in range(seq_length)]
+    seq = SequenceInput(meta, frames, gmc=None)
+    monkeypatch.setattr(abl, "_W_CTX", {"out_dir": str(tmp_path), "mode": "full"})
+    monkeypatch.setattr(abl, "_W_SEQS", {"SYN-1": seq})
+
+    calls = {"init": [], "updates": 0}
+
+    class _SpyTracker(ConsensusMotTracker):
+        def __init__(self, config, im_width, im_height, fps=30.0):
+            calls["init"].append((config, im_width, im_height, fps))
+            super().__init__(config, im_width, im_height, fps=fps)
+
+        def update(self, dets, *, gmc=None, dt=1.0):
+            calls["updates"] += 1
+            return super().update(dets, gmc=gmc, dt=dt)
+
+    monkeypatch.setattr(
+        "benchmark.mot_v2_proto.consensus_tracker.ConsensusMotTracker", _SpyTracker)
+
+    tag, _dt, n_rows = abl._run_one_config(
+        ("c_mot_smoke", "consensus_mot", {"min_track_len": 1}))
+
+    assert tag == "c_mot_smoke"
+    assert len(calls["init"]) == 1
+    cfg, w, h, fps = calls["init"][0]
+    assert isinstance(cfg, ConsensusMotConfig)
+    assert cfg.min_track_len == 1  # spec params 已透传进 config
+    assert cfg.assoc_mode == "consensus_peel"  # 未覆盖字段保持默认
+    assert (w, h, fps) == (100, 80, 30.0)  # meta 尺寸与帧率透传
+    assert calls["updates"] == seq_length  # update 每帧恰好一次
+    assert n_rows == seq_length  # min_track_len=1：出生当帧即可输出
+
+    out_file = tmp_path / "trackers" / "c_mot_smoke" / "SYN-1.txt"
+    assert out_file.is_file()
+    lines = out_file.read_text(encoding="utf-8").strip().splitlines()
+    assert len(lines) == seq_length
+    assert all(int(l.split(",")[1]) == 1 for l in lines)  # 单一持续 ID
+
+    # 未知 tracker_type 仍按白名单拒绝（分发未扩大）
+    with pytest.raises(ValueError, match="tracker_type"):
+        abl._run_one_config(("bad", "no_such_tracker", {}))
+
+
+def test_cache_builder_pending_targets_never_rewrite_complete_sequences(tmp_path):
+    """断点续跑只写 need=True 目标：已完整目标的 detections.npz/gmc.npz 不被触碰。"""
+    from benchmark.build_mot_v2_caches import pending_write_targets
+
+    seq_meta = SeqMeta("S1", 100, 80, 2, 30.0)
+    frames = [
+        DetFrame(xyxy=np.array([[1.0, 2.0, 10.0, 20.0]], dtype=np.float32),
+                 conf=np.array([0.9], dtype=np.float32))
+        for _ in range(2)
+    ]
+    done_dir = tmp_path / "public" / "S1"
+    save_sequence_cache(done_dir, seq_meta, frames, gmc=np.tile(np.eye(2, 3, dtype=np.float32), (2, 1, 1)))
+    before = {p.name: p.read_bytes() for p in done_dir.glob("*.npz")}
+    assert set(before) == {"detections.npz", "gmc.npz"}
+
+    targets = [
+        ("private", "yolo26s_i1600_c03", tmp_path / "private" / "S1", True),
+        ("public", "public-frcnn", done_dir, False),
+    ]
+    original_targets = list(targets)
+    pending = pending_write_targets(targets)
+    assert pending == [targets[0]]
+    assert targets == original_targets  # 纯函数不改入参
+
+    # 只对 pending 目标写盘时，已完成 public 目录的 npz 逐字节不变
+    for _m, _key, out_seq, _need in pending:
+        save_sequence_cache(out_seq, seq_meta, frames, gmc=None)
+    after = {p.name: p.read_bytes() for p in done_dir.glob("*.npz")}
+    assert after == before
+    assert (done_dir / "gmc.npz").is_file()
+
+
+# ---------------------------------------------------------------------------
+# G. 官方基线全局网格运行器（mock subprocess 与 TrackEval，不依赖 G: 盘/网络）
+# ---------------------------------------------------------------------------
+
+def test_official_grid_validation_command_and_pareto():
+    from benchmark.run_mot_v2_official_grid import (
+        build_external_command,
+        pareto_tags,
+        validate_and_normalize_spec,
+    )
+
+    raw = {
+        "cache_dir": "c:/cache", "gt_base_dir": "c:/gt", "out_dir": "c:/out",
+        "benchmark": "MOT17",
+        "seq_names": ["S1"],
+        "jobs": [{"tag": "a", "adapter": "botsort_official"}],
+    }
+    norm = validate_and_normalize_spec(raw)
+    assert norm["mode"] == "half_dev" and norm["split"] == "train"
+    assert norm["workers"] == 6 and norm["resume"] is False
+    assert norm["jobs"][0]["app_source"] == "none" and norm["jobs"][0]["params"] == {}
+    assert "jobs" in raw and "app_source" not in raw["jobs"][0]  # 不改入参
+
+    cmd = build_external_command(
+        norm["jobs"][0], python_executable="py.exe", script_path=Path("runner.py"),
+        cache_dir=norm["cache_dir"], seq_names=["S1", "S2"], out_sub=Path("out/sub"),
+    )
+    assert cmd[:3] == ["py.exe", "-X", "utf8"] and cmd[3] == "runner.py"
+    assert "--app-source" in cmd and cmd[cmd.index("--app-source") + 1] == "none"
+    assert cmd[cmd.index("--seqs") + 1] == "S1,S2"
+    assert json.loads(cmd[cmd.index("--params-json") + 1]) == {}
+
+    for bad_jobs, msg in [
+        ([{"tag": "../x", "adapter": "botsort_official"}], "tag"),
+        ([{"tag": "a", "adapter": "unknown_adapter"}], "adapter"),
+        ([{"tag": "a", "adapter": "botsort_official", "app_source": "bad"}], "app_source"),
+        ([{"tag": "a", "adapter": "botsort_official"},
+          {"tag": "a", "adapter": "botsort_official"}], "tag"),
+    ]:
+        bad = dict(raw, jobs=bad_jobs)
+        with pytest.raises(ValueError, match=msg):
+            validate_and_normalize_spec(bad)
+
+    bad_reuse = dict(raw, reuse={"a": "some/dir"})
+    with pytest.raises(ValueError, match="重名"):
+        validate_and_normalize_spec(bad_reuse)
+
+    def _m(hota, assa, idf1, mota, idsw):
+        return {"combined": {
+            "HOTA": hota, "AssA": assa, "IDF1": idf1, "MOTA": mota, "IDSW": idsw,
+        }}
+
+    res = {
+        "top": _m(55, 60, 60, 50, 200),     # Pareto
+        "low_idsw": _m(53, 62, 61, 51, 100), # Pareto（被 top 支配的维度之外有优势）
+        "dominated": _m(52, 58, 59, 49, 300), # 被 top 五维全劣 -> 支配
+        "mid": _m(54, 60, 60, 50, 200),      # 被 top 支配（HOTA 54<55 其余相等）
+    }
+    assert pareto_tags(res) == ["top", "low_idsw"]
+
+
+def test_official_grid_run_resume_reuse_half_val(tmp_path, monkeypatch):
+    import subprocess as sp
+    from benchmark import mot_v2_eval
+    from benchmark.run_mot_v2_official_grid import run_grid
+
+    seq_lens = {"S1": 10, "S2": 12}
+    gt_base = tmp_path / "gt_raw"
+    for s, L in seq_lens.items():
+        sdir = gt_base / s
+        _write_seqinfo(sdir, s, L)
+        (sdir / "gt").mkdir(parents=True, exist_ok=True)
+        lines = [f"{f},1,10,10,5,20,1,1,1" for f in range(1, L + 1)]
+        (sdir / "gt" / "gt.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    # reuse 源目录：包含完整 1..L 行，用于验证只读与裁切平移
+    reuse_dir = tmp_path / "old_ext_full" / "r_old"
+    reuse_dir.mkdir(parents=True)
+    for s, L in seq_lens.items():
+        text = "\n".join(f"{f},7,10,10,5,20,0.9,-1,-1,-1" for f in range(1, L + 1)) + "\n"
+        (reuse_dir / f"{s}.txt").write_text(text, encoding="utf-8")
+    reuse_bytes_before = {p.name: p.read_bytes() for p in reuse_dir.glob("*.txt")}
+
+    sub_calls: list[tuple[str, dict]] = []
+
+    def fake_subprocess_run(cmd, **kwargs):
+        out_sub = Path(cmd[cmd.index("--out-dir") + 1])
+        seqs = cmd[cmd.index("--seqs") + 1].split(",")
+        params = json.loads(cmd[cmd.index("--params-json") + 1])
+        sub_calls.append((out_sub.name, params))
+        out_sub.mkdir(parents=True, exist_ok=True)
+        for s in seqs:
+            L = seq_lens[s]
+            rows = [f"{f},{f},10,10,5,20,0.9,-1,-1,-1" for f in range(1, L + 1)]
+            (out_sub / f"{s}.txt").write_text("\n".join(rows) + "\n", encoding="utf-8")
+        return sp.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+    te_calls: list[list[str]] = []
+
+    def fake_trackeval(*, gt_dir, trackers_root, tags, out_dir, benchmark, split, seq_names):
+        te_calls.append(list(tags))
+        assert Path(gt_dir).is_dir() and Path(gt_dir) != gt_base  # half_val 物化派生 GT
+        hota = {"j_new": 55.0, "j_same": 54.0, "r_old": 52.0}
+        return {
+            t: {"combined": {
+                "HOTA": hota.get(t, 50.0), "AssA": 60.0, "DetA": 50.0, "IDF1": 60.0,
+                "MOTA": 50.0, "IDSW": 100, "Frag": 10,
+            }, "per_sequence": {}}
+            for t in tags
+        }
+
+    monkeypatch.setattr(
+        "benchmark.run_mot_v2_official_grid.subprocess.run", fake_subprocess_run
+    )
+    monkeypatch.setattr(mot_v2_eval, "run_trackeval_for_tags", fake_trackeval)
+
+    spec = {
+        "cache_dir": str(tmp_path / "cache"), "gt_base_dir": str(gt_base),
+        "out_dir": str(tmp_path / "out"), "benchmark": "MOT17", "mode": "half_val",
+        "seq_names": ["S1", "S2"], "workers": 2,
+        "jobs": [
+            {"tag": "j_new", "adapter": "botsort_official", "params": {"track_buffer": 30}},
+            {"tag": "j_same", "adapter": "tracktrack_official", "app_source": "reid"},
+        ],
+        "reuse": {"r_old": str(reuse_dir)},
+    }
+
+    # 第 1 次：跑 2 个 job，reuse 不启动子进程；TrackEval 只在主进程调一次
+    summary = run_grid(spec)
+    assert sorted(t for t, _ in sub_calls) == ["j_new", "j_same"]
+    assert len(te_calls) == 1 and te_calls[0] == ["j_new", "j_same", "r_old"]
+    assert summary["pareto"] == ["j_new"]  # j_new 支配其余同四维或 HOTA 更低者
+    for s, L in seq_lens.items():
+        for tag in ("j_new", "r_old"):
+            rows = (Path(spec["out_dir"]) / "trackers" / tag / f"{s}.txt").read_text().splitlines()
+            frames = [int(r.split(",")[0]) for r in rows]
+            assert frames == list(range(1, L - L // 2 + 1))  # half_val 平移到 1..L-H
+    assert {p.name: p.read_bytes() for p in reuse_dir.glob("*.txt")} == reuse_bytes_before
+    for fname in ("grid_spec.json", "ranked_summary.json", "leaderboard.md",
+                  "leaderboard.csv", "pareto_summary.json"):
+        assert (Path(spec["out_dir"]) / fname).is_file()
+
+    # 第 2 次 resume=True：job spec 完全匹配 -> 0 次子进程，仍统一重评一次
+    sub_calls.clear()
+    run_grid(dict(spec, resume=True))
+    assert sub_calls == [] and len(te_calls) == 2
+
+    # 第 3 次只改一个 job 的参数：仅该 job 重跑，另一 job 断点命中跳过
+    spec3 = json.loads(json.dumps(spec))
+    spec3["resume"] = True
+    spec3["jobs"][0]["params"]["track_buffer"] = 90
+    run_grid(spec3)
+    assert sub_calls == [("j_new", {"track_buffer": 90})]

@@ -90,6 +90,15 @@ def _public_rows_to_detframe(rows: list[tuple[np.ndarray, float]], p3: np.ndarra
     return DetFrame(xyxy=xyxy, conf=conf, feat_p3=p3, feat_reid=reid)
 
 
+def pending_write_targets(targets: list[tuple]) -> list[tuple]:
+    """只返回本轮需要写入（need=True）的缓存目标，不修改入参。
+
+    断点续跑时已完成的目标必须完全跳过写盘：若重写 need=False 的目标且不
+    传 GMC，save_sequence_cache 会按覆盖语义删除其已有 gmc.npz。
+    """
+    return [t for t in targets if t[3]]
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dataset", required=True)
@@ -110,6 +119,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--osnet-model", type=Path, default=Path(r"G:\基准测试\_models\osnet_x0_25_dynbatch.onnx"))
     p.add_argument("--osnet-src", type=Path, default=ROOT / "models" / "osnet_x0_25_256x128_msmt17.onnx")
     p.add_argument("--batch-size", type=int, default=32)
+    p.add_argument("--osnet-threads", type=int, default=None,
+                   help="OSNet CPU EP intra_op 线程数（默认取进程可用亲和核数；须为正整数）")
     p.add_argument("--osnet-min-conf", type=float, default=0.1,
                    help="仅对 conf>=该阈值的框计算 OSNet 向量（其余行保持零向量表示无外观；BoT-SORT 等只在高分轨用 ReID）")
     p.add_argument("--with-gmc", action="store_true", help="同时计算并缓存 GMC 相机运动矩阵")
@@ -120,7 +131,15 @@ def main(argv: list[str] | None = None) -> int:
     import cv2  # noqa: F401 延迟导入确认环境可用
     # 小 ROI 预处理并发线程池开销大；收敛 OpenCV 线程避免与 ORT 互相抢占
     cv2.setNumThreads(2)
-    from benchmark.mot_v2_features import BatchedOSNetExtractor, P3FeatureExtractor, compute_sequence_gmc
+    import torch
+    from benchmark.mot_v2_features import (
+        BatchedOSNetExtractor,
+        P3FeatureExtractor,
+        available_cpu_count,
+        compute_sequence_gmc,
+    )
+    # PyTorch CPU 线程同样按进程实际可用亲和核数收敛，避免绑核下默认线程池空转争抢
+    torch.set_num_threads(available_cpu_count())
 
     modes = [m.strip() for m in args.modes.split(",") if m.strip()]
     if not modes or any(m not in ("private", "public") for m in modes):
@@ -157,8 +176,13 @@ def main(argv: list[str] | None = None) -> int:
         model_path=args.osnet_model,
         providers=["CPUExecutionProvider"],
         batch_size=args.batch_size,
+        cpu_threads=args.osnet_threads,
     )
-    print(f"[init] OSNet batched_runtime={reid_ext.batched_runtime} providers={reid_ext.providers}", flush=True)
+    print(
+        f"[init] OSNet batched_runtime={reid_ext.batched_runtime} providers={reid_ext.providers} "
+        f"cpu_threads={reid_ext.cpu_threads} torch_threads={torch.get_num_threads()}",
+        flush=True,
+    )
 
     for det_key in [private_key if m == "private" else args.public_det_key for m in modes]:
         cdir = args.cache_root / args.dataset / args.split / det_key
@@ -178,6 +202,8 @@ def main(argv: list[str] | None = None) -> int:
             "seqinfo": str(seq_dir / "seqinfo.ini"),
             "seqLength_full": full_meta.seq_length,
             "partial_max_frames": args.max_frames,
+            "feature_imgsz": int(args.imgsz),
+            "feature_model": Path(args.model).name,
         }
 
         targets = []
@@ -196,8 +222,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[skip] {seq_name} 所有目标缓存已存在", flush=True)
             continue
 
+        pending_targets = pending_write_targets(targets)
+        need_public = any(m == "public" for m, *_ in pending_targets)
         pub_by_frame = {}
-        if any(m == "public" for m, *_ in targets):
+        if need_public:
             det_txt = seq_dir / args.public_det_rel
             if not det_txt.is_file():
                 raise FileNotFoundError(f"公开检测文件不存在: {det_txt}")
@@ -242,8 +270,8 @@ def main(argv: list[str] | None = None) -> int:
                         reid_priv[sel_priv] = reid_ext.extract(img[:, :, ::-1], xyxy_priv[sel_priv])
                 priv_frames.append(DetFrame(xyxy=xyxy_priv, conf=conf_priv, feat_p3=p3_priv, feat_reid=reid_priv))
 
-                # 公开框（复用同一 P3 张量）
-                if any(m == "public" for m, *_ in targets):
+                # 公开框（复用同一 P3 张量；仅在本轮确有 public 目标待写时计算）
+                if need_public:
                     rows = pub_by_frame.get(idx + 1, [])
                     if rows:
                         pub_boxes = np.stack([np.asarray(r[0], dtype=np.float32) for r in rows], axis=0)
@@ -267,21 +295,24 @@ def main(argv: list[str] | None = None) -> int:
 
             gmc_mat = gmc_future.result()[:n_frames].copy() if gmc_future is not None else None
 
-        for m, det_key, out_seq, need in targets:
+        for m, det_key, out_seq, _need in pending_targets:
             frames = priv_frames if m == "private" else pub_frames
             det_desc = (
                 f"{Path(args.model).name} conf={args.conf} nms_iou={args.iou} classes={classes} (低分候选全量保留)"
                 if m == "private"
                 else f"官方公开检测 {args.public_det_rel}（原始框）+ 共享帧的 OSNet 与未白化 P3 特征"
             )
+            is_private = m == "private"
             fps = {
                 **fp_common,
                 "det_source": str(seq_dir / args.public_det_rel) if m == "public" else f"YOLO predict({Path(args.model).name}, conf={args.conf}, iou={args.iou})",
                 "osnet_model": str(args.osnet_model),
                 "p3_centering": "none_uncentered_l2",
                 "osnet_min_conf": args.osnet_min_conf,
+                "det_conf": float(args.conf) if is_private else None,
+                "det_nms_iou": float(args.iou) if is_private else None,
             }
-            seq_info = save_sequence_cache(out_seq, eff_meta, frames, gmc=gmc_mat if need else None, source_fingerprints=fps)
+            seq_info = save_sequence_cache(out_seq, eff_meta, frames, gmc=gmc_mat, source_fingerprints=fps)
             # 合并 meta.json（单进程顺序处理，无写竞争）
             meta_path = out_seq.parent / "meta.json"
             if meta_path.is_file():
@@ -302,10 +333,13 @@ def main(argv: list[str] | None = None) -> int:
             meta_dict["p3_dim"] = 64
             meta_dict["has_reid"] = True
             meta_dict["reid_dim"] = 512
-            meta_dict["has_gmc"] = bool(meta_dict.get("has_gmc") or seq_info["has_gmc"])
             if seq_name not in meta_dict["sequences"]:
                 meta_dict["sequences"].append(seq_name)
                 meta_dict["sequences"].sort()
+            meta_dict["has_gmc"] = all(
+                (out_seq.parent / s / "gmc.npz").is_file()
+                for s in meta_dict["sequences"]
+            )
             meta_dict["seq_meta"][seq_name] = seq_info["seq_meta"]
             meta_dict["source_fingerprints"][seq_name] = fps
             write_cache_meta(out_seq.parent, meta_dict)

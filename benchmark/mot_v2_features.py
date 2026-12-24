@@ -28,6 +28,8 @@ clean-room 描述子细节（自写实现，参考公开论文思想）：
 
 from __future__ import annotations
 
+import os
+import sys
 from pathlib import Path
 from typing import Sequence
 
@@ -43,6 +45,7 @@ __all__ = [
     "describe_boxes_grid",
     "read_frame_bgr",
     "center_frame_descriptors",
+    "available_cpu_count",
 ]
 
 # Ultralytics Detect 头对 stride 8 / 16 / 32 三层特征；P3 为第 0 层。
@@ -51,6 +54,49 @@ _P3_STRIDE = 8
 _GMC_MIN_INLIERS = 8
 # GMC 相似矩阵缩放分量合理范围（超出视为估计失败）。
 _GMC_SCALE_RANGE = (0.8, 1.25)
+
+
+def available_cpu_count() -> int:
+    """进程当前可用的逻辑 CPU 数（尊重 CPU 亲和性掩码，而非物理机 os.cpu_count()）。
+
+    纯 stdlib 实现：POSIX 优先 os.sched_getaffinity；Windows 用
+    GetProcessAffinityMask；失败时回退 os.cpu_count()（返回值恒 >= 1）。
+    ORT / torch 默认按物理机核数建线程池，在绑核进程里会超订线程并引发
+    自旋争用，故线程数解析统一走本函数。
+    """
+    if hasattr(os, "sched_getaffinity"):
+        try:
+            n = len(os.sched_getaffinity(0))
+            if n > 0:
+                return int(n)
+        except OSError:
+            pass
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32
+            kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+            kernel32.GetProcessAffinityMask.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_size_t),
+                ctypes.POINTER(ctypes.c_size_t),
+            ]
+            kernel32.GetProcessAffinityMask.restype = ctypes.c_int
+            proc_mask = ctypes.c_size_t(0)
+            sys_mask = ctypes.c_size_t(0)
+            ok = kernel32.GetProcessAffinityMask(
+                kernel32.GetCurrentProcess(),
+                ctypes.byref(proc_mask),
+                ctypes.byref(sys_mask),
+            )
+            if ok:
+                n = int(proc_mask.value).bit_count()
+                if n > 0:
+                    return int(n)
+        except Exception:
+            pass
+    return max(1, int(os.cpu_count() or 1))
 
 
 # ---------------------------------------------------------------------------
@@ -498,6 +544,9 @@ class BatchedOSNetExtractor:
             （CUDA -> DirectML -> CPU，CPU 永远作为最后回退，避免
             onnxruntime 每次 warning）。
         batch_size: 分块大小（默认 64）。
+        cpu_threads: CPU EP 的 intra_op 线程数（默认 None 取
+            ``available_cpu_count()`` 进程实际可用亲和核数；inter_op 恒为 1，
+            避免在绑核受限环境下 ORT 默认 24 线程自旋阻塞）。
     """
 
     def __init__(
@@ -505,11 +554,19 @@ class BatchedOSNetExtractor:
         model_path: str | Path = "models/osnet_x0_25_256x128_msmt17.onnx",
         providers: "Sequence[str] | None" = None,
         batch_size: int = 64,
+        cpu_threads: int | None = None,
     ) -> None:
         import onnxruntime as ort
 
         self.model_path = str(model_path)
         self.batch_size = max(1, int(batch_size))
+        if cpu_threads is None:
+            self.cpu_threads = int(available_cpu_count())
+        else:
+            ct = int(cpu_threads)
+            if ct <= 0:
+                raise ValueError(f"cpu_threads 必须为正整数，实际 {cpu_threads!r}")
+            self.cpu_threads = ct
         if providers is None:
             available = set(ort.get_available_providers())
             preference = (
@@ -523,7 +580,12 @@ class BatchedOSNetExtractor:
             if not providers:
                 providers = ["CPUExecutionProvider"]
         self.providers = list(providers)
-        self._session = ort.InferenceSession(self.model_path, providers=self.providers)
+        so = ort.SessionOptions()
+        so.intra_op_num_threads = self.cpu_threads
+        so.inter_op_num_threads = 1
+        self._session = ort.InferenceSession(
+            self.model_path, sess_options=so, providers=self.providers
+        )
         self._input_name = self._session.get_inputs()[0].name
         out_shape = self._session.get_outputs()[0].shape
         self.output_dim = int(out_shape[-1]) if isinstance(out_shape[-1], int) else 512

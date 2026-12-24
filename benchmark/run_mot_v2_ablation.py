@@ -2,7 +2,7 @@
 """并行消融与统一排行运行器（MOT V2 研发漏斗阶段 1/2 工具）。
 
 支持在同一协议（full / half_dev / half_val）与同一检测/特征缓存下，并行运行多组
-`mot_v2_proto` 或 `legacy_vdp` 参数配置，并合并已由外部子进程写入的 tracker 结果
+`mot_v2_proto`、`consensus_mot` 或 `legacy_vdp` 参数配置，并合并已由外部子进程写入的 tracker 结果
 （--external-results <tag_dir_parent>），统一用 TrackEval COMBINED 口径排名。
 
 因果切片说明：half_dev 只依赖第 1..H 帧，因此 half_dev 仅运行前 H 帧与运行全序列后
@@ -78,6 +78,17 @@ def _run_one_config(job: tuple[str, str, dict]) -> tuple[str, float, int]:
         if tracker_type == "mot_v2_proto":
             from benchmark.mot_v2_proto import MotV2Config, MotV2Prototype
             trk = MotV2Prototype(MotV2Config(**params), meta.im_width, meta.im_height)
+        elif tracker_type == "consensus_mot":
+            from benchmark.mot_v2_proto.consensus_tracker import (
+                ConsensusMotConfig,
+                ConsensusMotTracker,
+            )
+            trk = ConsensusMotTracker(
+                ConsensusMotConfig(**params),
+                meta.im_width,
+                meta.im_height,
+                fps=meta.frame_rate,
+            )
         elif tracker_type == "legacy_vdp":
             trk = LegacyVDPAdapter(im_width=meta.im_width, im_height=meta.im_height, **params)
         else:

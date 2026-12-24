@@ -237,6 +237,48 @@ class TestBatchedOSNetExtractor:
         # 本机 osnet onnx 输入 batch 维固定为 1，回退后标志位应记录该事实
         assert extractor.batched_runtime is False
 
+    def test_cpu_threads_session_options_and_validation(self, monkeypatch):
+        """cpu_threads 默认取进程亲和核数并写入 ORT SessionOptions；非正数拒绝。"""
+        from types import SimpleNamespace
+        ort = pytest.importorskip("onnxruntime")
+        captured = []
+
+        class _FakeSession:
+            def __init__(self, model_path, sess_options=None, providers=None):
+                captured.append((model_path, sess_options, list(providers or [])))
+
+            def get_inputs(self):
+                return [SimpleNamespace(name="input")]
+
+            def get_outputs(self):
+                return [SimpleNamespace(shape=[None, 512])]
+
+        monkeypatch.setattr(ort, "InferenceSession", _FakeSession)
+        monkeypatch.setattr(mf, "available_cpu_count", lambda: 3)
+
+        ext_auto = mf.BatchedOSNetExtractor(model_path="dummy.onnx", providers=["CPUExecutionProvider"])
+        assert ext_auto.cpu_threads == 3
+        assert captured[-1][1] is not None
+        assert captured[-1][1].intra_op_num_threads == 3
+        assert captured[-1][1].inter_op_num_threads == 1
+
+        ext_explicit = mf.BatchedOSNetExtractor(
+            model_path="dummy.onnx", providers=["CPUExecutionProvider"], cpu_threads=5
+        )
+        assert ext_explicit.cpu_threads == 5
+        assert captured[-1][1].intra_op_num_threads == 5
+
+        with pytest.raises(ValueError, match="cpu_threads"):
+            mf.BatchedOSNetExtractor(model_path="dummy.onnx", cpu_threads=0)
+        with pytest.raises(ValueError, match="cpu_threads"):
+            mf.BatchedOSNetExtractor(model_path="dummy.onnx", cpu_threads=-2)
+
+    def test_available_cpu_count_positive_and_affinity_aware(self):
+        import os
+        n = mf.available_cpu_count()
+        assert isinstance(n, int) and n >= 1
+        assert n <= (os.cpu_count() or n)
+
 
 # ---------------------------------------------------------------------------
 # GMC（纯合成几何平移，锁定方向符号）

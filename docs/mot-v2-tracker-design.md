@@ -1,9 +1,9 @@
 # MotCore-V2 多目标跟踪内核重构与开源标杆超越计划
 
-> **版本**：0.1.0（2026-12-23）
-> **范围**：`docs/mot-v2-tracker-design.md`、`benchmark/mot_v2_types.py`、后续新增的离线评测/特征缓存/外部基线沙箱/原型模块（本阶段不改动 `ai/tracker.py` 与 `rust/omintrack` 默认行为）
-> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main）
-> **交接说明**：当前处于暂停交接状态，完整进展、基线分数、缓存现状与下一步精确命令见 **[mot-v2-tracker-handoff](mot-v2-tracker-handoff.md)**。
+> **版本**：0.2.0（2026-12-24）
+> **范围**：`docs/mot-v2-tracker-design.md`、`benchmark/mot_v2_types.py`、`benchmark/mot_v2_cache.py`、`benchmark/build_mot_v2_caches.py`、`benchmark/run_mot_v2_ablation.py`、`benchmark/run_mot_v2_official_grid.py`、`benchmark/mot_v2_proto/`（含 `consensus_tracker.py`）及配套测试（阶段 0~2 沙箱阶段不改动 `ai/tracker.py`、`ai/tracker_backend.py` 与 `rust/omintrack` 默认行为）
+> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；P0 与 P1 的 dev 消融、MOT17 `half_val` 预注册盲测已完成——盲测未过 P3 门，**未进入 `ai/`/`rust/` 产品落地**；MOT20 缓存收尾与预注册 MOT20 盲测推进中）
+> **交接说明**：2026-12-23 暂停交接时的历史背景、外部沙箱位置与踩坑备忘见 [mot-v2-tracker-handoff](mot-v2-tracker-handoff.md)（2026-12-24 续作结果持续回填该文件）；最新字段/缓存/评测契约与实测分数以本文档为准。
 
 
 ## 1. 目标与背景
@@ -69,7 +69,12 @@ MOTChallenge 已于 2026-04-16 关闭提交并冻结归档，MOT17/MOT20 test GT
 - `meta.json`：
   - `schema_version`（=1）、`dataset`（`mot17`/`mot20`/`dancetrack`）、`split`（`train`/`val`）、`det_key`、
   - `det_description`、`has_p3`（bool）、`p3_dim`（int，默认 64）、`has_reid`（bool）、`reid_dim`（int，默认 512）、`has_gmc`（bool）、
-  - `created_at`（ISO8601）、`sequences`（排序后的序列名列表）、`seq_meta`（`{seq_name: {im_width, im_height, seq_length, frame_rate}}`）、`source_fingerprints`（dict，记录来源文件大小/mtime/sha 摘要等可审计信息）。
+  - `created_at`（ISO8601）、`sequences`（排序后的序列名列表）、`seq_meta`（`{seq_name: {im_width, im_height, seq_length, frame_rate}}`）、`source_fingerprints`（dict，记录来源可审计信息）。
+- **缓存构建指纹与断点写入契约（0.2.0 修订）**：
+  - 新构建的 `source_fingerprints[seq]` 统一含 `feature_imgsz`（P3 特征提取所用 YOLO 前向分辨率）、`feature_model`、`seqinfo`、`seqLength_full`、`partial_max_frames`、`osnet_min_conf`、`p3_centering`；`private` 额外记录 `det_conf`/`det_nms_iou`（数值），`public` 两项为 `null`（public 框原样来自 `det/det.txt`，不经私有 `conf/iou` 过滤，但 P3 特征从共享 `feature_imgsz` 前向图 ROIAlign 提取）。
+  - 历史缓存（2026-12-23 及更早构建，含 MOT20 `MOT20-01`）的 `source_fingerprints` 可能没有 `feature_imgsz`；MOT20 `public-frcnn` 与 `yolo26s_i1600_c03` 的 `MOT20-01` 已核对构建脚本与目录时间戳均出自同一次 `--imgsz 1600` 运行。
+  - **断点续跑只写 `need=True` 的目标**：`pending_write_targets` 过滤后，已完成（`need=False`）目标的 `detections.npz` 与 `gmc.npz` 绝不重写（防止覆盖写时以 `gmc=None` 清掉已有 `gmc.npz`）。`meta.json` 的 `has_gmc` 必须等于 `sequences` 中**所有序列目录均存在 `gmc.npz`**，禁止粘滞的 `old_flag or current_flag`。
+- **特征构建线程契约（0.2.0 新增）**：`BatchedOSNetExtractor` 的 ORT `SessionOptions` 必须显式设置 `intra_op_num_threads`（`cpu_threads` 参数非 `None` 时取该正整数并校验 `>0`；默认 `None` 取 `available_cpu_count()` 进程亲和性可用逻辑核数）与 `inter_op_num_threads=1`，禁止把 `0`（物理机默认线程池）直接用于绑核受限进程。`build_mot_v2_caches.py` 启动时同时调用 `torch.set_num_threads(available_cpu_count())`，并暴露 CLI `--osnet-threads` 显式覆盖。
 - `<seq_name>/detections.npz`：
   - `xyxy`：`float32 (N_total, 4)`（全部帧拼接）；
   - `conf`：`float32 (N_total,)`；
@@ -97,7 +102,7 @@ MOTChallenge 已于 2026-04-16 关闭提交并冻结归档，MOT17/MOT20 test GT
    - `mot17_train_frcnn_half_dev` / `mot17_train_frcnn_half_val`（7 个 FRCNN 序列各自前半/后半）；
    - `mot20_train_full` / `mot20_train_half_dev` / `mot20_train_half_val`（MOT20 train 下载就位后按 `seqinfo.ini` 自动解析序列集合填入，不硬猜序列编号）；
    - `dancetrack_val_full`（25 条 val 全量，仅作泛化验收，不在上面调参）。
-5. **防过拟合**：超参数搜索只允许在 `*_half_dev` 或 `mot17_train_frcnn_half_dev` 上进行；`half_val`、`mot20_*`、`dancetrack_val_full` 只作验收。所有对比表必须同时报告 HOTA/AssA/DetA/IDF1/MOTA/IDSW。
+5. **防过拟合（0.2.0 收紧并澄清）**：MotCore-V2 超越计划的**选参/调参只允许在 `mot17_train_frcnn_half_dev`**（`mode=half_dev`、MOT17 `train` 7 条 FRCNN 前半段）上进行；`half_val`、全部 MOT20 划分（含 `mot20_train_half_dev`）、`dancetrack_val_full` 与 `full` 序列一律只作一次性盲测/泛化验收。注意 `mot_v2_protocols.json` 中 `mot20_train_half_dev.tuning_allowed=true` 是早期通用 schema 元数据（代码仅校验其为 bool，不强制执行），本计划执行层明确不依据 MOT20 调整任何超参；交接文档 §1.1 曾写“只有 `mot17_train_frcnn_half_dev` 的 `tuning_allowed=true`”与 JSON 实际值不符，以此处执行纪律为准。盲测验收时对手的参数也必须是在 `half_dev` 上锁定的同一组全局参数（严禁在 `half_val` 上给对手二次调参），且 `external_results` 必须指向未裁切的 `external_full` 全序列输出（`half_val` 依赖第 1 帧起的连续状态，不能把已裁成 `half_dev` 的输出行二次过滤）。所有对比表必须同时报告 HOTA/AssA/DetA/IDF1/MOTA/IDSW。
 
 ### 3.4 MotV2Prototype 配置字段契约
 
@@ -116,11 +121,27 @@ MOTChallenge 已于 2026-04-16 关闭提交并冻结归档，MOT17/MOT20 test GT
 
 补充说明（阶段 2 原型演进）：
 - `MotV2Config` 新增可选字段（不改变上述原有字段默认值）：`app_fusion_mode`（`"blend"` 默认 / `"botsort_min"` / `"hybrid"`）、`app_prox_iou_min`（0.05）、`lost_app_cost_scale`（1.0）、`pass1_iou_floor`（0.1）。`appear_thresh` 已接线为外观余弦相似度触发下限；`defer_ambiguous` 已修正为延后框下一帧正常匹配/出生而不丢弃候选。
-- 共识关联原型位于 `benchmark/mot_v2_proto/consensus_tracker.py`（`ConsensusMotConfig` / `ConsensusMotTracker`），交接时测试尚有两处断言待修正，详细状态与修复说明见 [mot-v2-tracker-handoff](mot-v2-tracker-handoff.md) §5 与 §6-P0。运行 `run_mot_v2_official_baselines.py` 可一键复现官方面板基线。
+- 共识关联原型位于 `benchmark/mot_v2_proto/consensus_tracker.py`（`ConsensusMotConfig` / `ConsensusMotTracker`），两处错误测试断言已于 2026-12-24 修正（出生当帧 `history_count=1, misses=0, state='new'` 不输出、次帧空帧才触发 `strict_new_removal`；共识剥离阈值只降不升），`tests/test_mot_v2_consensus.py` 全部通过。
+
+#### 3.4.1 `ConsensusMotConfig` / `ConsensusMotTracker` 字段与行为契约（0.2.0 固化）
+
+构造函数：`ConsensusMotTracker(config=None, im_width=None, im_height=None, fps=30.0)`，实现 `reset()` 与 `update(dets, *, gmc=None, dt=1.0) -> list[(track_id, xyxy float32, score)]`。`benchmark/mot_v2_proto/__init__.py` 同时导出 `ConsensusMotConfig` 与 `ConsensusMotTracker`；`run_mot_v2_ablation.py` 的 `tracker_type="consensus_mot"` 按 `ConsensusMotTracker(ConsensusMotConfig(**params), meta.im_width, meta.im_height, fps=meta.frame_rate)` 构造，并在 `half_dev` 模式只喂第 `1..H` 帧（因果切片等价），`half_val`/`full` 从第 1 帧连续跑到第 L 帧后再裁切。
+
+| 分组 | 字段与默认值 | 精确契约 |
+|---|---|---|
+| 运动与滤波 | `vel_tau_sec=5.0, q_pos_ratio=0.05, q_vel_ratio=0.00625, r_pos_ratio=0.05, r_size_ratio=0.05, nsa_conf_enabled=False, use_maha_gate=False, maha_gate=13.277` | 内部 `ScaleDampedKalman` 时间常数按 `vel_tau_sec*fps` 帧传入；`nsa_conf_enabled=True` 时以检测置信度缩放观测噪声；`w_maha>0` 或 `use_maha_gate=True` 才计算马氏距离 |
+| 检测分流与寿命 | `track_high_thresh=0.6, track_low_thresh=0.1, birth_conf_thresh=0.7, track_buffer=60, min_track_len=3, strict_new_removal=True, max_output_misses=0` | 高分池为 `conf >= track_high_thresh`，低分池为 `track_low_thresh <= conf < track_high_thresh`；新生轨只从高分池且 `conf >= birth_conf_thresh` 出生（有效出生下限为 `max(track_high_thresh, birth_conf_thresh)`）；`history_count` 为累计匹配次数（含出生），`history_count >= min_track_len` 即永久成熟；未匹配轨在统一收尾处恰好 `misses += 1` 一次，未成熟轨 `strict_new_removal=True` 时次帧未匹配即删除；丢失轨 `misses > track_buffer` 删除；只输出 `state == "tracked" and misses <= max_output_misses` |
+| 关联引擎 | `assoc_mode="consensus_peel", init_match_thr=0.70, reduce_step=0.05` | `consensus_peel` 与 `hungarian` 共用 `_build_cost` 的同一 `cost, gate`。`hungarian`：`linear_sum_assignment` 后过滤 `gate and cost <= init_match_thr`，忽略 `reduce_step`。`consensus_peel`：`_consensus_peel` 每轮接受互为 `argmin` 且 `gate` 为真、`cost < thr` 的对（`np.argmin` 并列取索引最小，确定性），移除成交行列后 `thr -= reduce_step`（`reduce_step == 0` 保持固定阈值继续剥到无新对） |
+| 代价权重与门 | `w_iou=0.5, w_app=0.5, w_conf=0.1, w_angle=0.0, w_maha=0.0, normalize_cost_weights=True, hmiou_strength=1.0, iou_min_gate=0.1, angle_dt=3` | 几何 `d_geo = 1 - iou*((1-hmiou_strength) + hmiou_strength*h_ratio)`（`hmiou_strength=0` 为纯 2D IoU）；外观 `d_app = clip(1-sim,0,1)`；置信趋势 `d_conf`；角度 `d_angle`；马氏 `d_maha = min(m2/maha_gate,1)`。`normalize_cost_weights=True` 按每对有效线索权重和归一化，缺外观对自动回退纯几何量纲；硬门 `iou >= max(iou_min_gate, extra_iou_floor)` 及可选马氏门（`m2 <= maha_gate or iou >= 0.5` 豁免）；无效边 `cost=1, gate=False` |
+| 低分模式 | `low_conf_mode="mixed_penalty", penalty_low=0.2, second_iou_min=0.5, no_app_on_low=True` | **`penalty_low` 只在 `mixed_penalty` 生效**（成熟轨含 `tracked`+`lost`，高低分合并匹配，低分列加罚）；**`second_iou_min` 只在 `two_stage` 的 Pass B 生效**（Pass A 成熟轨×高分不罚低分；Pass B 上一帧 `misses==0` 的未匹配成熟轨×低分，IoU 下限 `second_iou_min`）。做 `penalty_low` 或 `second_iou_min` 消融时必须与对应模式配对，脱离模式的配置是恒等空操作 |
+| 外观与多原型库 | `appearance_source="reid"`（`none/p3/reid/auto`）、`proto_bank_size=4, proto_ema_base=0.95, proto_lr_scale=4.0, proto_merge_sim=0.85, proto_age_decay=0.995, app_update_min_conf=0.2, app_update_max_ioa=0.35, app_update_on_low=False` | 每轨 `_ProtoBank` 保持单位 L2 原型；余弦 `>= proto_merge_sim` 时按 `lr=clip(lr_scale*(1-ema_base)*conf, 0.005, 0.5)` EMA 合并，否则库未满新增、库满替换最久未更新槽位；写入门为 `conf >= app_update_min_conf` 且与更高分检测的最大 IoA `<= app_update_max_ioa`（低分写入另受 `app_update_on_low` 控制）；匹配相似度带 `age_decay` 时间衰减，TAI 豁免用不衰减的 `raw_max_sim_vec` |
+| 出生 TAI 与恢复 | `tai_enabled=True, tai_iou_thresh=0.55, tai_app_exempt_sim=0.45, tai_active_only=False, ocr_enabled=False, ocr_iou_thresh=0.3, oru_enabled=False, gmc_enabled=True` | TAI 在 `_apply_matches` 之后按 `(-conf, det_idx)` 顺序处理剩余高分候选：候选与池内轨 `IoU >= tai_iou_thresh` 默认拦截出生，除非候选特征有效且与**每个**重叠轨的 `raw_max_sim` 都 `< tai_app_exempt_sim`（任一重叠轨无外观库则不可豁免；`tai_app_exempt_sim=0.0` 永不豁免 = 纯 IoU TAI）。`tai_active_only=False`（默认，向后兼容）池为全部 `self.tracks`（含 `lost` 轨的预测框）；`tai_active_only=True` 池为 **`misses == 0 and state in ("tracked","new")`**（含循环内刚追加的新生轨，因此候选间 NMS 仍生效），精确排除 `lost` 轨与 `strict_new_removal=False` 下未匹配新生轨的预测鬼影框——对应官方 TrackTrack `init_tracks` 只取 `TrackState.Tracked or New` 的真实实现（官方 `track_aware_nms` 同时排除 `Lost`，并做候选间 NMS）。`ocr_enabled` 在主关联后对已丢失成熟轨按 `last_obs` IoU 贪心恢复；`oru_enabled` 对 `misses>0` 匹配轨恢复快照重放预测/虚拟观测插值；`gmc_enabled` 且传入 `M` 时先变换 KF 与观测历史 |
+| 确定性与测试锁定 | 全模块无随机源，所有排序/并列按索引或 `track_id` 升序 | `tests/test_mot_v2_consensus.py` 用 `EXPECTED_CONFIG_FIELDS` 锁定上述默认值；`tai_active_only=False` 的默认轨迹与扩展前 SHA-256 逐字节一致（跨进程池验证）；新增 `tai_active_only` 专项测试覆盖 `lost` 鬼影忽略、`misses>=1` 的 `new` 鬼影忽略、活跃轨/新生轨 NMS 保留与外观豁免放行/拦截 |
 
 ## 4. 维护指南
 
-- 阶段 0~2 不改 `ai/tracker.py`、`ai/tracker_backend.py`、`rust/` 与任何既有 golden 文件；新增测试放在新文件 `tests/test_mot_v2_*.py`，且不依赖 GPU 或 `G:\基准测试` 才能通过（外部数据相关测试用 `skipif` 跳过）。
+- 阶段 0~2 不改 `ai/tracker.py`、`ai/tracker_backend.py`、`rust/` 与任何既有 golden 文件；MotCore-V2 测试放 `tests/test_mot_v2_*.py`，纯合成测试不依赖 GPU 或 `G:\基准测试` 即可通过（依赖真实模型/GPU 的用例必须 `skipif` 或在 CPU 可跑），GUI/Qt 生命周期测试放在既有对应测试文件（Qt 会话隔离契约见 [qt-animation-lifecycle-safety](qt-animation-lifecycle-safety.md)）。
+- 外部官方基线参数网格用 `benchmark/run_mot_v2_official_grid.py --spec <json> [--resume]`：只通过 `ThreadPoolExecutor` + `subprocess.run` 调 `G:\基准测试\_external_trackers\runner\run_external*.py` 白名单 adapter，主进程顺序调一次 `run_trackeval_for_tags`；`reuse` 目录只读、`resume=True` 仅当 `mot_v2_job_spec.json` 参数精确相等且全序列输出齐全才跳过；输出 `leaderboard.md/csv`（按 HOTA 排序展示，但选参纪律按 §3.3 综合 HOTA/AssA/DetA/IDF1/MOTA/IDSW）与五维 `pareto_summary.json`。
 - 外部开源仓库 clone 与独立 venv 一律放在 `G:\基准测试\_external_trackers\` 或 `G:\基准测试\_venvs\`，严禁放进本仓库工作区。
 - 运行大任务（下载、全量特征提取、全量基线评测）由主会话统一调度并轮询日志，子代理只做小规模 smoke 验证，避免多进程同时写同一缓存目录。
 - 后续合并前按 §17 更新本文件状态头（已合入 main + PR/commit）、补齐契约修订记录并同步 `PROJECT_BIBLE.md`（§11.2、§16 等对应位置）。
@@ -177,3 +198,319 @@ MOTChallenge 已于 2026-04-16 关闭提交并冻结归档，MOT17/MOT20 test GT
 2. **互为最优共识剥离（Mutual-Best Peeling）是 TrackTrack 的核心机制**：官方 `iterative_assignment` 实际未使用匈牙利（`linear_assignment` 注释掉），而是反复查找双方互为 `argmin` 且 `cost < thr` 的配对，成交后移除行列、阈值按 `reduce_step=0.05` 递减继续撮合，避免匈牙利在争抢场景强行配对妥协对。我们的 `ConsensusMotTracker` 将其作为可切换的 `assoc_mode="consensus_peel"`（与 `"hungarian"` 共用同一代价矩阵做受控对照），并叠加自主的多原型置信度外观与外观豁免 TAI。
 3. **GMC 在运动机位序列收益巨大**：缓存 `gmc.npz` 统计表明 MOT17 `05/10/11/13` 为强相机运动序列（非单位阵比例 87%~99%，平均平移 5~13px/帧），`02/04/09` 基本静止（单位阵比例 >76%）。原型开 GMC 后在 `MOT17-05` 比 ByteTrack +5.06 HOTA、`10` +3.36。GMC 必须默认纳入候选对比并公平提供给对手。
 4. **P3 原生特征在 COCO YOLO26s 上身份判别力弱于 OSNet**（§5.2 实测），故第一阶段主打 OSNet 外观缓存（口径 A 下各 tracker 共享同一向量），P3 作为后续轻量辅助线索另测。
+
+
+---
+
+## 6. P0 收尾、原生崩溃根因证伪与工程契约修复（2026-12-24）
+
+### 6.1 共识原型测试修正与并行消融接入（P0.1 / P0.2）
+
+- `tests/test_mot_v2_consensus.py` 两处错误期望已修正并全绿：
+  1. `test_single_frame_noise_removed_strict`：出生当帧噪声轨符合契约留在 `self.tracks`（`history_count=1, misses=0, state='new'`，`state != 'tracked'` 所以**不输出**，`noise_out == []`），补跑一帧空帧后才触发 `strict_new_removal` 删除，成熟轨则保留且 `misses=1`。
+  2. `test_consensus_peel_vs_hungarian`：原矩阵 `[[0.55,0.90],[0.90,0.50]]` 在 `init_thr=0.6` 下两对都互为最优且 `<0.6`，第一轮本就应成交两对；交接建议的 `0.68` 矩阵在 `reduce_step=0.05` 下也过不了第二轮 `0.55` 阈值。现改为显式验证：阈值只降不升时超阈值对恒拒（`cost3` 在 `reduce_step ∈ {0.2, 0.05, 0.0}` 下结果恒为 `{(0,0)}`），并用 `cost4` 精确锁定“第一轮成交 `(0,1)`、第二轮成为互为最优 `(1,0)`，大步长 `0.2` 拒 / 固定阈值 `0.0` 收”的轮次行为。
+- `benchmark/mot_v2_proto/__init__.py` 导出 `ConsensusMotConfig, ConsensusMotTracker`（`__all__` 同步）；`benchmark/run_mot_v2_ablation.py` 新增 `tracker_type == "consensus_mot"` 分支（按 `meta.im_width/im_height/frame_rate` 透传构造），并新增合成间谍 tracker 分发单元测试与未知类型白名单拒绝断言。
+
+### 6.2 全套件 `0xC0000005` 原生崩溃核查（P0.5，推翻“纯 GC 时机”猜测）
+
+完整契约、实验矩阵与维护指南见 [qt-animation-lifecycle-safety](qt-animation-lifecycle-safety.md)（1.0.0），本节只记结论：
+
+1. **交接的“纯循环 GC 时机改变”判断被反证实验否定**：注入 `gc.disable()` 插件后，原崩溃组合仍 100% 复现 `0xC0000005`（退出码 `-1073741819`）；排除 GPU/torch 文件仍崩。
+2. **两个真实根因**：
+   - `test_squircle.py` 的 `module` 级 `QGuiApplication` 不查 `.instance()` 且在模块结束于会话中途析构（前面 `test_mot_v2_bench_infra.py` 进程内导入 trackeval/scipy/OpenBLAS 改变了原生堆布局后，Qt offscreen 插件析构路径访问非法指针）；
+   - 修复会话中途析构后，又暴露出 `gui/animations.py` 真实的生产级生命周期缺陷：动画 `finished` / `singleShot` / `valueChanged` 闭包在父窗口 `deleteLater()` 后触碰已析构的 C++ `effect/widget/anim`（PyQt6 槽内未捕获异常会转为 `0xC0000409` fastfail，析构中途解引用则直接 `0xC0000005` 访问冲突）。
+3. **修复（均含测试）**：`gui/animations.py` 统一 `sip.isdeleted` 存活守卫（存活路径行为不变）；`tests/conftest.py` 新增 session 级 `_shared_qapp`（完整 `QApplication`、全局保活到解释器退出），`test_squircle.py` 与 `test_sidebar_options_animation.py` 的 `qapp` 委托复用；`sidebar` 的 `window` teardown 在本模块内同步冲刷 `DeferredDelete`。
+4. **全套件实测**：P0.5 初次修复验证时为 `2206 passed, 2 skipped`；补入 `tai_active_only` 与 ORT 线程契约用例后的**全套件最终复跑**为标准命令 `venv\Scripts\python.exe -m pytest tests/ -q` 实测 **`2210 passed, 2 skipped in 74.52s`，EXIT=0**，零原生访问冲突。跟踪器专项 `pytest tests/test_tracker_rust_equivalence.py tests/test_tracker_snapshot.py` 显式单跑 **`32 passed in 1.65s`**（`ai/tracker.py`、`ai/tracker_backend.py`、`rust/` 与全部 golden 未改动）。注意不要在父 pytest 上加孤立 `-X utf8`：`test_visioncore_e2e_evidence.py` 用 `subprocess.run(text=True)` 按父 locale 解码子进程输出，父加 `-X utf8` 而 venv `sys.executable` 子进程不继承该 flag 时会导致 GBK 中文输出被按 UTF-8 解码失败（与跟踪器无关）。
+
+### 6.3 缓存断点写入保护与 ORT/torch 亲和线程修复（P0.3 工程加固）
+
+- **断点重写 bug 修复**：原 `build_mot_v2_caches.py` 在部分目标 `need=False` 时仍调用 `save_sequence_cache(..., gmc=None)` 覆盖写，会删除已完成缓存的 `gmc.npz` 并留下粘滞的 `has_gmc=True`。现抽出纯函数 `pending_write_targets` 只写 `need=True` 目标，`has_gmc` 按 `sequences` 全部序列 `gmc.npz` 实际存在计算，并给指纹补 `feature_imgsz`/`feature_model`/`det_conf`/`det_nms_iou`（public 后两者为 `null`，表示原始 `det.txt` 未按私有 conf 过滤）。实测中该修复真实拦截了一次“仅 public `MOT20-01` 目标缺 `gmc.npz` 而 private 已完整”的局部补建：private `MOT20-01/detections.npz` 保持原始 mtime 未被重写。
+- **ORT CPU EP 线程超订根因与修复**：`BatchedOSNetExtractor` 原先不传 `SessionOptions`，ONNX Runtime 按物理机 `os.cpu_count()=24` 创建 intra-op 线程池；当进程用亲和性限制在 2 个逻辑核时，24 线程自旋争用导致严重退化——实测在 2 物理核绑核上默认 `intra_op=0` 跑 35 个 batch32 超过 **150 秒仍未完成**，而 `intra_op=1` 为 **387 crops/s**、`intra_op=2` 达 **738 crops/s**（超订到 4 线程反而降到 243 crops/s）。修复：
+  - 新增纯 stdlib `available_cpu_count()`（Windows `GetProcessAffinityMask` / POSIX `sched_getaffinity`），`BatchedOSNetExtractor` 新增 `cpu_threads`（默认 `None` = `available_cpu_count()`），SessionOptions 固定 `intra_op_num_threads=cpu_threads, inter_op_num_threads=1`，非正数 `cpu_threads` 抛 `ValueError`；
+  - `build_mot_v2_caches.py` 启动时执行 `torch.set_num_threads(available_cpu_count())` 并支持 `--osnet-threads` 覆盖与启动日志回显（`cpu_threads` / `torch_threads`），测试锁定 SessionOptions 与异常契约。
+
+---
+
+## 7. 官方对手扩展网格与 A2 高分辨率检测真相（P0.4，全部 half_dev）
+
+为支持大规模对手参数搜索而无需依赖 `%TEMP%` 一次性脚本，新增仓库内工具 `benchmark/run_mot_v2_official_grid.py`（契约见 §4 与模块 docstring）：外部官方代码只通过 `ThreadPoolExecutor` + `subprocess.run` 调仓库外 runner，支持参数精确匹配的 `resume`、`reuse` 既有全序列输出（只读复用并在同一 GT 切分下统一重新跑 TrackEval，绝不混用旧指标文件）与五维 Pareto 非支配集计算；提供纯 mock 单元测试覆盖校验、命令构造、断点/复用、`half_val` 帧号平移和 Pareto。
+
+### 7.1 A2 原始检测“置信度-召回”天花板诊断（解释 A2 默认 HOTA 反低于 A1）
+
+用正式 `run_trackeval_for_tags`（含 TrackEval 类别/ignore/IOU 预处理）把 A1 `public-frcnn` 与 A2 `yolo26s_i1440_c03` 的原始检测框按不同 `conf` 阈值截断（每框独立 track_id，因此只读取**与 ID 无关**的检测召回/精度与 `CLR_TP/FN/FP`；HOTA/AssA 在该构造下无意义故不报告）：
+
+| tag | DetRe | DetPr | CLR_TP | CLR_FN | CLR_FP | dets/frame |
+|---|---|---|---|---|---|---|
+| a1pub_conf10 | 49.93 | 85.03 | 32119 | 26136 | 2089 | 12.9 |
+| a1pub_conf20 | 49.50 | 85.92 | 31845 | 26410 | 1712 | 12.6 |
+| a1pub_conf30 | 49.23 | 86.50 | 31667 | 26588 | 1488 | 12.5 |
+| a1pub_conf40 | 49.00 | 86.99 | 31519 | 26736 | 1298 | 12.4 |
+| a1pub_conf50 | 48.76 | 87.38 | 31362 | 26893 | 1146 | 12.2 |
+| a1pub_conf60 | 48.54 | 87.75 | 31212 | 27043 | 1011 | 12.1 |
+| a1pub_conf70 | 48.29 | 88.16 | 31042 | 27213 | 868 | 12.0 |
+| a2y26_conf10 | 59.59 | 54.25 | 39999 | 18256 | 23981 | 24.1 |
+| a2y26_conf20 | 55.22 | 65.45 | 37343 | 20912 | 11803 | 18.5 |
+| a2y26_conf30 | 51.70 | 71.75 | 35041 | 23214 | 6939 | 15.8 |
+| a2y26_conf40 | 48.08 | 75.80 | 32562 | 25693 | 4389 | 13.9 |
+| a2y26_conf50 | 43.99 | 78.41 | 29666 | 28589 | 3018 | 12.3 |
+| a2y26_conf60 | 39.07 | 80.57 | 26196 | 32059 | 2053 | 10.6 |
+| a2y26_conf70 | 32.42 | 82.85 | 21523 | 36732 | 1274 | 8.6 |
+
+**关键结论**：
+- A2 私有高分辨率检测的真实召回潜力远大于 A1（`conf>=0.1` 时多匹配 **+7,880** 个真阳性：39,999 对 32,119，`DetRe` 59.59 对 49.93）；
+- 但 YOLO26s 置信度标定比 FRCNN 低得多：沿用 FRCNN 官方默认阈值（`det_thr=0.6, init_thr=0.7` 或 `track_high=0.6, new=0.7`）会把 A2 召回直接砍到 **39.07%**（0.7 处更只剩 **32.42%**）——这就是 A2 未调参官方面板 `HOTA`（50.50）反而低于 A1（53.96）的原因（瓶颈是阈值错配丢真框，而非分辨率没用）。任何在 A2 上的公平对比都必须给对手也做全局阈值校准。
+
+### 7.2 战场 A2（`yolo26s_i1440_c03`）官方面板与全局调优最强对手标尺
+
+**未调参官方面板（5 配置，`half_dev`）**——目录 `G:\基准测试\_mot_v2_runs\baselines_yolo26s_i1440_half_dev`：
+
+| 配置 | HOTA | AssA | DetA | IDF1 | MOTA | IDSW | Frag |
+|---|---|---|---|---|---|---|---|
+| `tracktrack_official_osnet` | 50.50 | 62.72 | 40.87 | 59.24 | 44.16 | 79 | 397 |
+| `botsort_official_cachegmc_osnet` | 49.61 | 60.77 | 40.74 | 58.40 | 45.15 | 117 | 376 |
+| `botsort_official_motion` | 47.71 | 57.15 | 40.11 | 55.53 | 44.27 | 206 | 387 |
+| `bytetrack_official` | 47.26 | 57.15 | 39.36 | 55.50 | 43.83 | 126 | 372 |
+| `ocsort_official` | 47.17 | 54.16 | 41.43 | 55.21 | 45.79 | 286 | 861 |
+
+**全局参数调优网格（69 个新配置 + 复用上述 5 个全序列输出 = 74 标签统一 TrackEval，`half_dev`）**——目录 `G:\基准测试\_mot_v2_runs\official_a2_yolo26s_i1440_tuning_half_dev`（完整 `leaderboard.md` / `grid_spec.json` / `pareto_summary.json` 均已落盘）：
+
+| 配置 | HOTA | AssA | DetA | IDF1 | MOTA | IDSW | Frag |
+|---|---|---|---|---|---|---|---|
+| `a2tt_d40_i45` | 52.49 | 59.22 | 47.05 | 63.38 | 48.59 | 187 | 691 |
+| `a2tt_d40_i50` | 52.42 | 59.50 | 46.67 | 63.15 | 48.41 | 181 | 655 |
+| `a2tt_d025_i035_m06` | 52.33 | 59.70 | 46.40 | 63.33 | 45.76 | 236 | 804 |
+| `a2bo_h40_n45` | 52.12 | 59.07 | 46.41 | 62.81 | 49.71 | 314 | 663 |
+| `a2tt_d35_i45` | 52.02 | 58.27 | 46.98 | 62.30 | 48.12 | 209 | 691 |
+| `a2bo_h40_n50` | 52.02 | 59.21 | 46.09 | 62.57 | 49.78 | 266 | 604 |
+| `a2bo_h030_n040_m09` | 52.00 | 58.94 | 46.38 | 63.16 | 48.05 | 316 | 738 |
+| `a2tt_d50_i60` | 52.00 | 60.44 | 45.12 | 62.77 | 47.98 | 149 | 516 |
+| `a2tt_d45_i55` | 51.98 | 59.34 | 46.00 | 62.58 | 48.39 | 168 | 565 |
+| `a2tt_d025_i035_tai045` | 51.97 | 58.84 | 46.52 | 62.38 | 44.24 | 261 | 827 |
+
+**A2 dev 对手标尺（锁定为 `half_dev` 上选出，后续盲测直接用这组参数，不在盲测集上调参）**：
+- 按 HOTA 最高：`a2tt_d40_i45`（TrackTrack 全局 `det_thr=0.4, init_thr=0.45, match_thr=0.7, tai_thr=0.55, min_len=3, max_time_lost=60`，OSNet + 缓存 GMC）：**HOTA 52.49 / AssA 59.22 / DetA 47.05 / IDF1 63.38 / MOTA 48.59 / IDSW 187 / Frag 691**（比未调参默认 50.50 提高 **+1.99 HOTA**，与 §7.1 阈值校准预测完全一致）。
+- 补充参照（同网格 dev 已算，均非盲测调参）：`a2tt_d40_i50`（HOTA 52.42 / IDSW 181）、`a2tt_d50_i60`（Pareto 低切换 HOTA 52.00 / IDSW 149）、`tracktrack_official_osnet`（未调参默认 IDSW 79，但 HOTA 仅 50.50）。
+- 偏差声明同 §5.3：TrackTrack 基线 `dets_95=dets`（未额外提供 NMS 0.95 候选池，`dets_del` 为空），未跑离线 AFLink/gb 后处理；所有对比（含我方原型）统一在此同口径下报告。
+
+### 7.3 战场 A1（`public-frcnn`）补充对手网格：更新 A1 dev 最强标尺
+
+补跑 39 个新对手配置（BoT-SORT `track_buffer=90/120/150` 与高分/阈值邻域组合、TrackTrack `min_len/match/det/reduce_step` 扩展、ByteTrack 网格）+ 只读复用此前 24 个已验证全序列输出（`official_global_tuning_half_dev_v2` 20 个与 `official_panel_half_dev` 4 个非重复标签），共 **63 标签在同一 `half_dev` GT 下统一 TrackEval**：
+
+目录 `G:\基准测试\_mot_v2_runs\official_a1_global_tuning_v3_half_dev`，前 12 名如下：
+
+| 配置 | HOTA | AssA | DetA | IDF1 | MOTA | IDSW | Frag |
+|---|---|---|---|---|---|---|---|
+| `offbo_bt_buf120` | 54.89 | 64.40 | 47.03 | 63.16 | 51.87 | 257 | 516 |
+| `offbo_bt_buf150` | 54.89 | 64.39 | 47.03 | 63.15 | 51.87 | 257 | 516 |
+| `offbo_bt_buf120_prox06_app03` | 54.88 | 64.33 | 47.06 | 63.14 | 51.86 | 258 | 529 |
+| `offbo_bt_buf90` | 54.86 | 64.32 | 47.03 | 63.19 | 51.86 | 258 | 517 |
+| `offbo_bt_buf90_prox06_app03` | 54.84 | 64.25 | 47.06 | 63.17 | 51.85 | 259 | 529 |
+| `offbo_bt_buf120_h055_n065` | 54.84 | 64.25 | 47.06 | 62.93 | 51.83 | 281 | 537 |
+| `offbo_bt_buf90_h055_n065` | 54.81 | 64.16 | 47.06 | 62.97 | 51.82 | 282 | 538 |
+| `offbo_bt_buf90_h05_n06` | 54.75 | 64.03 | 47.07 | 62.80 | 51.76 | 282 | 545 |
+| `offbo_bt_buf90_m075` | 54.71 | 63.94 | 47.06 | 62.97 | 51.83 | 269 | 519 |
+| `offbo_bt_buf60_m075` | 54.69 | 63.89 | 47.06 | 62.89 | 51.82 | 273 | 519 |
+| `offbo_bt_buf60_m07` | 54.57 | 63.61 | 47.06 | 62.46 | 51.74 | 297 | 530 |
+| `offbo_bt_buf60_prox06_app03` | 54.55 | 63.58 | 47.04 | 62.71 | 51.85 | 267 | 525 |
+
+**A1 dev 最强对手标尺更新（替换旧标尺）**：
+- 旧标尺 `offbo_bt_buf60`（54.54）已被 **`offbo_bt_buf120`** 取代：**HOTA 54.89 / AssA 64.40 / DetA 47.03 / IDF1 63.16 / MOTA 51.87 / IDSW 257 / Frag 516**（`track_buffer=90` 为 54.86，趋势单调到 120 后饱和，120 与 150 几乎相同）。
+- 低 IDSW 对手代表 `offtt_tt_d065_i075`（HOTA 54.09 / IDSW 177）在 Pareto 前沿上仍成立；`offtt_tt_def` IDSW 186。
+- 本节证明交接 P0.4 的提醒是必要的：若只拿旧 `offbo_bt_buf60` 54.54 当主标尺，会低估对手在 dev 上的真实高度 0.35 HOTA。
+
+---
+
+## 8. P1 共识原型系统消融与一次性预注册盲测（2026-12-24）
+
+### 8.1 实验范围与盲测纪律执行记录
+
+- 所有参数选择**只在 `half_dev`** 上进行（MOT17 train FRCNN 7 序列前半段，Tracker 因果切片运行），每次实验都把 HOTA/AssA/DetA/IDF1/MOTA/IDSW/Frag 同时列出并计算 Pareto 前沿。实际完成的 `half_dev` 消融规模：
+  - A1：R1 41 配置 + R2 正交组合与 TAI 压力探针 24 配置 + R3 单因子精调 24 配置（约 89 个 dev 配置点，另有预注册复用参考项）；
+  - A2：R1 46 配置（含 20 个默认锚点 A/B 与 26 个校准点）+ R2 50 配置 + TAI 全因子 12 格 + R3 20 配置 + R4 TAI 边界平台检查 4 配置（共 **132 个 dev 配置点**）。
+- **确定性核验**：`tai_active_only=False` 默认扩展后，同一配置跨进程池/跨轮次输出文件 SHA-256 逐字节一致（实测 `395f08f7…`）；`tai_active_only` 新开关默认 `False` 不改变原默认轨迹。
+- **盲测预注册**：在运行任何 `half_val` 前把锁定配置、对手筛选规则和来源写死落盘：
+  - 预注册总表：`G:\基准测试\_mot_v2_runs\specs\p1_preregistration_locked_configs.json`；
+  - A1 `half_val` 预注册（含对手 `half_dev` 选参规则与完整 `external_full` 校验）：`p1_blind_a1_half_val_prereg.json`；
+  - MOT20 盲测预注册（在任何 MOT20 评测前写死）：`p1_preregistration_mot20_blind.json`。
+- **盲测对手公平性**：`half_val` 合并对手时一律从**未裁切的全序列 `external_full`** 读取（脚本逐序列断言 `max_frame == seqLength`），与我们的 tracker 一样从第 1 帧连续跑到 L 后统一按 `half_val`（帧号减 H）过滤并 TrackEval。对手参数全部是其在 `half_dev` 上已锁定的全局参数，**不在 `half_val` 上为对手或自己调参**。
+
+### 8.2 A1 战场 `half_dev` 消融结论与锁定候选
+
+| 配置 | HOTA | AssA | DetA | IDF1 | MOTA | IDSW | Frag |
+|---|---|---|---|---|---|---|---|
+| 默认锚点 `base` | 54.50 | 64.20 | 46.47 | 62.80 | 51.39 | 164 | 493 |
+| `assoc_mode="hungarian"`（同代价矩阵） | 52.65 | 60.23 | 46.26 | 59.86 | 51.24 | 273 | 520 |
+| `hungarian` + `init_match_thr=0.6`（匈牙利较优点） | 52.96 | 60.91 | 46.27 | 60.70 | 51.20 | 228 | 537 |
+| `reduce_step=0.0`（固定阈值剥离） | 54.40 | 63.95 | 46.50 | 62.51 | 51.41 | 164 | 494 |
+| `init_match_thr=0.6` | 54.52 | 64.32 | 46.41 | 62.88 | 51.40 | 153 | 482 |
+| `init_match_thr=0.8` | 54.38 | 63.93 | 46.47 | 62.50 | 51.35 | 171 | 508 |
+| `min_track_len=2` | 54.84 | 64.45 | 46.89 | 63.20 | 51.72 | 202 | 546 |
+| `strict_new_removal=False` | 54.59 | 64.29 | 46.58 | 62.90 | 51.37 | 196 | 545 |
+| `track_buffer=30` | 53.33 | 61.75 | 46.27 | 60.76 | 51.27 | 186 | 487 |
+| `track_buffer=90` | 54.63 | 64.48 | 46.48 | 62.98 | 51.41 | 164 | 495 |
+| `proto_bank_size=1` | 54.57 | 64.31 | 46.52 | 62.96 | 51.40 | 176 | 508 |
+| `low_conf_mode="two_stage"` | 54.30 | 63.93 | 46.32 | 62.68 | 51.26 | 147 | 440 |
+| `gmc_enabled=False` | 53.81 | 62.97 | 46.21 | 61.58 | 51.13 | 230 | 498 |
+| `nsa_conf_enabled=True` | 54.37 | 63.93 | 46.45 | 62.53 | 51.45 | 186 | 513 |
+| `tai_enabled=False`（与 base 逐字节相同） | 54.50 | 64.20 | 46.47 | 62.80 | 51.39 | 164 | 493 |
+
+**单因子与机制结论（相对各自锚点比较）**：
+1. **共识剥离机制贡献明确且大幅为正**：同代价矩阵仅把 `assoc_mode` 从 `consensus_peel` 换成 `hungarian`，`HOTA 54.50 → 52.65（-1.85）`、`AssA 64.20 → 60.23（-3.97）`、`IDF1 62.80 → 59.86（-2.94）`、`IDSW 164 → 273（+109，+66%）`；即使给匈牙利单独调到较优的 `init_match_thr=0.6`（52.96），共识剥离仍领先 1.54 HOTA。剥离步长 `reduce_step=0.05`（54.50）略优于固定阈值 `0.0`（54.40，IDSW 同为 164）。
+2. **GMC 与寿命参数真实有效**：`gmc_enabled=False` 掉到 53.81（IDSW 230），即缓存 GMC 贡献约 **+0.69 HOTA 且少 66 次 IDSW**；`track_buffer` 30/60/90 分别为 53.33 / 54.50 / 54.63（90 相对 60 为纯增益且 IDSW 不升）；`min_track_len=2` 单因子在 dev 上把 HOTA 推到 54.84（但 IDSW 从 164 升到 202）。
+3. **TAI 在 A1 公开检测上处于死分支**：`tai_exempt_sim ∈ {0.0,0.35,0.45,0.55}` 甚至 `tai_enabled=False` 在 `half_dev` 输出与 `base` **SHA-256 完全一致**（公开 FRCNN `det.txt` 自带 NMS，主关联后几乎没有 `IoU >= 0.55` 的剩余候选进入出生阶段）。即使强行把 `tai_iou_thresh` 降到 0.45，TAI 仍不触发；降到 0.40 只拦截极少量出生，差异在 0.01 HOTA / 1 次 IDSW 量级。
+4. **多原型 `K=4` vs `K=1` 在 A1 无稳定增益**（`proto1` 54.57 略高于 `proto4` 54.50，差异在噪声级）；`proto_lr_scale=8` 相对默认 4 在三个不同锚点上重复表现为 +0.07～+0.10 HOTA 的正向微增益；`two_stage` 低分模式在 A1 牺牲少量 HOTA 换取最低 IDSW（dev 147）和最低 Frag（440）；`penalty_low` 只在 `mixed_penalty` 生效（0.15/0.3 使 HOTA 从 54.50 分别降到 54.41/54.28，但 IDSW 升到 177/149 呈非单调）。
+
+A1 R3 前 8 名（`half_dev`）：
+
+| 配置 | HOTA | AssA | DetA | IDF1 | MOTA | IDSW | Frag |
+|---|---|---|---|---|---|---|---|
+| `a1r3_O_lr8` | 55.17 | 65.34 | 46.80 | 63.78 | 51.73 | 193 | 538 |
+| `a1r3_O_buf150` | 55.16 | 65.29 | 46.80 | 63.69 | 51.74 | 194 | 540 |
+| `a1r3_O_buf120` | 55.16 | 65.29 | 46.80 | 63.69 | 51.74 | 194 | 540 |
+| `a1r3_O_strict_off` | 55.13 | 65.31 | 46.75 | 63.70 | 51.57 | 200 | 546 |
+| `a1r3_O_b06` | 55.11 | 65.13 | 46.85 | 63.66 | 51.68 | 193 | 550 |
+| `a1r3_O_ref` | 55.10 | 65.17 | 46.80 | 63.62 | 51.74 | 194 | 540 |
+| `a1r2_A_oru` | 55.10 | 65.17 | 46.80 | 63.62 | 51.74 | 194 | 540 |
+| `a1r3_O_tai_act_ex45` | 55.10 | 65.17 | 46.80 | 63.62 | 51.74 | 194 | 540 |
+
+**A1 预注册锁定配置 `A1_LOCKED`**（相对 `ConsensusMotConfig` 默认值仅改 4 个键，来源标签 `a1r3_O_lr8`）：
+
+`{"min_track_len": 2, "track_buffer": 90, "oru_enabled": true, "proto_lr_scale": 8.0}`
+
+`half_dev` 成绩：**HOTA 55.17 / AssA 65.34 / DetA 46.80 / IDF1 63.78 / MOTA 51.73 / IDSW 193 / Frag 538**——相对当时已知的旧最强对手 `offbo_bt_buf60`（54.54）和新补充标尺 `offbo_bt_buf120`（54.89）在 dev 上 HOTA/AssA/IDF1/IDSW 均领先。
+
+### 8.3 A2 战场 `half_dev` 校准、TAI 全因子负结论与锁定候选
+
+| 配置 | HOTA | AssA | DetA | IDF1 | MOTA | IDSW | Frag |
+|---|---|---|---|---|---|---|---|
+| 默认 `track_high_thresh=0.6, birth_conf_thresh=0.7` | 50.56 | 63.72 | 40.32 | 59.87 | 44.40 | 62 | 451 |
+| 默认 + `hungarian` | 48.19 | 58.16 | 40.13 | 56.97 | 44.19 | 229 | 542 |
+| 默认 + `gmc_enabled=False` | 49.30 | 61.50 | 39.78 | 57.58 | 43.77 | 92 | 433 |
+| 默认 + `min_track_len=2` | 51.02 | 63.63 | 41.14 | 60.57 | 45.31 | 87 | 497 |
+| 校准 `h=0.45, birth=0.5, L=3`（R1 HOTA 榜首） | 52.88 | 62.20 | 45.33 | 64.68 | 49.25 | 128 | 641 |
+| 校准 `h=0.35, birth=0.45, L=3` | 52.50 | 59.86 | 46.51 | 63.89 | 49.29 | 195 | 779 |
+| 过低校准 `h=0.20, birth=0.3, L=3`（IDSW/MOTA 反例） | 50.65 | 56.34 | 46.20 | 61.23 | 44.45 | 340 | 1078 |
+| 过低校准 `h=0.20, birth=0.25, L=2`（反例） | 49.81 | 55.05 | 45.81 | 59.65 | 42.09 | 411 | 1166 |
+| A2 未调参 TrackTrack 默认 | 50.50 | 62.72 | 40.87 | 59.24 | 44.16 | 79 | 397 |
+| A2 未调参 BoT-SORT+GMC+OSNet | 49.61 | 60.77 | 40.74 | 58.40 | 45.15 | 117 | 376 |
+
+1. **置信度工作点是 A2 的第一杠杆**：把阈值从 FRCNN 风格的 `0.6/0.7` 校准到 `track_high_thresh=0.45, birth_conf_thresh=0.5`（`min_track_len=3`），原型自身 HOTA 从 50.56 提升到 **52.88**、IDF1 从 59.87 提升到 **64.68**、MOTA 从 44.40 提升到 **49.25**（`half_dev`）。上边界继续抬到 `0.50/0.50` 时回落到 52.86（峰值在 0.45/0.50 内点）。反之盲目压到 `0.20/0.30` 会导致 IDSW 飙到 340–411、MOTA 崩到 42–44（交接关于“严禁只看 HOTA 选参”的警告被充分验证）。
+2. **共识剥离与 GMC 在 A2 上增益更大**：
+   - 默认点 `consensus_peel` vs `hungarian`（同代价矩阵）：50.56 vs **48.19**（**+2.37 HOTA**，IDSW **62 vs 229**，少 167 次换 ID）；
+   - 在锚点 P（52.88）上换成 `hungarian` 更是掉到 **49.73**（**-3.15 HOTA**），IDSW 从 **128 暴涨到 426（+298 次）**——证明在阈值校准后的高竞争区间，避免妥协配对的共识剥离是 V2 最强且最稳的机制；
+   - GMC 在 A2 贡献 **+1.26 HOTA**（默认点 `gmc_enabled=False` 49.30，IDSW 92），在锚点 P 上关掉 GMC 也掉 1.16 HOTA（51.72 / IDSW 185）。
+3. **TAI 与外观机制的重要负结果（推翻交接的乐观预期）**：
+   - `tai_iou_thresh=0.55`（默认）时，开关 `tai_enabled` 或调 `tai_app_exempt_sim` 在 A2 上同样几乎不触发（`P_tai_off` 52.77 对比 `P_ref` 52.88，各 `exempt` 变体与 `P_ref` 输出差异 ≈ 0）。
+   - 为让 TAI 真正大量触发，把 `tai_iou_thresh` 降到 0.45（和 0.50）并跑了 **2 IoU 阈值 × 2 `tai_active_only` × 3 `tai_app_exempt_sim`（0.0/0.5/0.6）** 的完整全因子实验（外加 R2 的 `ex=0.55` 点）：
+
+| 配置 | HOTA | AssA | DetA | IDF1 | MOTA | IDSW | Frag |
+|---|---|---|---|---|---|---|---|
+| `iou_tai=0.45, active_only=False, ex=0.0`（纯 IoU TAI） | 53.30 | 62.76 | 45.61 | 64.97 | 49.77 | 114 | 639 |
+| `iou_tai=0.45, active_only=True, ex=0.0` | 53.30 | 62.76 | 45.61 | 64.97 | 49.77 | 114 | 639 |
+| `iou_tai=0.45, active_only=False, ex=0.5` | 53.30 | 62.76 | 45.60 | 64.96 | 49.76 | 114 | 639 |
+| `iou_tai=0.45, active_only=True, ex=0.5` | 53.30 | 62.76 | 45.60 | 64.96 | 49.76 | 114 | 639 |
+| `iou_tai=0.50, active_only=False, ex=0.0` | 52.97 | 62.36 | 45.36 | 64.81 | 49.39 | 124 | 639 |
+| `iou_tai=0.50, active_only=True, ex=0.6` | 52.97 | 62.36 | 45.35 | 64.81 | 49.37 | 124 | 639 |
+
+   **全因子判读**：降低 `tai_iou_thresh`（0.55 → 0.45）本身带来约 +0.42 HOTA、-14 IDSW 的 dev 提升；但在该有效区间内，**外观豁免（`exempt_sim=0.5/0.6`）相对纯 IoU TAI（`exempt_sim=0.0`）的增量 ≤ 0.01 HOTA、IDSW 完全相同**（甚至 `ex=0.0` 纯 IoU 项略高 0.01）；**`tai_active_only=True`（排除 lost 鬼影框）的独立增量也 ≈ 0**（原因是主关联之后，能剩余重叠的候选本就很少对应未匹配的 lost 轨）。另外 `proto_bank_size=1` 在 P 上与 K=4 相当（52.93 vs 52.88，IDSW 134 vs 128），**多原型库 K=4 相对 K=1 的优势同样未测出**；ORU 在 A2 上是负收益（P 锚点加 ORU 从 52.88 降到 52.73、IDSW 128→145，与 A1 上的 dev 正向相反）。
+   **科学结论**：本轮证据支持把增益归因于**共识剥离关联、GMC、逐对代价结构与纯 IoU TAI 的 IoU 阈值**，而不支持宣称“OSNet 外观豁免 TAI / 多原型外观库”已带来可测收益。后续未重新设计外观融合或置信门控机制前，不应继续把调参预算花在 `tai_app_exempt_sim` 或 `proto_bank_size` 微调上。
+
+A2 R3/R4 纯 IoU TAI 精调头部结果（`half_dev`）：
+
+| 配置 | HOTA | AssA | DetA | IDF1 | MOTA | IDSW | Frag |
+|---|---|---|---|---|---|---|---|
+| `a2r3_C_tai40` | 53.42 | 62.98 | 45.65 | 65.11 | 49.80 | 109 | 640 |
+| `a2r3_C_buf30_proto1` | 53.38 | 62.94 | 45.60 | 65.22 | 49.83 | 117 | 630 |
+| `a2r3_C_proto1` | 53.36 | 62.73 | 45.73 | 65.09 | 49.90 | 120 | 644 |
+| `a2r3_C_tau3` | 53.34 | 62.83 | 45.64 | 65.01 | 49.80 | 109 | 643 |
+| `a2r3_C_buf30` | 53.32 | 62.90 | 45.54 | 65.08 | 49.70 | 111 | 625 |
+| `a2r3_C_tai42` | 53.30 | 62.76 | 45.62 | 64.98 | 49.78 | 114 | 639 |
+| `a2r3_C_ref` | 53.30 | 62.76 | 45.61 | 64.97 | 49.77 | 114 | 639 |
+| `tai_i45_a0_e00` | 53.30 | 62.76 | 45.61 | 64.97 | 49.77 | 114 | 639 |
+
+`a2r4` 边界平台检查（`tai_iou_thresh` 0.30 / 0.35 / 0.38 / 0.40）显示 HOTA 分别为 53.34 / 53.41 / **53.42 / 53.42**（0.38–0.40 是平坦平台，IDSW 108–109），故锁平台内点 `0.38`。
+
+**A2 预注册锁定配置 `A2_LOCKED`**（相对默认仅改 4 个键，来源标签 `a2r4_tai38`）：
+
+`{"track_high_thresh": 0.45, "birth_conf_thresh": 0.5, "min_track_len": 3, "tai_iou_thresh": 0.38, "tai_app_exempt_sim": 0.0}`
+
+`half_dev` 成绩：**HOTA 53.42 / AssA 62.98 / DetA 45.65 / IDF1 65.11 / MOTA 49.80 / IDSW 109 / Frag 640**——对 A2 dev 最强 HOTA 对手 `a2tt_d40_i45`（52.49 / 59.22 / 47.05 / 63.38 / 48.59 / 187），在 dev 上 HOTA +0.93、AssA +3.76、IDF1 +1.73、MOTA +1.21、IDSW -78（-41.7%），DetA 低 1.40。
+
+### 8.4 一次性预注册盲测（`half_val`）结果与负泛化归因
+
+#### 8.4.1 A1 正式盲测（`public-frcnn` `half_val`，预注册一次性运行）
+
+目录 `G:\基准测试\_mot_v2_runs\p1_blind_a1_half_val_locked`。对手严格按预声明规则从 `half_dev` 选出（dev HOTA 前 5 + `HOTA>=54` 最低 IDSW 者 + 4 个固定参照，含新 dev 冠军 `offbo_bt_buf120` 与在 val 上实际表现最好的参照 `offbo_bt_buf60`），全部参数为 dev 锁定值，连续从第 1 帧运行到 L 后裁后半段：
+
+| 配置 | HOTA | AssA | DetA | IDF1 | MOTA | IDSW | Frag |
+|---|---|---|---|---|---|---|---|
+| `offbo_bt_buf60` | 52.63 | 63.42 | 43.83 | 59.99 | 48.09 | 167 | 361 |
+| `offbo_bt_buf90_prox06_app03` | 52.56 | 63.37 | 43.74 | 59.81 | 48.07 | 166 | 364 |
+| `offbo_bt_buf120_prox06_app03` | 52.56 | 63.31 | 43.77 | 59.78 | 48.06 | 170 | 364 |
+| `offbo_bt_buf150` | 52.52 | 63.16 | 43.83 | 59.50 | 48.06 | 162 | 359 |
+| `offbo_bt_buf120` | 52.49 | 63.08 | 43.82 | 59.52 | 48.06 | 163 | 359 |
+| `offbo_bt_buf90` | 52.48 | 63.07 | 43.82 | 59.54 | 48.06 | 163 | 359 |
+| `offtt_tt_len2` | 52.17 | 62.39 | 43.78 | 59.93 | 47.92 | 149 | 408 |
+| `offtt_tt_d065_i075` | 52.09 | 62.61 | 43.48 | 59.92 | 47.63 | 126 | 381 |
+| `offtt_tt_def` | 52.07 | 62.55 | 43.49 | 59.86 | 47.61 | 131 | 385 |
+| `cm_A1_LOCKED` | 51.92 | 62.09 | 43.57 | 58.73 | 47.94 | 134 | 387 |
+| `offbo_bt_def` | 51.75 | 61.32 | 43.83 | 58.91 | 48.04 | 183 | 361 |
+
+**结果判定（诚实负结果）**：
+- `cm_A1_LOCKED` 排在 11 个配置中的**第 10 名**：`half_val` 仅 **HOTA 51.92 / AssA 62.09 / DetA 43.57 / IDF1 58.73 / MOTA 47.94 / IDSW 134 / Frag 387**。
+- 相对盲测对手榜首 `offbo_bt_buf60`（52.63 / 63.42 / 43.83 / 59.99 / 48.09 / 167）：我方 **HOTA -0.71、AssA -1.33、IDF1 -1.26、DetA -0.26、MOTA -0.15 全部未胜出**，唯一优势是 **IDSW 少 33 次（134 对 167）**。
+- 相对在 `half_dev` 的对手冠军 `offbo_bt_buf120`（val 52.49 / 63.08 / 43.82 / 59.52 / 48.06 / 163），我方 HOTA/AssA/IDF1 同样未胜出（IDSW 134 低于 163）。
+- 因此 **A1 候选未通过盲测泛化验收，更未满足 P3 落地门（盲测 HOTA、AssA、IDF1 同时胜且 IDSW 更低）**。
+
+#### 8.4.2 A2 私有输入补充盲测（`yolo26s_i1440_c03` `half_val`，同一预注册锁定参数）
+
+这是对 A2 锁定配置在相同输入未用后半段上额外做的一次预注册盲测（目录 `G:\基准测试\_mot_v2_runs\p1_blind_a2_half_val_locked`，对手同样只取 A2 `half_dev` 参数；注：它是我们自行增加的额外盲测，跑在查看任何 `half_val` 结果之前，符合一次性预注册纪律）：
+
+| 配置 | HOTA | AssA | DetA | IDF1 | MOTA | IDSW | Frag |
+|---|---|---|---|---|---|---|---|
+| `a2tt_d40_i50` | 51.59 | 58.68 | 45.99 | 60.70 | 45.28 | 172 | 544 |
+| `a2tt_d40_i45` | 51.33 | 58.70 | 45.51 | 60.17 | 43.64 | 177 | 561 |
+| `cm_A2_LOCKED` | 51.11 | 58.21 | 45.47 | 61.32 | 47.58 | 134 | 585 |
+| `a2tt_d50_i60` | 51.08 | 59.05 | 44.70 | 59.88 | 45.42 | 138 | 444 |
+| `a2tt_d025_i035_m06` | 50.90 | 57.78 | 45.57 | 59.62 | 41.53 | 224 | 698 |
+| `a2bo_h40_n45` | 50.15 | 56.33 | 45.33 | 59.48 | 46.33 | 279 | 530 |
+| `tracktrack_official_osnet` | 49.88 | 59.36 | 42.31 | 58.11 | 43.23 | 102 | 353 |
+| `botsort_official_cachegmc_osnet` | 48.86 | 59.23 | 40.65 | 57.24 | 43.16 | 129 | 302 |
+
+**结果判定**：
+- `cm_A2_LOCKED` 总 HOTA 排 **第 3 / 8**：`half_val` **HOTA 51.11 / AssA 58.21 / DetA 45.47 / IDF1 61.32 / MOTA 47.58 / IDSW 134 / Frag 585**。
+- 相对盲测 HOTA 对手榜首 `a2tt_d40_i50`（51.59 / 58.68 / 45.99 / 60.70 / 45.28 / 172）：我方 **IDF1 +0.62（61.32 为全场最高）、MOTA +2.30（47.58 为全场最高，领先次高 MOTA 1.25）、IDSW 少 38 次（134 对 172）**，但 **HOTA -0.48、AssA -0.47、DetA -0.52 落后**。
+- 所以 **A2 候选同样未满足 P3“盲测 HOTA、AssA、IDF1 同时胜出”硬门槛**（它不是全面失败：身份指标 IDF1 与 MOTA 以及切换控制确实泛化到了后半段，但关联/检测综合 HOTA 与 AssA 略输官方 TrackTrack 调优参数）。
+
+#### 8.4.3 为什么 dev 领先会在 `half_val` 反转？（逐序列事后读数分析）
+
+本节只对上述**已预注册盲测产物**做事后读数分析，**不运行任何新的参数组合去重新刷 `half_val`**：
+
+| 配置 | dev HOTA | `half_val` HOTA | dev→val 变化 | dev→val AssA 变化 |
+|---|---|---|---|---|
+| `A1_LOCKED`（我们的 A1 锁定） | 55.17 | 51.92 | **-3.25** | 65.34 → 62.09（-3.25） |
+| `offbo_bt_buf60`（A1 盲测对手最高） | 54.54 | 52.63 | -1.91 | 63.61 → 63.42（-0.19） |
+| `offbo_bt_buf120`（A1 dev 对手冠军） | 54.89 | 52.49 | -2.40 | 64.40 → 63.08（-1.32） |
+| `A2_LOCKED`（我们的 A2 锁定） | 53.42 | 51.11 | **-2.31** | 62.98 → 58.21（-4.77） |
+| `a2tt_d40_i45`（A2 dev 对手冠军） | 52.49 | 51.33 | -1.16 | 59.22 → 58.70（-0.52） |
+
+- **A1 的掉分高度集中在强相机运动序列 `MOT17-13`**：逐序列 `half_val` HOTA 上，我方在 13 仅 **55.27** 而 `offbo_bt_buf60` 为 **60.46**（单序列落后 **5.19**；`offbo_bt_buf120` 也是 60.48），在 `02/04/05` 小幅落后（-0.90 / -0.40 / -1.34），但在 `09` 反超（+0.72）且在 `10` 基本持平并大幅压低 IDSW（52 对 74）。结合机制差异，头号嫌疑是本轮锁定配置加入的 **`oru_enabled=True`（对丢失期轨迹用 `0.5*(last_obs+predicted)` 插值虚拟观测重放 KF 校正）叠加 `min_track_len=2` 低确认门**：在 `MOT17-13` 这种强移动镜头/透视尺度剧变场景，虚拟观测把卡尔曼状态拉向错误插值位置，而这类伤害在 `half_dev` 的 13 前半段（我方 47.52 与对手 48.40 差距很小）没有同等暴露，在 `half_val` 后半段集中爆发。这也解释了为什么对手 BoT-SORT/TrackTrack 不用这种虚拟观测回放机制在 13 上稳定保持 60+ HOTA。
+- **A2 的 `A2_LOCKED` 输在序列间此消彼长**：`half_val` 逐序列上它相对 `a2tt_d40_i50` 在 `02`（40.56 vs 38.01，**+2.55**）、`05`（43.59 vs 41.61，+1.98）、`11`（+0.47）、`13`（+0.70）明显领先，但在更拥挤或姿态变化大的 `04`（55.00 vs 56.87，-1.87）和 `09`（53.87 vs 55.00，-1.13）落后，汇总后 HOTA 略输但 IDF1/MOTA 领先。这提示外观一致性（IDF1 的来源）和代价/寿命结构确实有效，但在高遮挡拥挤序列的局部关联精度（AssA 来源）还差一点。
+
+### 8.5 对 §5.4 早期设计假设的证实与修正、DanceTrack 前置缺口
+
+1. **已被受控实验证实**：
+   - 共识剥离（互为最优、避免匈牙利妥协配对）相对匈牙利在相同代价矩阵下确有大幅正增益（A1 dev +1.85 HOTA，A2 dev 校准锚点 **+3.15～+3.57 HOTA**，IDSW 减少 40%～70%），是 V2 最坚实的核心资产；
+   - 缓存 GMC 在相机运动序列与跨阈值下均稳定正贡献；
+   - 低分阈值/出生置信度必须随检测器标定校准（§7.1），且调参必须卡 IDSW/MOTA 约束（阈值过低反例已复现交接教训）。
+2. **被本轮实验证伪或显著下调预期（后续不得照旧假设盲调）**：
+   - **TAI 外观豁免未测出增量**：在 TAI 不触发的默认 IoU 下它是死参数；在真正触发（`tai_iou_thresh=0.45/0.50`）的全因子对照下，外观豁免相对纯 IoU TAI 增量 ≤0.01 HOTA、IDSW 零变化；`tai_active_only` 开关同样无可见增量。若未来仍想利用外观信息提升拥挤序列出生/确认，应把它放进**关联代价门控或新生轨确认/删除决策**而非 TAI 豁免端，并先验证触发率与余弦分布可分性；
+   - **多原型 K=4 相对 K=1 的稳定优势未测出**（K=1 在 A1/A2 均与 K=4 相当甚至略好），需先查 `_ProtoBank` 合并阈值 `0.85` 下实际激活的原型数分布（很可能大部分轨 `count` 常年只有 1～2）；
+   - **`half_dev` 单划分选出的激进生命周期/ORU 组合存在过拟合**：`half_dev`/`half_val` 同序列前后半段的场景动态并不等价，单点 +0.05～0.1 HOTA 的 dev 微差很容易是噪声，后续调参必须换用/补充新的外部验证数据。
+3. **严格执行防过拟合纪律与 P3 门槛结论**：
+   - 在 `half_val` 已暴露一次负面盲测结果后，**不再针对 `half_val` 做任何参数重选或重跑刷分**；
+   - **P3（产品 Python `ai/` + Rust `rust/omintrack` 双实现落地）未触发、不进入**（P3 前提“`half_val`/MOT20 盲测上 HOTA、AssA、IDF1 同时胜出且 IDSW 更低”在 MOT17 `half_val` 未达成）。`ai/tracker.py`、`ai/tracker_backend.py`、`rust/` 与既有 13 个 golden 全程未修改；
+   - 后续若继续算法迭代（候选方向：剔除 ORU 虚拟观测或改为仅在低 GMC 残差且小位移门内启用；把外观相似度用于共识代价中更合理的相似度归一化与分歧缓冲；启用多原型前先用原型数量统计与遮挡切换数据验证 K>1 必要性），必须使用**新的外部验证协议**（如显式序列级新划分并披露旧 `half_val` 已暴露一次，或新的外部数据集/场景），且把新验证集也只作一次性预注册验收。
+4. **`dancetrack_val_full` 本地前置资产缺口（本轮未测，绝不编造）**：
+   - 协议 `dancetrack_val_full` 配置 `seqs="auto_all"` 需要 `_mot_v2_cache/dancetrack/.../meta.json` 缓存，但实测 `G:\基准测试\_mot_v2_cache` 下**尚无 `dancetrack` 目录**；
+   - 原始目录 `G:\基准测试\DanceTrack\val` 虽有 25 条 val 序列 GT（20fps、约 3 万帧；同级第 26 个目录是 `seqmaps` 非序列），但**没有公开 `det/det.txt`**（`det` 检测文件 0/25 序列存在）。因此既不能跑纯公开框口径，也不能直接喂 `ConsensusMotTracker`（缺检测缓存）；临时用私有 YOLO 构建 3 万帧全特征缓存再跑对手基线是独立的大工程，且涉及口径 B 检测输入选择与 DanceTrack 专用对手参数核对，本轮如实记录为未执行项。后续若要补 DanceTrack 盲测，须先明确检测来源（下载官方公开 `det.txt` 或固定 YOLO26s `imgsz`/`conf` 私有缓存并新建与公开口径分开的协议名），一次性跑冻结参数，绝不用于选参。
