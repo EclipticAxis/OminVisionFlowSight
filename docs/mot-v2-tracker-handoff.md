@@ -1,4 +1,55 @@
-# 最新有效交接（2026-12-24 第三次会话交接，最高优先级，先读这一节）
+# 最新有效交接（2026-12-24 第四次会话交接，最高优先级，先读这一节）
+
+## Round-2 已完成：Step 1→3 全部执行，DanceTrack 盲测未过 P3 门
+
+### 1. 可核验状态与产物
+
+- 分支 `codex/mot-v2-tracker`；产品代码 `ai/`、Rust 与 golden 未改。标准 `venv\Scripts\python.exe -m pytest tests/` 实测 **2217 passed, 2 skipped**。
+- §E 两个后台缓存均已正常结束并逐一 `load_sequence` 验收：
+  - DanceTrack val `yolo26s_i1280_c03`：25 序列、25,508 帧，ReID/GMC 完整，帧数与 `meta.seq_length` 一致；
+  - MOT20 `public-uniform1`：4 序列、8,931 帧，ReID/GMC 完整，全部 `conf=1.0`。该缓存没有用于本轮选参或 DanceTrack 盲测。
+- Round-2 预注册：`G:\基准测试\_mot_v2_runs\specs\round2_half_dev_selection.json`；完整结果：`G:\基准测试\_mot_v2_runs\score_calib_half_dev_round2\`（`ranking.json` / `selection.json` / `leaderboard.md` / 五条件分片评测）。
+- 只在 `half_dev` 五条件完成 **1152 配置 × 5 条件**联合网格。选择门槛为最差 A2 HOTA≥50、双组 CV 相对 `Calib_def` 均正增益、五条件总 IDSW≤879；765 个通过最差分布门，267 个通过全部条件与双组 CV。
+
+### 2. 冻结配置与 dev 结果
+
+冻结 tag：**`h0.50_b0.65_l0.30_t0.38_m2_w0.35_a0.12`**。完整 dict 以 `selection.json` 为准，关键参数：`high=0.50 / birth=0.65 / low=0.30 / alpha=0.12 / tai_iou=0.38 / min_track_len=2 / w_app=0.35`，公共参数 `reid / K=1 / GMC on / ORU off / tai_app_exempt=0 / buffer=60`。
+
+| 指标 | 结果 |
+|---|---:|
+| mean HOTA（五条件） | 52.948 |
+| min HOTA（A2 四分布） | 51.624 |
+| mean AssA / IDF1 | 61.566 / 63.367 |
+| total IDSW（Calib_def=879） | 821 |
+| G1 / G2 HOTA 增益 | +0.259 / +0.736 |
+| A2_orig HOTA / AssA / IDF1 / IDSW | 53.046 / 61.301 / 64.210 / 159 |
+| A1_orig HOTA / AssA / IDF1 / IDSW | 54.764 / 64.448 / 63.056 / 195 |
+
+### 3. DanceTrack val 一次性纯净盲测（已完成，禁止重刷调参）
+
+- 盲测预注册先于任何 DanceTrack tracking/eval 写入：`G:\基准测试\_mot_v2_runs\specs\round2_preregistration.json`，UTC `2026-12-24T07:10:06Z`。
+- 结果目录：`G:\基准测试\_mot_v2_runs\round2_blind_dancetrack_val_full\`。25 序列 full，同检测框/OSNet/GMC；五个 tracker 的 25 份输出与 per-sequence 指标全部核验齐全。口径为 tracker-only，无 AFLink/gb_interp，`dets_95=dets`，不与官方 leaderboard 直接比较。
+
+| tracker | HOTA | AssA | DetA | IDF1 | MOTA | IDSW | Frag |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 冻结 ConsensusMot | 48.375 | 34.056 | 69.101 | 50.148 | 78.652 | 1826 | 4152 |
+| TrackTrack MOT fixed | 48.356 | 33.741 | 69.724 | 50.125 | 79.007 | 1539 | 3327 |
+| TrackTrack Dance preset | 48.241 | 33.999 | 68.891 | 50.611 | 77.701 | 2033 | 3763 |
+| BoT-SORT fixed | 45.105 | 30.345 | 67.439 | 45.484 | 77.302 | 1726 | 3016 |
+| ByteTrack fixed | 39.640 | 25.743 | 61.397 | 43.920 | 75.468 | 1669 | 3344 |
+
+相对同输入 HOTA 最佳 `tt_mot_fixed`，我方 HOTA/AssA/IDF1 只高 `0.019/0.315/0.023`，但 **IDSW 多 287、Frag 多 825**；对 `tt_dance` 的 IDF1 也低 0.463。因此 **未满足 P3“HOTA/AssA/IDF1 同时胜且 IDSW 更低”硬门，不进入产品双实现**。
+
+### 4. 后续纪律（覆盖下文旧“下一步”）
+
+1. 本轮 Step 1→3 已结束，不再执行下文 §F 的旧待办，也不要重复启动已完成的缓存/网格/盲测。
+2. DanceTrack val 已暴露一次，之后只能作确认性证据；**严禁根据本轮结果在 DanceTrack、`half_val` 或 MOT20 上回头调参重刷**。若继续研究，只能在允许的 dev 数据上提出新假设，并引入新的未暴露外部验证集。
+3. 复用本轮结果时不得覆盖两份预注册、`selection.json` 或盲测目录。任何新配置必须写入新 run 目录并独立预注册。
+4. 详细契约、结果表与维护指南已同步到 `docs/mot-v2-tracker-design.md` 0.3.0 §10–11 与 `PROJECT_BIBLE.md`。
+
+---
+
+# 第三次会话交接（2026-12-24，历史背景；冲突时以顶部第四次交接为准）
 
 > 本节由最新一轮（承接 P1 盲测未通过之后）写入。**本节的最新结论覆盖下文旧条目中的冲突内容**（尤其是旧文档里“MOT20 公开 `det.txt` 被截断损坏”的旧结论已被官方 SHA-256 证据推翻，详见下文 §B）。完整接口与早期基线背景仍可参考下文 `docs/mot-v2-tracker-design.md`（0.2.0）和本文件后半部分。
 

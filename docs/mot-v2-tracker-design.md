@@ -1,8 +1,8 @@
 # MotCore-V2 多目标跟踪内核重构与开源标杆超越计划
 
-> **版本**：0.2.0（2026-12-24）
+> **版本**：0.3.0（2026-12-24）
 > **范围**：`docs/mot-v2-tracker-design.md`、`benchmark/mot_v2_types.py`、`benchmark/mot_v2_cache.py`、`benchmark/build_mot_v2_caches.py`、`benchmark/run_mot_v2_ablation.py`、`benchmark/run_mot_v2_official_grid.py`、`benchmark/mot_v2_proto/`（含 `consensus_tracker.py`）及配套测试（阶段 0~2 沙箱阶段不改动 `ai/tracker.py`、`ai/tracker_backend.py` 与 `rust/omintrack` 默认行为）
-> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；P0、P1 dev 消融、MOT17 `half_val` 预注册盲测与 MOT20 私有输入预注册盲测均已完成——**盲测均未过 P3 门，未进入 `ai/`/`rust/` 产品落地**；MOT20 公开 `det.txt` 上游 score 被截断为 0/1 已加拒绝守卫并隔离标记）
+> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；P0/P1、Round-2 五条件自标定联合选参与 DanceTrack val 一次性预注册盲测均已完成——**所有盲测均未过 P3 门，未进入 `ai/`/`rust/` 产品落地**；MOT20 公开 `det.txt` 的原生二值 score 已按 §10 勘误为审计 + 显式统一映射，不再拒绝）
 > **交接说明**：2026-12-23 暂停交接时的历史背景、外部沙箱位置与踩坑备忘见 [mot-v2-tracker-handoff](mot-v2-tracker-handoff.md)（2026-12-24 续作结果持续回填该文件）；最新字段/缓存/评测契约与实测分数以本文档为准。
 
 
@@ -601,3 +601,47 @@ MOT20 缓存构建器在断点续跑与 ORT/torch 亲和线程修复后跑完退
 2. **公开 `det.txt` 二值置信度列处理契约修订（取代 0.2.0 §9 中的截断误判）**：
    - 经官方 `MOT20Labels.zip`（SHA-256 `95decf62...`）与本地 `det.txt` 逐字节相等核验，MOT20 官方公开 `det.txt` 第 7 列原生即为 `{0,1}` 二值标记且两组框精度均 >91%，不能视为损坏拒绝。
    - `build_mot_v2_caches.py` 中 `inspect_public_conf_scores` / `validate_public_conf_scores` 只对 `NaN/inf` 抛 `ValueError`，对二值返回 `is_binary_01=True` 的审计字典；`remap_public_conf_rows` 与 CLI `--binary-conf-as` 支持把全部公开框置信度显式统一为指定常数（推荐 `1.0`，保留全部公开框），并写入 `meta.json` / `source_fingerprints`。
+
+## 11. Round-2 五条件联合选参与 DanceTrack 一次性盲测（2026-12-24）
+
+### 11.1 目标、数据隔离与预注册契约
+
+- 选参只使用 MOT17 `half_dev` 已物化的五个缓存：`A2_{orig,pow18,lin06,pow06}` 与 `A1_orig`，跟踪与 TrackEval 均按缓存前半段 `mode=full` 运行，GT 只取 `score_calib_half_dev_exp/gt_half_dev`；没有二次截断，也没有读取 `half_val`、MOT20 或 DanceTrack 指标用于选参。
+- 预注册文件为 `G:\基准测试\_mot_v2_runs\specs\round2_half_dev_selection.json`。完整笛卡尔积共 **1152 配置 × 5 条件**：`high_pos={0.40,0.45,0.50,0.55}`、`birth_pos={0.65,0.75,0.85,0.95}`、`low_ratio={0.30,0.35,0.45}`、`tai_iou_thresh={0.38,0.45,0.55}`、`min_track_len={2,3}`、`w_app={0.35,0.50}`、`alpha={0.05,0.12}`。公共配置固定 `oru_enabled=False`、`gmc_enabled=True`、`appearance_source=reid`、`proto_bank_size=1`、`tai_app_exempt_sim=0.0`、`track_buffer=60`。
+- 候选必须同时满足：`min_HOTA_A2_4tf>=50`；两组序列级交叉验证 `{02,05,09,11}`、`{04,10,13}` 相对 `Calib_def` 的五条件组均值 HOTA 增益均严格为正；五条件 `total_IDSW` 不高于 `Calib_def` 的 879。IDSW 门槛于任何 Round-2 新指标产生前补入预注册；TrackEval 分片并行仅是计算调度变化，不改变 tracker 输出、指标或选择规则。
+-  eligible 候选构造五目标 Pareto 前沿后，按 `max(mean_HOTA_5cond)`、`max(min_HOTA_A2_4tf)`、`max(mean_AssA)`、`max(mean_IDF1)`、`min(total_IDSW)`、tag 字典序确定唯一 primary。结果为 765/1152 通过最差分布门槛，267/1152 同时通过全部门槛与双组 CV。
+
+### 11.2 `half_dev` 冻结结果
+
+冻结 tag：`h0.50_b0.65_l0.30_t0.38_m2_w0.35_a0.12`。完整参数见 `G:\基准测试\_mot_v2_runs\score_calib_half_dev_round2\selection.json`；相对 `Calib_def` 的关键变化为 `low_ratio=0.30`、`tai_iou_thresh=0.38`、`min_track_len=2`、`w_app=0.35`、`alpha=0.12`。
+
+| 条件 | HOTA | AssA | DetA | IDF1 | MOTA | IDSW |
+|---|---:|---:|---:|---:|---:|---:|
+| A2_orig | 53.046 | 61.301 | 46.316 | 64.210 | 49.568 | 159 |
+| A2_pow18 | 51.624 | 62.007 | 43.262 | 63.067 | 48.667 | 102 |
+| A2_lin06 | 52.939 | 61.018 | 46.343 | 64.069 | 49.621 | 160 |
+| A2_pow06 | 52.369 | 59.055 | 46.982 | 62.435 | 46.774 | 205 |
+| A1_orig | 54.764 | 64.448 | 46.749 | 63.056 | 51.597 | 195 |
+
+五条件均值 HOTA=`52.948`、AssA=`61.566`、IDF1=`63.367`，最差 A2 分布 HOTA=`51.624`，总 IDSW=`821`；G1/G2 HOTA 增益分别为 `+0.259/+0.736`。A2_orig 上相对已调官方 `a2tt_d40_i45` 的 HOTA/AssA/IDF1/IDSW 均占优，但这只是 dev 证据，不能替代盲测。
+
+### 11.3 DanceTrack val 纯净盲测与结论
+
+- 在任何 DanceTrack tracking/TrackEval 前，把上述完整配置、25 序列 `full` 协议、同缓存四个对手及其参数来源写入 `G:\基准测试\_mot_v2_runs\specs\round2_preregistration.json`（UTC `2026-12-24T07:10:06Z`）。缓存 `dancetrack/val/yolo26s_i1280_c03` 的 25 序列、25,508 帧均通过 `load_sequence(require_reid=True)` 与 GMC 校验。
+- 对手为 TrackTrack DanceTrack 官方预设、TrackTrack MOT 固定全局参数、BoT-SORT 与 ByteTrack 固定参数；全部复用同一检测框、OSNet 与 GMC。结果为 **tracker-only**：无 AFLink/gb_interpolation，`dets_95=dets`，不与官方 leaderboard 数字直接比较。
+
+| tracker | HOTA | AssA | DetA | IDF1 | MOTA | IDSW | Frag |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **冻结 ConsensusMot** | **48.375** | **34.056** | 69.101 | 50.148 | 78.652 | 1826 | 4152 |
+| TrackTrack MOT fixed | 48.356 | 33.741 | **69.724** | 50.125 | **79.007** | **1539** | **3327** |
+| TrackTrack Dance preset | 48.241 | 33.999 | 68.891 | **50.611** | 77.701 | 2033 | 3763 |
+| BoT-SORT fixed | 45.105 | 30.345 | 67.439 | 45.484 | 77.302 | 1726 | 3016 |
+| ByteTrack fixed | 39.640 | 25.743 | 61.397 | 43.920 | 75.468 | 1669 | 3344 |
+
+相对同输入 HOTA 最佳对手 `tt_mot_fixed`，我方 HOTA/AssA/IDF1 仅 `+0.019/+0.315/+0.023`，但 **IDSW 多 287、Frag 多 825**，DetA/MOTA 也落后；相对 `tt_dance`，我方 IDF1 还低 `0.463`。因此 **P3 硬门未通过，不进入 Python/Rust 产品双实现**。完整结果位于 `G:\基准测试\_mot_v2_runs\round2_blind_dancetrack_val_full\`，五个 tracker × 25 序列输出与 per-sequence 指标均已核验齐全。
+
+### 11.4 维护指南
+
+- DanceTrack val 现已暴露一次，只能作为确认性证据；禁止根据其指标修改冻结配置后重刷同一集合。MOT17 `half_val` 与 MOT20 同样不得回头调参。后续算法改动必须先在允许的 dev 数据上形成新假设，并引入新的未暴露外部验证集做干净盲测。
+- 复现实验时必须先读两份预注册 JSON；不得用 DanceTrack 结果反向筛选 `ranking.json` 中其他候选。跟踪文件与 TrackEval 分片可断点复用，但任何配置变化都必须使用新 run 目录与新预注册，不得覆盖本轮证据。
+- 本轮仓库产品代码、Rust 与 golden 均未改；标准全套件实测 **2217 passed, 2 skipped**。缓存收割另有 MOT20 `public-uniform1` 4 序列、8,931 帧通过 `load_sequence`，置信度全部为显式映射后的 `1.0`，但未用于本轮调参或 DanceTrack 盲测。
