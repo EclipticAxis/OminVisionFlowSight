@@ -1,6 +1,6 @@
 # MotCore-V2 多目标跟踪内核重构与开源标杆超越计划
 
-> **版本**：0.4.0（2026-12-24）
+> **版本**：0.4.1（2026-12-24）
 > **范围**：`benchmark/mot_v2_proto/kalman.py`、`benchmark/mot_v2_proto/consensus_tracker.py`、`tests/test_mot_v2_consensus.py`、`tests/test_mot_v2_scale_dynamics.py`、本文件、`docs/mot-v2-tracker-handoff.md`、`PROJECT_BIBLE.md`（本阶段不改动 `ai/`、`rust/` 与既有 golden；`ScaleDampedKalman` 仅存在于原型沙箱，`ai/`、`rust/`、`visioncore/` 均无引用）
 > **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2240 passed, 2 skipped**；P3 产品落地**仍未触发**。0.3.2 §12 已完成 DanceTrack `tt_mot_fixed` 基线勘误并提交 `2a9be35`；0.4.0 §13 已在严格 `half_dev` 五条件完成尺度动力学 16 配置预注册消融——锚点 35 个 txt 与 Round-2 逐字节一致、指标零差异，**0/15 配置通过全部预注册 dev 硬门，`selected_tag=null`**，不改默认值、不追加网格、未触碰 `half_val`/MOT20/DanceTrack）
 > **交接说明**：2026-12-23 暂停交接时的历史背景、外部沙箱位置与踩坑备忘见 [mot-v2-tracker-handoff](mot-v2-tracker-handoff.md)（2026-12-24 续作结果持续回填该文件）；最新字段/缓存/评测契约与实测分数以本文档为准。
@@ -860,8 +860,8 @@ MOT20 缓存构建器在断点续跑与 ORT/torch 亲和线程修复后跑完退
 | 指标（第 6～40 帧均值） | `qfix=False`（旧量纲） | `qfix=True`（修量纲，`s_q=0.03`） |
 |---|---:|---:|
 | 尺寸通道卡尔曼增益 `K_size` | **0.999880**（饱和） | **0.541151**（正常融合） |
-| 平均 `|P[lw, vlw]|` 互协方差 | **≈ 0（抹平）** | **0.000215**（正常建立） |
-| 学到的平均 `|vlogw|` 尺度速度 | **0.000021** | **0.005760**（约 275 倍） |
+| 互协方差 `P[lw, vlw]` 绝对值均值 | **≈ 0（抹平）** | **0.000215**（正常建立） |
+| 尺度速度 `vlogw` 绝对值均值 | **0.000021** | **0.005760**（约 275 倍） |
 | 校正前尺寸对数预测误差 | **0.005999** | **0.000552**（缩小约 10.9 倍） |
 
 数学解释：在 legacy `predict` 中，每帧 `P[lw,lw]` 被注入约 `25` 的像素级方差，远大于 `R_size=0.0025`，于是 `K = P/(P+R) ≈ 1`；`correct` 后尺寸互协方差被 `(1-K)` 压缩到近零，速度状态无法从尺寸观测获得信息更新，`vlogw` 始终近零。这从机理上证明了两点：① 旧 KF 中“尺度速度外推”名存实亡，遮挡期实际是纯随机游走的尺寸先验；② `scale_q_unit_fix` 才是激活尺度动力学的必要前提。
@@ -876,3 +876,11 @@ MOT20 缓存构建器在断点续跑与 ORT/torch 亲和线程修复后跑完退
 - **下一轮正确路线（须另开新一轮预注册，本任务不执行）**：
   1. **先解决“盲测集已枯竭”问题**：本地 MOT17 train（两半）、MOT20 train、DanceTrack val 均已暴露。下一轮若要把 `qfix + znon` 方向推向验证，必须先引入**从未接触过 GT 的外部数据**（例如 DanceTrack `train`——本机未下载，官方 GT 公开；或 SportsMOT val）。若要利用其中一部分做 dev 调参/细化，必须事先划定另一半或另一数据集作为**一次性盲测集**，并在跑任何跟踪前写入不可覆盖的预注册。
   2. **在新 dev 假设上值得检验的改进点**（仅作下轮设计输入，本轮不跑）：`znon` 相对纯 `qfix` 会带来约 `+93` 的组内 Frag 增加（尽管仍低于 legacy 锚点），且 `qfix` 下像素位置 Q 与 log 尺寸 Q 的时间尺度耦合（`q_pos_ratio` 与 `r_size_ratio` 比例）尚未正交解耦；可探索非活跃轨仅清零长时丢失/未成熟轨的尺度速度、或把尺度速度阻尼时间常数与 `r_size_ratio` 联合做小规模因子消融。任何候选只有先在允许的 dev 上过预注册硬门，再到**未暴露外部盲测集**一次性通过 P3，才谈得上进入 `ai/` + `rust/` 产品双实现（届时 clean-room 双端实现必须直接使用正确量纲，不得把 legacy 量纲 bug 移植进产品）。
+
+### 13.7 后续外部 dev 阵地落地（0.4.1 交叉引用，完整契约见专项文档）
+
+上文第 1 点提到的“获取从未暴露的外部数据并分清 dev 与一次性盲测角色”已通过 **选项 A（DanceTrack `train` 40 序列）** 落地，完整预注册哈希、角色名单、密封机制、特征缓存封存与首轮 dev 读出见专项文档 [dancetrack-train-dev-blind-protocol](dancetrack-train-dev-blind-protocol.md)（1.0.0）。要点摘录：
+
+- `train` 40 序列在预注册后以固定盐值 SHA-256 排序切成 **20 `dev`**（`DanceTrack\train_dev`，可调参，5 折 CV 各 4 条）与 **20 `blind_reserved`**（GT 只在密封 zip 中，特征缓存 41 文件 SHA-256 在任何 dev 跟踪前封存）。
+- 在该全新 `train_dev` 上首轮只跑预先冻结的固定 6 方面板：`cm_qfix_z1`（即 §13 的 `q1r030_s00_z1`）对 `cm_r2frozen` COMBINED HOTA 仅 `+0.060`，且 **5 折只赢 2 折**（等权逐序列均值 HOTA 反而 `44.1375 vs 44.3733`，9 胜 11 负），预注册盲测提名门 `c2` 未过，且落后正确配置的 `tt_mot_fixed`（`dataset="DanceTrack"`，HOTA 48.792）**−1.774 HOTA**。**正式结果 `blind_candidate = null`，20 条盲测序列零暴露**，P3 产品落地不触发。
+- 跨域检验启示：§13 在 MOT17 `half_dev` 看到的 `qfix+znon` 小幅正信号**在 DanceTrack 域 dev 上未能转化为跨序列一致的 HOTA 优势**（COMBINED 微涨由少数长序列拉动，IDF1/AssA/Frag 对锚点有改善但折间不稳）。后续在 `train_dev` 上必须把**等权逐序列/折均值一致性**与 TrackTrack 真标尺（`tt_mot_fixed`）写进新的 dev 预注册门。

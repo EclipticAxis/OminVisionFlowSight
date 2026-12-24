@@ -1,4 +1,48 @@
-# 最新有效交接（2026-12-24 第五次交接：DanceTrack `tt_mot_fixed` 基线勘误，最高优先级，先读这一节）
+# 最新有效交接（2026-12-24 第六次交接：DanceTrack `train` 隔离 dev / 盲测阵地与首轮 dev 读出，最高优先级，先读这一节）
+
+## 0. 一句话状态
+
+DanceTrack `train` 40 序列已按**先于序列名单/GT 内容的预注册哈希规则**切成 **20 `dev` + 20 `blind_reserved`** 并物化完毕；两池 `yolo26s_i1280_c03` 特征缓存已建完，**盲测 41 个缓存文件在任何 dev 跟踪前已 SHA-256 封存**。首轮 dev 只跑了预注册的固定 6 方面板，唯一候选 `cm_qfix_z1` 未过盲测提名门（`blind_candidate = null`），**20 条盲测序列至今零跟踪、零 TrackEval、零明文 GT 落盘**，产品 `ai/`、`rust/` 与 golden 零改动，P3 不触发。
+
+## 1. 权威文档与不可变证据位置（新会话先读专项文档）
+
+- **专项设计/契约文档（必读）**：[dancetrack-train-dev-blind-protocol](dancetrack-train-dev-blind-protocol.md)（1.0.0：全部契约表、20+20 序列名单、5 折划分、预注册与密封 SHA-256 证据链、官方渠道快照、维护指南都在里面）。
+- **角色与路径速查**：
+  - `dev`（20 条，可调参、可读 GT）：`G:\基准测试\DanceTrack\train_dev\<seq>\{img1, seqinfo.ini, gt\gt.txt}`；特征缓存 `G:\基准测试\_mot_v2_cache\dancetrack\train_dev\yolo26s_i1280_c03\`。
+  - `blind_reserved`（20 条，一次性盲测专用）：`G:\基准测试\DanceTrack\train_blind_input\<seq>\{img1, seqinfo.ini}`（**没有 `gt`**）；特征缓存 `G:\基准测试\_mot_v2_cache\dancetrack\train_blind\yolo26s_i1280_c03\`（已封存 41 文件哈希）。
+  - 密封盲测 GT：`G:\基准测试\_sealed_blind_gt\dancetrack_train_blind_gt.zip`（SHA-256 `A214D172…96A`）；盲测缓存封存清单：`G:\基准测试\_sealed_blind_gt\dancetrack_train_blind_cache_seal.json`（SHA-256 `12DBC12A…0A14`）。
+  - 预注册：`dancetrack_train_split_and_protocol_prereg.json`（SHA-256 `FC6AFB66…75AC6`）；角色分配：`dancetrack_train_role_assignment.json`（SHA-256 `1D7F030A…51D12`）。
+  - dev 首轮结果：`G:\基准测试\_mot_v2_runs\dancetrack_train_dev_initial_reference\`（`metrics.json`、`blind_nomination.json`、`dev_reference_report.md`；自包含执行脚本归档在 `G:\基准测试\_mot_v2_runs\dancetrack_train_setup_scripts\`）。
+
+## 2. 首轮 dev 固定面板结果（tracker-only，20 条 dev，0~100）
+
+| tracker | HOTA | AssA | DetA | IDF1 | MOTA | IDSW | Frag |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `tt_mot_fixed`（TrackTrack MOT 全局参数 `0.6/0.7/0.7` + `dataset="DanceTrack"`） | **48.792** | **33.698** | **70.916** | **48.993** | 80.504 | **1401** | **2656** |
+| `tt_dance`（官方 Dance 预设 `0.6/0.6/0.8` + `dataset="DanceTrack"`） | 47.975 | 32.939 | 70.185 | 48.302 | 79.361 | 1722 | 2879 |
+| `cm_qfix_z1`（R2 冻结 + `scale_q_unit_fix=True` + `nonactive_scale_vel_zero=True`） | 47.018 | 32.019 | 69.358 | 47.376 | **80.625** | 1520 | 3142 |
+| `cm_r2frozen`（R2 冻结） | 46.958 | 31.651 | 69.995 | 46.765 | 80.235 | 1533 | 3393 |
+| `botsort_fixed` | 44.249 | 28.582 | 68.763 | 43.724 | 79.313 | 1622 | 2567 |
+| `bytetrack_fixed` | 37.792 | 23.070 | 62.196 | 41.036 | 77.361 | 1554 | 2876 |
+
+- **预注册提名门结果**：`c1`（对 `cm_r2frozen` COMBINED HOTA/AssA/IDF1 胜且 IDSW 低）= **True**（+0.060 / +0.368 / +0.611，IDSW -13，Frag -251）；**`c2`（≥4/5 折 HOTA 胜锚点）= False（只赢 2/5 折）**；**`c3`（胜过正确配置的 TrackTrack）= False（对 `tt_mot_fixed` HOTA -1.774、IDF1 -1.617）**。
+- **关键教训**：`cm_qfix_z1` 在 20 条里 **9 胜 11 负**，等权逐序列 HOTA 均值是 **44.1375 vs 44.3733（−0.236）**——COMBINED 的 +0.060 是少数长序列拉动的。**以后 dev 选参硬门必须同时卡 COMBINED 与折/逐序列等权一致性。**
+- **对标标尺更新**：`tt_mot_fixed`（`0.6/0.7/0.7` + `dataset="DanceTrack"`）在新 dev 池上再次大幅赢 `tt_dance`（+0.817 HOTA、IDSW 少 321）。后续 DanceTrack 域对标 TrackTrack 的主标尺用 **`tt_mot_fixed`（显式 `dataset="DanceTrack"`）**，`tt_dance` 仅作附加参照。外部 TrackTrack 运行一律传新 `dataset` 参数（见第五次交接 runner 解耦契约），不要再用 legacy `data_path` 传预设名。
+
+## 3. 盲测纪律与官方 test 渠道（覆盖一切旧渠道表述）
+
+1. **盲测池绝对禁碰**：20 条 `blind_reserved` 只有在 ① 候选在允许的 dev 上按预注册规则过门冻结、② 另写独立一次性盲测预注册并核验所有封存哈希未变之后，才能由专门盲测脚本运行一次。任何 dev 脚本都不得打开密封 GT zip。本轮提名未过，**严禁直接拿 `cm_qfix_z1` 去跑盲测池**。
+2. **旧集合仍禁调参**：MOT17 `half_val`、MOT20 train 全部划分、DanceTrack `val`（25 条）均已暴露一次，只能作确认证据；本地允许调参的是 **MOT17 `half_dev`** 和新的 **DanceTrack `train_dev`**。
+3. **DanceTrack test 官方渠道已核实活跃**：[CodaBench 竞赛 14885](https://www.codabench.org/competitions/14885/)（`Test Phase` `Current` 至 2039-12-31，每日最多 3 次、总上限 100 次，主榜 HOTA，非商业研究许可；上传**必须用户明确授权**）。公开榜榜首当前为 **90.50 HOTA**（公开榜混合在线/离线/系统方法，GitHub 手工 `LEADERBOARD.csv` 只收录 OC-SORT 55.7）。**“纯在线同输入 SOTA”和“官方公开总榜第一”分赛道报告**；MOT17 官方 test 现行渠道仍未独立核验。
+
+## 4. 测试与磁盘备注
+
+- 本次未改仓库 Python/Rust 代码（只加文档与仓库外脚本/数据）；全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2240 passed, 2 skipped**（两次提交 `2a9be35` 勘误、`ef9647d` 尺度动力学消融已在前序完成）。
+- G: 盘还留有约 **24.2 GB 纯临时冗余**（`G:\基准测试\_downloads\ms_tar_segments` 19.48 GB 分段副本、`_dancetrack_train_staging` 3.65 GB 早期预解压副本、`_downloads` 下几个测速小块目录约 1.1 GB）。沙箱策略拦截了 `Remove-Item -Recurse`，未强删；用户可在资源管理器里直接删掉这几个目录（专项文档 §5.3 列了精确清单），**不要删**正式数据目录、密封 GT 或原始归档 `DanceTrack.tar.gz`。
+
+---
+
+# 第五次交接（2026-12-24 早些时候，历史记录：勘误与尺度动力学预注册；最新阵地状态见顶部第六次交接）
 
 ## 0. 一句话结论与覆盖声明
 
