@@ -64,6 +64,9 @@ def default_jobs(has_gmc: bool, is_mot20: bool) -> list[tuple]:
         "min_box_area": 100.0,
         "max_time_lost": 50 if mot20 else 60,
         "data_path": "MOT20" if mot20 else "MOT17",
+        # 显式声明数据集语义（与 data_path 一致）：控制官方 TrackTrack 的
+        # 数据集分支（track.py:92 Dance 速度清零、run.py:72 aspect 过滤）。
+        "dataset": "MOT20" if mot20 else "MOT17",
     }
     ocsort_params = {
         "det_thresh": 0.4,

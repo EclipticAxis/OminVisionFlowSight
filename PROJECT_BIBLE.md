@@ -956,6 +956,7 @@ MainWindow.closeEvent()
 | 2026-12-24 | MotCore-V2 P0 收尾与 P1 共识原型消融/盲测（[设计](docs/mot-v2-tracker-design.md) 0.2.0）：修正共识原型两处错误测试期望并导出 `ConsensusMotConfig`/`ConsensusMotTracker`、接入 `consensus_mot` 消融分发；修复缓存构建器断点重写 `need=False` 目标删 `gmc.npz` 的 bug 与 ORT 绑核 24 线程自旋问题、补 `feature_imgsz` 等指纹；新增 `run_mot_v2_official_grid.py`（外部 runner 子进程隔离 + 断点/复用 + 统一 TrackEval + Pareto 前沿）；`half_dev` 上共识剥离相对匈牙利大幅正增益（同代价 +1.85～+3.57 HOTA、IDSW 降 40%～70%），但 TAI 外观豁免与多原型 K>1 未测出增量；预注册一次性 `half_val` 盲测未满足“HOTA/AssA/IDF1 同时胜”P3 硬门（A1 仅 IDSW 更低，A2 胜 IDF1/MOTA/IDSW 但 HOTA/AssA 略输），MOT20 私有 `full` 预注册盲测同样未过该门（赢 AssA/IDSW，HOTA/IDF1/MOTA 落后 TrackTrack MOT20 预设），曾误判 MOT20 公开 `det.txt` 二值列为截断损坏并加拒绝守卫，后经官方 `MOT20Labels.zip`（SHA-256 校验一致）逐字节比对证实为官方原生二值标记格式（两组精度均 >91%），已撤销拒绝守卫改为审计 + `--binary-conf-as` 显式统一映射，故未进入产品双实现 | 🚧 开发中（分支 `codex/mot-v2-tracker`，未合入 main；`ai/` 与 `rust/` 未改动） |
 | 2026-12-24 | MotCore-V2 Round-2 因果自标定联合选参与纯净外部盲测（[设计](docs/mot-v2-tracker-design.md) 0.3.0）：仅在 MOT17 `half_dev` 五个扰动条件完成 1152 配置联合网格，以最差 A2 HOTA、双组序列级 CV 和总 IDSW 硬门冻结 `h0.50_b0.65_l0.30_t0.38_m2_w0.35_a0.12`（均值 HOTA 52.948、最差 A2 51.624、总 IDSW 821）；DanceTrack val 25 序列在同检测/OSNet/GMC 下一次性预注册盲测，HOTA/AssA/IDF1 对 TrackTrack MOT fixed 仅 +0.019/+0.315/+0.023，但 IDSW 1826 对 1539、Frag 4152 对 3327，未过 P3 门，禁止在该集及已暴露 `half_val`/MOT20 回头调参；DanceTrack 25 序列与 MOT20 `public-uniform1` 4 序列缓存均通过加载验收，全套件 2217 通过、2 跳过，产品代码/Rust/golden 未改 | 🚧 开发中（分支 `codex/mot-v2-tracker`，未合入 main；不进入 P3 产品双实现） |
 | 2026-12-24 | MOT20 官方在线评测渠道勘误（[设计](docs/mot-v2-tracker-design.md) 0.3.1、[基准协议](docs/tracking-quality-benchmark.md) 0.2.5）：经页面与公开 API 复核，旧 MOTChallenge 网站存档不等于 MOT20 评测终止；现行 [CodaBench 竞赛 10050](https://www.codabench.org/competitions/10050/) 的 Testing Phase 为 Current、end=null。MOT20 test 纳入最终冻结后的一次性官方盲测，遵守八序列提交包、24 小时间隔和禁止服务器调参规则；上传需用户明确授权，MOT17 渠道另行核验 | 🚧 开发中（分支 `codex/mot-v2-tracker`，未合入 main） |
+| 2026-12-24 | TrackTrack 数据集分支与超参预设解耦及 DanceTrack `tt_mot_fixed` 基线勘误（[设计](docs/mot-v2-tracker-design.md) 0.3.2 §12）：查明原 Round-2 DanceTrack 盲测给 `tt_mot_fixed` 误传 `data_path="MOT17"`，关掉了官方在 DanceTrack 上对所有超参必开的 `track.py:92` New/Lost 宽高速度清零分支；仓库外 runner 解耦 `dataset`（显式参数、与序列名冲突抛错）/ `data_path`（仅 legacy 复现）/ `seq_name_default`，默认 aspect 过滤对齐官方，补 `run_meta` 审计字段与 15 项单测（子进程 import 副作用守护）。按独立基线勘误预注册（UTC 09:43:16Z 先写后跑）只重跑外部 `tt_mot_fixed`，我方与另 3 个对手只读复用原文件（100 个 txt 哈希逐字节一致、指标零差异、原 271 文件未变）：修正后 `tt_mot_fixed` 为 HOTA 48.718 / AssA 34.257 / IDF1 50.762 / IDSW 1605 / Frag 3459，我方冻结 48.375 相对其七项指标全部落后（HOTA -0.343、AssA -0.201、IDF1 -0.614、IDSW +221、Frag +693），原“+0.019 险胜、仅输 IDSW/Frag”结论作废；总体产品 P3 仍不触发，全套件实测 **2232 passed, 2 skipped**，`ai/`/`rust/`/golden 未改 | 🚧 开发中（分支 `codex/mot-v2-tracker`，未合入 main；不进入 P3 产品双实现） |
 
 ### 11.3 已知问题
 
@@ -967,6 +968,7 @@ MainWindow.closeEvent()
 | Rust 扩展未构建时 rust 跟踪后端不可用 | 低 | 默认 python 后端不受影响；构建见 [omintrack 设计文档](docs/rust-tracker-core.md) |
 | MediaPipe Hands 对非连续 ROI 切片抛 c_contiguous 错误且误恢复 writeable | 中 | 已修复并合入 main（PR #4 → `b4286d3`，[设计](docs/mediapipe-hands-compatibility.md) 1.1.0） |
 | 动画进行中销毁父控件时回调访问已析构 C++ `effect/widget`、延迟 `singleShot` 重启已删动画；测试中途反复析构 `QGuiApplication` 触发原生崩溃 | 高 | 已修复（分支 `codex/mot-v2-tracker`，待合入；`sip.isdeleted` 守卫 + session 级 `_shared_qapp` + 模块内冲刷 `DeferredDelete`，契约见 [qt-animation-lifecycle-safety](docs/qt-animation-lifecycle-safety.md)；全套件最终 2211 通过、2 跳过） |
+| `benchmark/mot_v2_protocols.json` 调参标记与已暴露数据纪律不一致（`mot20_train_half_dev` 标 `tuning_allowed=true`、`mot17...half_dev` 描述仍写“唯一允许调参”） | 低 | 未改代码行为；当前一律按设计 0.3.2 §11.4/§12.5 与交接顶部执行“MOT20 / `half_val` / DanceTrack 禁止回头调参”，后续协议文件升版本时收紧标记并补校验测试 |
 
 ---
 
@@ -1151,6 +1153,7 @@ if _is_mynew_model(path):
 | `benchmark/build_mot_v2_caches.py` | 按需 | 可断点续跑的私有低分/官方公开双检测缓存构建 CLI（动态批 OSNet 转换内置） |
 | `benchmark/run_mot_v2_ablation.py` | 按需 | 多进程并行参数消融与外部基线结果合并 TrackEval 排行（限制 BLAS 单线程防争抢） |
 | `benchmark/run_mot_v2_official_grid.py` | 按需 | 外部官方基线全局参数网格运行器（ThreadPool+subprocess 隔离、精确 resume、reuse 全序列输出统一重评、主进程 TrackEval 与 Pareto 前沿） |
+| `benchmark/run_mot_v2_official_baselines.py` | 按需 | 一键官方基线面板；`default_jobs` 的 TrackTrack 参数显式声明 `dataset`（与 `data_path` 一致），外部 runner `run_external_more.py` 按 `dataset`→legacy `data_path`→`seq_name_default` 解耦官方数据集分支（`track.py:92` Dance 速度清零与 `run.py:72` aspect 过滤），测试见 `tests/test_mot_v2_external_runner_semantics.py` |
 | `benchmark/mot_v2_proto/consensus_tracker.py` | 按需 | 共识关联原型 `ConsensusMotTracker` / `ConsensusMotConfig`（`consensus_peel`/`hungarian` 同代价切换、多原型外观库、TAI 与外观豁免） |
 | `gui/animations.py` | 按需 | 动画辅助与 `sip.isdeleted` 生命周期守卫（回调/延迟启动安全契约见 [qt-animation-lifecycle-safety](docs/qt-animation-lifecycle-safety.md)） |
 | `gui/squircle.py` + `gui/theme.py` | 推荐 | squircle 圆角基础设施与资产清单 |

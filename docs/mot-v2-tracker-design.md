@@ -1,8 +1,8 @@
 # MotCore-V2 多目标跟踪内核重构与开源标杆超越计划
 
-> **版本**：0.3.1（2026-12-24）
-> **范围**：`docs/mot-v2-tracker-design.md`、`benchmark/mot_v2_types.py`、`benchmark/mot_v2_cache.py`、`benchmark/build_mot_v2_caches.py`、`benchmark/run_mot_v2_ablation.py`、`benchmark/run_mot_v2_official_grid.py`、`benchmark/mot_v2_proto/`（含 `consensus_tracker.py`）及配套测试（阶段 0~2 沙箱阶段不改动 `ai/tracker.py`、`ai/tracker_backend.py` 与 `rust/omintrack` 默认行为）
-> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；P0/P1、Round-2 五条件自标定联合选参与 DanceTrack val 一次性预注册盲测均已完成——**所有盲测均未过 P3 门，未进入 `ai/`/`rust/` 产品落地**；MOT20 公开 `det.txt` 的原生二值 score 已按 §10 勘误为审计 + 显式统一映射，不再拒绝）
+> **版本**：0.3.2（2026-12-24）
+> **范围**：`docs/mot-v2-tracker-design.md`、`docs/mot-v2-tracker-handoff.md`、`PROJECT_BIBLE.md`、`benchmark/run_mot_v2_official_baselines.py`、`tests/test_mot_v2_external_runner_semantics.py`，以及仓库外沙箱 runner `G:\基准测试\_external_trackers\runner\run_external_more.py`；原型仍为 `benchmark/mot_v2_proto/`（本阶段不改动 `ai/tracker.py`、`ai/tracker_backend.py` 与 `rust/omintrack`）
+> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2232 passed, 2 skipped**；P3 产品落地**仍未触发**：MOT17 `half_val` 与 MOT20 私有 `full` 盲测未过 P3 维持原判，Round-2 DanceTrack val 经 §12 外部基线 `tt_mot_fixed` 分支语义勘误复评后，我方冻结结果在 tracker-only 七项指标上均落后修正后的 TrackTrack MOT 固定参数组；MOT20 公开 `det.txt` 原生二值 score 按 §10 审计 + 显式统一映射）
 > **交接说明**：2026-12-23 暂停交接时的历史背景、外部沙箱位置与踩坑备忘见 [mot-v2-tracker-handoff](mot-v2-tracker-handoff.md)（2026-12-24 续作结果持续回填该文件）；最新字段/缓存/评测契约与实测分数以本文档为准。
 
 
@@ -627,6 +627,8 @@ MOT20 缓存构建器在断点续跑与 ORT/torch 亲和线程修复后跑完退
 
 ### 11.3 DanceTrack val 纯净盲测与结论
 
+> **勘误提示（0.3.2，详见 §12）**：本节 `tt_mot_fixed` 在原预注册执行时误传 `data_path="MOT17"`，导致官方 `track.py:92` 的 DanceTrack 尺度速度清零分支未开启（官方在 DanceTrack 数据集上任何超参预设下都开启该分支）。下表保留作不可篡改的历史误配口径记录；按原实验意图修正 `tt_mot_fixed` 数据集分支后，其成绩为 **HOTA 48.718 / AssA 34.257 / IDF1 50.762 / IDSW 1605 / Frag 3459**，我方冻结结果相对它**七项指标全部落后**（HOTA -0.343），下文“HOTA 仅 +0.019 险胜、仅 IDSW/Frag 失利”的对比结论**作废**，以 §12 为准。我方冻结输出本身未经重跑或改动。
+
 - 在任何 DanceTrack tracking/TrackEval 前，把上述完整配置、25 序列 `full` 协议、同缓存四个对手及其参数来源写入 `G:\基准测试\_mot_v2_runs\specs\round2_preregistration.json`（UTC `2026-12-24T07:10:06Z`）。缓存 `dancetrack/val/yolo26s_i1280_c03` 的 25 序列、25,508 帧均通过 `load_sequence(require_reid=True)` 与 GMC 校验。
 - 对手为 TrackTrack DanceTrack 官方预设、TrackTrack MOT 固定全局参数、BoT-SORT 与 ByteTrack 固定参数；全部复用同一检测框、OSNet 与 GMC。结果为 **tracker-only**：无 AFLink/gb_interpolation，`dets_95=dets`，不与官方 leaderboard 数字直接比较。
 
@@ -651,3 +653,93 @@ MOT20 缓存构建器在断点续跑与 ORT/torch 亲和线程修复后跑完退
 - 官方入口为 [CodaBench `MOTChallenge-20 (MOT20)`](https://www.codabench.org/competitions/10050/)，竞赛 ID `10050`、Testing Phase ID `16383`；页面/API 显示阶段活跃且无截止日期。此前“旧站关闭所以 MOT20 无官方提交渠道”的表述作废，旧站存档与现行 CodaBench 评测必须区分。
 - 官方 Participation 规则要求 zip 根目录包含 `MOT20-01.txt` 至 `MOT20-08.txt` 八个文件，每行 10 列；服务器结果默认仅提交者可见，可选择公开。两次提交至少间隔 24 小时，并明确建议只提交一种方法设置，**评测服务器不得用于训练或调参**。
 - 因此后续路线增加一个一次性官方验收阶段：先在允许的 train/dev 上完成方法迭代，经未暴露本地盲测和 P3 硬门后冻结代码、配置、检测来源与速度口径，再生成官方 test 提交包。未经用户明确授权不上传；官方服务器分数返回后不得据其回头调参重刷。
+
+---
+
+## 12. TrackTrack 数据集分支与超参预设解耦及 DanceTrack `tt_mot_fixed` 基线勘误（0.3.2，2026-12-24）
+
+### 12.1 目标与背景（为什么）
+
+复核 §11.3 的 DanceTrack 盲测代码时发现：`tt_mot_fixed` 与 `tt_dance` 的最大差距不在超参，而在外部 runner 传给了 TrackTrack 不同的 `args.data_path`。
+
+- **官方机制**（源码逐行核实）：
+  1. `TrackTrack_official/tt_src/utils/etc.py` `set_parameters` 按 `vid_name` 设置 `args.data_path`：含 `'MOT17'` → `.../MOT17/...`，含 `'MOT20'` → `.../MOT20/...`，其余（含全部 `dancetrack*`）→ `.../DanceTrack/val/`（val）或 `.../DanceTrack/test/`（test）。**它与调用方想用哪套阈值超参无关**。
+  2. `trackers/track.py:92-94`：`if self.state != TrackState.Tracked and 'Dance' in self.args.data_path:` 将 `mean[6]`、`mean[7]`（cxcywh 状态的宽、高速度）清零——即 **New 与 Lost 轨迹不做宽高速度外推**。在 DanceTrack 上这是官方对**所有**超参组合必开的分支。
+  3. `run.py:72`：`if 'MOT' in data_path and w / h > 1.6: continue`——aspect 过滤只在 MOT 数据集启用，DanceTrack 不做 aspect 过滤。
+- **本次误配**：`docs/mot-v2-tracker-handoff.md` 第三次交接 §F Step 3 第 204-205 行本意是跑两组超参预设（Dance 官方预设 vs “未按 DanceTrack 调参的 MOT 固定全局参数对照”），且第 204 行已正确指出 `track.py:92` 分支要求 `data_path` 含 `"Dance"`。但预注册 `round2_preregistration.json` 给 `tt_dance` 传了 `data_path="DanceTrack/val"`（正确），却给 `tt_mot_fixed` 传了 `data_path="MOT17"`（把“超参预设来源是 MOT”误当成了数据集运行分支）。两者虽都显式设了 `post_max_aspect=1000000`（aspect 过滤均已关闭），但 `tt_mot_fixed` 因此**少开了官方必开的 New/Lost 宽高速度清零**。
+- **影响边界**：仅 DanceTrack val 盲测中的 `tt_mot_fixed` 受影响。`tt_dance` 的 `data_path` 已含 `DanceTrack`，无此问题；BoT-SORT / ByteTrack 不读该字段；MOT17 `half_dev`/`half_val` 与 MOT20 的 TrackTrack `data_path` 均传对。
+
+### 12.2 架构与修复契约（是什么）
+
+修复遵循两条原则：**① 新接口把“数据集语义”与“超参预设”彻底解耦；② legacy 历史 spec 保持 100% 可复现，绝不篡改已落盘证据。**
+
+仓库外沙箱 `G:\基准测试\_external_trackers\runner\run_external_more.py` 新增模块级纯函数（顶层不 import `trackers.*`、torch、cv2、trackeval）并在 `run_tracktrack_official` 的逐序列循环内解析：
+
+| 函数 / 字段 | 契约 | 说明 |
+|---|---|---|
+| `resolve_tracktrack_data_path(params, seq_name) -> (path, source)` | 三级优先级 | ① 显式非空 `params["dataset"]`（`source="dataset_param"`）；② 否则显式非空 `params["data_path"]`（`source="legacy_data_path"`，原样保留历史行为）；③ 都未传时按 `seq_name` 走官方默认（`source="seq_name_default"`），**不再硬编码 `"MOT17"`** |
+| `dataset` 规范化 | 大小写不敏感 | `mot17` → `"MOT17/train"`；`mot20` → `"MOT20/train"`；`dancetrack` 或 `dance` → `"DanceTrack/val"` |
+| `dataset` 防呆校验 | 不一致即抛 `ValueError` | `dataset` 非字符串、非法取值，或与 `seq_name` 所属数据集（含 `MOT17` / 含 `MOT20` / 其他）冲突时直接抛错拒绝执行 |
+| `resolve_tracktrack_post_filter(params, effective_data_path) -> (post_max_aspect, dance_scale_vel_zero)` | 显式优先，默认对齐官方 | 显式传了 `post_max_aspect` 就用显式值（如 `1000000` 即实际关闭）；未传时 `'MOT' in effective_data_path` 默认 `1.6`，否则默认 `None`（跳过 aspect 检查）。`dance_scale_vel_zero = ('Dance' in effective_data_path)` 为审计字段，跟踪内部仍由官方 `track.py` 自行判定 |
+| `stats[seq_name]` 审计字段 | 每次运行自证分支状态 | 新增 `data_path`、`data_path_source`、`dance_scale_vel_zero`、`post_max_aspect` 四个字段写入 `run_meta.json` |
+| `benchmark/run_mot_v2_official_baselines.py` `default_jobs` | 显式声明 `dataset` | `tt_params` 在保留 `"data_path"` 的同时新增 `"dataset": "MOT20" if mot20 else "MOT17"`（两者一致），签名不变 |
+| 测试与 import 副作用守护 | 子进程检查 | `tests/test_mot_v2_external_runner_semantics.py` 共 15 项：覆盖三级优先级、别名、冲突/非法拒绝、aspect 默认与显式优先、legacy 兼容；import 副作用按 `AGENTS.md` 与 `tests/_runtime_checks.py` 契约在**干净子进程**检查，不用进程内 `sys.modules` 断言；无 G: 盘环境下 runner 用例 skip、`default_jobs` 用例仍执行 |
+
+### 12.3 预注册、不可覆盖与完整性核验契约（硬约束）
+
+本次复评性质是**外部基线代码语义勘误**（修复对手运行分支以符合其官方代码在该数据集上的固有语义），**不是**我方跟踪器调参或重跑：
+
+- **预注册先行**：`G:\基准测试\_mot_v2_runs\specs\round2_dancetrack_tt_mot_fixed_branch_erratum_prereg.json`，UTC `2026-12-24T09:43:16Z` 用 `open('x')` 排他创建（先于任何修正版 tracking 或 TrackEval），SHA-256 `E7BC0401AD8BB05810B36700B0F54D947E715B66883C6C682905111B6C896449`。其中 pin 了 runner 修复后代码 SHA-256 与全部判据。
+- **执行前验证**：
+  - 新测试 15 项、`test_mot_v2_bench_infra.py` 16 项全绿；新测试在父进程预先 import `torch/cv2/trackeval` 后仍通过。
+  - 旧分支负对照冒烟：完全未改的旧参数（`data_path="MOT17"`）跑 `dancetrack0004` 前 200 帧，在原盲测环境（cwd=runner、BLAS 线程=1）与 `run_grid` 环境（cwd=仓库、默认线程）下各跑一次，均输出 636 行且与原 `external/tt_mot_fixed/dancetrack0004.txt` 前 200 帧**逐行完全一致**。
+- **唯一变量**：修正任务 `tt_mot_fixed` 从原参数中删除 `"data_path": "MOT17"`、新增 `"dataset": "DanceTrack"`，其余参数逐值不变（`det_thr=0.6, init_thr=0.7, match_thr=0.7, tai_thr=0.55, min_len=3, min_box_area=100, max_time_lost=40, penalty_p=0.2, penalty_q=0.4, reduce_step=0.05, post_max_aspect=1000000`，`app_source="reid"`）。
+- **复用与编排**：通过 `benchmark/run_mot_v2_official_grid.run_grid`（`jobs=[tt_mot_fixed]`、`reuse` 指向原 `trackers/<tag>`、`mode="full"`、`workers=1`、`resume=False`、`python_executable=sys.executable`）执行，只跑 1 个修正外部任务，主进程单次调用 `run_trackeval_for_tags`（`benchmark="DanceTrack", split="val"`，`GT_FOLDER=G:\基准测试\DanceTrack\val`，与 `run_mot_v2_ablation` 的 `mode="full"` 一致）。
+- **独立新目录**：结果写入 `G:\基准测试\_mot_v2_runs\round2_dancetrack_tt_mot_fixed_erratum\`（预注册前确认不存在），核心文件为 `erratum_report.json`、`final_erratum_report.md`、`metrics.json`、`grid_spec.json` 与自包含脚本 `run_erratum.py`。
+- **实测通过的完整性硬门**（任一失败即拒绝出结论）：
+  1. 4 个复用 tag（`cm_r2frozen`、`tt_dance`、`botsort_fixed`、`bytetrack_fixed`）× 25 序列共 100 个 `trackers/<tag>/<seq>.txt` 与原盲测文件 SHA-256 逐一相等（逐字节一致）；
+  2. 上述 4 个 tag 的 `combined` 与 `per_sequence` 全部指标与原 `metrics.json` **完全相等（零浮点差异）**，证明单次合并 TrackEval 与原 4 分片合并口径完全等价；
+  3. 原盲测目录快照清单 `specs/round2_dancetrack_original_blind_sha256_before_erratum.json` 中 271 个证据文件及原预注册 SHA-256 复核全部未变；
+  4. 修正版 `tt_mot_fixed` 全部 25 序列 `run_meta.json` 审计字段均为 `data_path="DanceTrack/val"`、`data_path_source="dataset_param"`、`dance_scale_vel_zero=True`、`post_max_aspect=1000000.0`。
+
+### 12.4 复评实测结果与结论修正
+
+口径仍为 **tracker-only**（同检测框、同 OSNet、同 GMC，`dets_95=dets`，无 AFLink / `gb_interpolation`），**不可与官方 DanceTrack leaderboard 直接比较**。
+
+修正后五方总表（25 序列 `full` COMBINED）：
+
+| tracker | HOTA | AssA | DetA | IDF1 | MOTA | IDSW | Frag |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `cm_r2frozen`（我方冻结，只读复用） | 48.375 | 34.056 | 69.101 | 50.148 | 78.652 | 1826 | 4152 |
+| **`tt_mot_fixed`（修正，官方 Dance 分支）** | **48.718** | **34.257** | **69.689** | **50.762** | **78.995** | **1605** | **3459** |
+| `tt_dance`（官方 Dance 预设，复用） | 48.241 | 33.999 | 68.891 | 50.611 | 77.701 | 2033 | 3763 |
+| `botsort_fixed`（复用） | 45.105 | 30.345 | 67.439 | 45.484 | 77.302 | 1726 | 3016 |
+| `bytetrack_fixed`（复用） | 39.640 | 25.743 | 61.397 | 43.920 | 75.468 | 1669 | 3344 |
+
+`tt_mot_fixed` 修正前后对比：
+
+| 版本 | HOTA | AssA | DetA | IDF1 | MOTA | IDSW | Frag |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 原误配（`data_path="MOT17"`，缺 Dance 速度清零） | 48.356 | 33.741 | 69.724 | 50.125 | 79.007 | 1539 | 3327 |
+| 修正（官方 Dance 分支开启） | **48.718** | **34.257** | 69.689 | **50.762** | 78.995 | 1605 | 3459 |
+| 修正 − 原误配 Δ | +0.362 | +0.516 | -0.035 | +0.637 | -0.012 | +66 | +132 |
+
+预注册判据判定（严格不等式：HOTA/AssA/IDF1 同时胜且 IDSW 更低）：
+
+- **对最佳 HOTA 对手（修正后 `tt_mot_fixed`）：未通过（`False`）**。四个分项 `HOTA_win / AssA_win / IDF1_win / IDSW_lower` **全为 `False`**。我方 Δ（ours − 修正后 `tt_mot_fixed`）：**HOTA -0.343、AssA -0.201、IDF1 -0.614、DetA -0.588、MOTA -0.343、IDSW +221、Frag +693、LocA -0.483**——七项主要指标全部落后。
+- **对全部 4 个对手逐一判定**：对 `tt_mot_fixed`、`tt_dance`、`botsort_fixed`、`bytetrack_fixed` 均为 `pass=False`。其中对 `tt_dance` 我方 HOTA（+0.134）、AssA（+0.057）、IDSW（1826 对 2033）占优，但 IDF1 低 0.463（50.148 对 50.611），不满足四条件同时严格成立。
+- **结论正式修正**：此前“我方在 DanceTrack 上以 +0.019 HOTA 险胜 TrackTrack MOT fixed、仅输 IDSW/Frag”的说法**作废**，它是 `tt_mot_fixed` 被关掉官方 Dance 分支后的失真表象。真实结论是：**在当前 tracker-only 同输入口径下，我方冻结 `cm_r2frozen` 在 DanceTrack val 上明显落后于开启官方 Dance 分支的 TrackTrack MOT 固定全局参数组，差距体现在关联精度（AssA/IDF1）、身份切换（IDSW）与轨迹连续性（Frag）全维度。**
+- **对追赶对手的重要启示**：修正后的 `tt_mot_fixed`（只是 MOT 固定阈值 `0.6/0.7/0.7` 配官方 Dance 尺度速度清零，未在 DanceTrack 调参）在**全部七项指标上胜过官方 `tt_dance` 预设**。这说明 TrackTrack 的竞争力主要来自迭代共识关联、轨迹感知出生抑制、严格确认与状态预测机制本身，而非按数据集调阈值；后续对标绝不能把 TrackTrack 的 `data_path` 分支弱化后再当强基线。
+- **总体产品 P3 维持不触发**：MOT17 `half_val`（A1/A2）与 MOT20 私有 `full` 此前未过 P3 的结果保持有效、不重跑不抹除；DanceTrack 上本次对比更清晰地未过门。`ai/`、`rust/` 与 golden 继续零改动。
+
+### 12.5 维护指南与后续 dev 假设边界
+
+- **后续跑 TrackTrack 外部基线的规则**：
+  - 新任务一律传 `dataset`（`"MOT17"` / `"MOT20"` / `"DanceTrack"`）或两个字段都不传以使用 `seq_name_default`；**禁止**再用 `data_path` 表达“参数预设来自哪个数据集”。
+  - `data_path` 仅作为 `legacy_data_path` 留作复现历史 spec；历史复现（如需要精确重放原误配）必须显式标注其为非官方语义的历史误配，不得混入主榜。
+  - 修改仓库外 runner 后，在本机运行 `venv\Scripts\python.exe -m pytest tests/test_mot_v2_external_runner_semantics.py tests/test_mot_v2_bench_infra.py` 验证；其他无 G: 盘的机器会自动 skip runner 文件用例。
+- **一个由本次勘误引出、但尚未在任何数据集上验证的算法假设（仅允许在允许的 dev 上验证）**：
+  - 对照代码：TrackTrack 在 Dance 分支下对 New/Lost 轨迹直接把 `w/h` 速度清零；而我方 `ConsensusMotTracker.update`（`consensus_tracker.py:459-461`）对所有轨统一调用 `tr.kf.predict(dt, miss_count=tr.misses)`，`ScaleDampedKalman.predict`（`kalman.py:104-130`）对像素速度与 log 尺寸速度（`vlogw, vlogh`）使用**同一个**阻尼系数 `d=exp(-dt/tau)`，且 `miss_count` 只放大过程噪声 Q 的位置标准差、不改变 log 尺寸速度衰减。`vel_tau_sec=5.0` 在 DanceTrack 20fps 下 `tau=100` 帧（`d≈0.990`），在 MOT17 30fps 下 `tau=150` 帧（`d≈0.993`）——**Lost 期间 log 宽高速度几乎不衰减地持续外推尺度膨胀/收缩**，New 轨同样如此。
+  - 假设内容：在遮挡、转身或新生轨尚未稳定时，持续外推 `vlogw/vlogh` 会系统性地把预测框拉大或拉小，损害 IoU 门控命中与关联纯度（对应 AssA/IDF1/Frag/IDSW）。
+  - **纪律**：以上只是物理/机制假设，**严禁据此在 DanceTrack val、MOT17 `half_val` 或 MOT20 上改参重刷**。若验证，只能在允许的 dev 数据（如 MOT17 `half_dev` 及明确声明的新 dev 划分）上以 clean-room 自写参数化（例如状态/丢失期相关的 log 尺寸速度阻尼与尺度不确定度增长解耦）做消融；即使 dev 显著为正，也必须冻结后到**从未暴露的外部数据集**做一次预注册盲测。
+- **已知协议元数据小债（本次未改行为，仅登记）**：`benchmark/mot_v2_protocols.json` 中 `mot17_train_frcnn_half_dev` 描述仍写“唯一允许调参的划分”，而 `mot20_train_half_dev` 也标了 `tuning_allowed: true`；鉴于 MOT20 train 已在 `full` 盲测暴露，当前纪律一律以本文件 §11.4 与交接顶部“禁止在 MOT20 回头调参”为准，后续协议文件升版本时同步收紧标记并补校验测试。

@@ -1,4 +1,51 @@
-# 最新有效交接（2026-12-24 第四次会话交接，最高优先级，先读这一节）
+# 最新有效交接（2026-12-24 第五次交接：DanceTrack `tt_mot_fixed` 基线勘误，最高优先级，先读这一节）
+
+## 0. 一句话结论与覆盖声明
+
+- **覆盖声明**：下方第四次交接第 3 节以及本文其他位置出现的“Round-2 DanceTrack 盲测我方 HOTA 以 +0.019 险胜 `tt_mot_fixed`、仅 IDSW/Frag 落后”的结论**已作废**。原因是原盲测给 `tt_mot_fixed` 误传 `data_path="MOT17"`，关掉了官方在 DanceTrack 上必开的 `track.py:92` New/Lost 宽高速度清零分支（详见 [设计](mot-v2-tracker-design.md) 0.3.2 §12）。
+- **修正后真相（tracker-only，25 序列 DanceTrack val `full` COMBINED，同缓存输入）**：我方冻结 `cm_r2frozen`（48.375 HOTA / 34.056 AssA / 50.148 IDF1 / 1826 IDSW / 4152 Frag）**未重跑、未改参**；修正后的 `tt_mot_fixed` 为 **48.718 HOTA / 34.257 AssA / 50.762 IDF1 / 1605 IDSW / 3459 Frag**。我方相对它 HOTA **-0.343**、AssA **-0.201**、IDF1 **-0.614**、DetA **-0.588**、MOTA **-0.343**、IDSW **+221**、Frag **+693**——**七项指标全部落后**，DanceTrack 本集 P3 子项未过，总体产品 P3（进入 `ai/` + `rust/`）**仍不触发**。
+- 修正后的 `tt_mot_fixed`（MOT 固定阈值 `0.6/0.7/0.7` + 官方 Dance 尺度速度清零，未在 DanceTrack 调参）甚至在**全部七项指标上胜过 `tt_dance` 官方预设**（48.241 / 33.999 / 50.611 / 2033 / 3763 等）。后续对标必须把“官方 Dance 分支开启的 TrackTrack”当真实强对手。
+
+## 1. 本次代码改动（未 commit）
+
+- 仓库内：
+  - `benchmark/run_mot_v2_official_baselines.py`：`default_jobs` 的 TrackTrack `tt_params` 新增 `"dataset": "MOT20" if mot20 else "MOT17"`（保留原 `data_path`）。
+  - `tests/test_mot_v2_external_runner_semantics.py`（新增 15 项测试）：覆盖纯函数解析与防呆；import 副作用在**干净子进程**检查（遵守 `AGENTS.md` 与 `tests/_runtime_checks.py` 契约），不依赖全套件 import 顺序；无 G: 盘时 runner 用例 skip、`default_jobs` 用例照跑。
+- 仓库外沙箱（不进 git，注意备份/同步）：
+  - `G:\基准测试\_external_trackers\runner\run_external_more.py`：新增纯函数 `resolve_tracktrack_data_path(params, seq_name)` 与 `resolve_tracktrack_post_filter(params, effective_data_path)`。
+    - 三级优先级：显式 `dataset`（`dataset_param`，与序列名所属数据集冲突或非法值抛 `ValueError`）→ 显式 `data_path`（`legacy_data_path`，100% 保留历史 spec 复现）→ 按 `seq_name` 官方默认（`seq_name_default`，不再硬编码 `"MOT17"`）。
+    - 默认 `post_max_aspect`：显式值优先；未传时 MOT 系 `1.6`、DanceTrack `None`（不过滤）。
+    - `run_meta.json` 的 `stats[seq_name]` 新增 `data_path`、`data_path_source`、`dance_scale_vel_zero`、`post_max_aspect` 审计字段。
+    - `DEVIATIONS["tracktrack_official"]` 文案同步更正。
+
+## 2. 预注册、证据与复现入口
+
+- **勘误预注册（先写后跑，`open('x')` 不可覆盖）**：`G:\基准测试\_mot_v2_runs\specs\round2_dancetrack_tt_mot_fixed_branch_erratum_prereg.json`
+  - 写入时间 UTC `2026-12-24T09:43:16Z`；SHA-256 `E7BC0401AD8BB05810B36700B0F54D947E715B66883C6C682905111B6C896449`。
+- **原盲测保护快照**：`G:\基准测试\_mot_v2_runs\specs\round2_dancetrack_original_blind_sha256_before_erratum.json`（271 个文件 SHA-256）。
+- **新复评目录（唯一有效勘误结果）**：`G:\基准测试\_mot_v2_runs\round2_dancetrack_tt_mot_fixed_erratum\`
+  - 编排脚本：`run_erratum.py`（用 `run_grid` 跑 `jobs=[tt_mot_fixed]` + `reuse` 四个原 `trackers/<tag>`，拒绝覆盖重跑）。
+  - 结果：`erratum_report.json`（含判据、逐序列 Δ、全部哈希核验结果）、`final_erratum_report.md`、`metrics.json`（与原盲测同 schema）、`ranked_summary.json`、`leaderboard.md`、`grid_spec.json`。
+- **已实测通过的核验**：
+  - 复用 4 方 × 25 序列共 100 个 txt 与原盲测逐字节相同；其 `combined` 与 `per_sequence` 指标与原 `metrics.json` 零差异相等；
+  - 原盲测 271 个文件与原预注册 SHA-256 全部未变；
+  - 旧参数 200 帧负对照冒烟在原环境（cwd=runner、线程=1）与 `run_grid` 环境（cwd=仓库）下均与原输出 636 行完全一致；
+  - 全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2232 passed, 2 skipped**。`ai/`、`rust/`、golden 未改。
+
+## 3. 下一步纪律与最高价值方向（覆盖下文一切冲突建议）
+
+1. **严禁回头刷已暴露集合**：DanceTrack val、MOT17 `half_val`、MOT20 一律不得因本次勘误或任何新想法去改我方参数重刷。原 `cm_r2frozen` 输出与两次预注册永久只读。
+2. **官方提交与“全球第一”口径**：
+   - 当前所有优势/劣势数字都是 **tracker-only**（无 AFLink/`gb_interp`，`dets_95=dets`），**不能与官方 leaderboard 比名次**。要冲官方 test 榜，需单独规划“系统完全体赛道”（检测器/候选池 `dets_95`/ReID/后处理属性全部显式标注）与“纯在线口径赛道”。
+   - MOT20 官方 test 渠道为 [CodaBench 10050](https://www.codabench.org/competitions/10050/)（活跃、24h 间隔、八序列 zip，**必须用户明确授权才上传**）；MOT17 官方现行渠道仍需独立核验，不能从 MOT20 外推。
+3. **下一轮方法迭代需要的干净验证资产（本机现状）**：MOT17 train（两半均已暴露）、MOT20 train 4 序列、DanceTrack val 25 序列 GT 均已暴露。真正的一次性盲测需要**未暴露外部数据**：DanceTrack `train`（官方 GT 公开，本机尚未下载；若用于调参则必须另留盲测集）或 SportsMOT val 等新场景。下载与建缓存属于独立工程，先写协议与预注册再跑。
+4. **候选 dev 假设（只在允许的 dev 上消融）**：
+   - **New/Lost 期尺度速度处理解耦**：TrackTrack 的 Dance 分支仅对 `track.py:92` 做一处改动就让 `tt_mot_fixed` HOTA +0.362、AssA +0.516、IDF1 +0.637。我方 `ScaleDampedKalman` 对 `vlogw/vlogh` 与像素速度共用 `tau = vel_tau_sec * fps`（`vel_tau_sec=5.0` → 100~150 帧，单帧衰减约 1%），`miss_count` 只放大 Q 的位置方差、不衰减尺度速度；`ConsensusMotTracker` 对 New/Lost 统一 `predict` 不清尺度速度。可在 **dev** 上 clean-room 验证“New/Lost 状态相关的 log 尺寸速度阻尼/不确定度增长”假设，但必须到未暴露外部集一次性验收。
+   - **连续性与低分找回**：我方修正后在 DanceTrack 的 `Frag` 比 TrackTrack 修正版高 693（4152 对 3459）、IDSW 多 221，在 MOT20 则是固定阈值切掉召回导致 DetA/IDF1 输。可在 dev 上围绕确认前容错、`low_conf_mode="two_stage"` 与 Lost 重关联代价做机制消融，禁止拿 DanceTrack 数字筛选配置。
+
+---
+
+# 第四次会话交接（2026-12-24，历史记录；其中 `tt_mot_fixed` 对比结论已被上方第五次交接勘误）
 
 ## Round-2 已完成：Step 1→3 全部执行，DanceTrack 盲测未过 P3 门
 
