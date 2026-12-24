@@ -99,6 +99,23 @@ def pending_write_targets(targets: list[tuple]) -> list[tuple]:
     return [t for t in targets if t[3]]
 
 
+def validate_public_conf_scores(conf_values: np.ndarray, seq_name: str) -> None:
+    """拒绝置信度列退化为纯 {0,1} 二值的公开检测缓存（防上游整数截断污染基线）。
+
+    正常检测器置信度为连续浮点；若 score 列被 int() 截断，绝大部分 <1 的分数变成 0、
+    仅精确 1.0 保留为 1，导致所有按 score 过滤的对手只看到 ~2%–4% 真框召回而整体失真。
+    仅当样本数 >=10、唯一值不超过 2 个且全部落在 {0.0, 1.0} 时拒绝，不误伤正常低置信度缓存。
+    """
+    vals = np.asarray(conf_values, dtype=np.float64).reshape(-1)
+    if vals.size >= 10:
+        u = np.unique(vals)
+        if u.size <= 2 and np.all((u == 0.0) | (u == 1.0)):
+            raise ValueError(
+                f"{seq_name}: 公开检测置信度列退化为纯 {{0,1}} 二值（疑似上游 det.txt 被整数截断），"
+                "拒绝构建会令置信度阈值基线严重失真的缓存；请更换含连续浮点 score 的公开 det.txt。"
+            )
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dataset", required=True)
@@ -294,6 +311,11 @@ def main(argv: list[str] | None = None) -> int:
                     )
 
             gmc_mat = gmc_future.result()[:n_frames].copy() if gmc_future is not None else None
+
+        if need_public and pub_frames:
+            validate_public_conf_scores(
+                np.concatenate([f.conf for f in pub_frames]), seq_name
+            )
 
         for m, det_key, out_seq, _need in pending_targets:
             frames = priv_frames if m == "private" else pub_frames

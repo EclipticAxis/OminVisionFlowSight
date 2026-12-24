@@ -2,7 +2,7 @@
 
 > **版本**：0.2.0（2026-12-24）
 > **范围**：`docs/mot-v2-tracker-design.md`、`benchmark/mot_v2_types.py`、`benchmark/mot_v2_cache.py`、`benchmark/build_mot_v2_caches.py`、`benchmark/run_mot_v2_ablation.py`、`benchmark/run_mot_v2_official_grid.py`、`benchmark/mot_v2_proto/`（含 `consensus_tracker.py`）及配套测试（阶段 0~2 沙箱阶段不改动 `ai/tracker.py`、`ai/tracker_backend.py` 与 `rust/omintrack` 默认行为）
-> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；P0 与 P1 的 dev 消融、MOT17 `half_val` 预注册盲测已完成——盲测未过 P3 门，**未进入 `ai/`/`rust/` 产品落地**；MOT20 缓存收尾与预注册 MOT20 盲测推进中）
+> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；P0、P1 dev 消融、MOT17 `half_val` 预注册盲测与 MOT20 私有输入预注册盲测均已完成——**盲测均未过 P3 门，未进入 `ai/`/`rust/` 产品落地**；MOT20 公开 `det.txt` 上游 score 被截断为 0/1 已加拒绝守卫并隔离标记）
 > **交接说明**：2026-12-23 暂停交接时的历史背景、外部沙箱位置与踩坑备忘见 [mot-v2-tracker-handoff](mot-v2-tracker-handoff.md)（2026-12-24 续作结果持续回填该文件）；最新字段/缓存/评测契约与实测分数以本文档为准。
 
 
@@ -74,6 +74,7 @@ MOTChallenge 已于 2026-04-16 关闭提交并冻结归档，MOT17/MOT20 test GT
   - 新构建的 `source_fingerprints[seq]` 统一含 `feature_imgsz`（P3 特征提取所用 YOLO 前向分辨率）、`feature_model`、`seqinfo`、`seqLength_full`、`partial_max_frames`、`osnet_min_conf`、`p3_centering`；`private` 额外记录 `det_conf`/`det_nms_iou`（数值），`public` 两项为 `null`（public 框原样来自 `det/det.txt`，不经私有 `conf/iou` 过滤，但 P3 特征从共享 `feature_imgsz` 前向图 ROIAlign 提取）。
   - 历史缓存（2026-12-23 及更早构建，含 MOT20 `MOT20-01`）的 `source_fingerprints` 可能没有 `feature_imgsz`；MOT20 `public-frcnn` 与 `yolo26s_i1600_c03` 的 `MOT20-01` 已核对构建脚本与目录时间戳均出自同一次 `--imgsz 1600` 运行。
   - **断点续跑只写 `need=True` 的目标**：`pending_write_targets` 过滤后，已完成（`need=False`）目标的 `detections.npz` 与 `gmc.npz` 绝不重写（防止覆盖写时以 `gmc=None` 清掉已有 `gmc.npz`）。`meta.json` 的 `has_gmc` 必须等于 `sequences` 中**所有序列目录均存在 `gmc.npz`**，禁止粘滞的 `old_flag or current_flag`。
+- **公开置信度语义审计契约（0.2.0 新增）**：除结构校验（`load_sequence` 的 offsets/形状/meta 一致）外，公开 `det.txt` 的 score（第 7 列）在写入 public 缓存前必须通过 `validate_public_conf_scores` 语义检查：样本数 `>=10` 时，若唯一值不超过 2 个且全部等于 `0.0`/`1.0`（典型为上游把浮点 score 用 `int()` 截断），直接抛 `ValueError` 拒绝生成缓存（正常低置信度浮点分布不会误伤）。2026-12-24 实测本地 MOT20 原始公开 `det/det.txt` 即中此毒（详见 §9.1），对应 `public-frcnn` MOT20 缓存与结果目录已写入隔离警告文件。
 - **特征构建线程契约（0.2.0 新增）**：`BatchedOSNetExtractor` 的 ORT `SessionOptions` 必须显式设置 `intra_op_num_threads`（`cpu_threads` 参数非 `None` 时取该正整数并校验 `>0`；默认 `None` 取 `available_cpu_count()` 进程亲和性可用逻辑核数）与 `inter_op_num_threads=1`，禁止把 `0`（物理机默认线程池）直接用于绑核受限进程。`build_mot_v2_caches.py` 启动时同时调用 `torch.set_num_threads(available_cpu_count())`，并暴露 CLI `--osnet-threads` 显式覆盖。
 - `<seq_name>/detections.npz`：
   - `xyxy`：`float32 (N_total, 4)`（全部帧拼接）；
@@ -220,7 +221,7 @@ MOTChallenge 已于 2026-04-16 关闭提交并冻结归档，MOT17/MOT20 test GT
    - `test_squircle.py` 的 `module` 级 `QGuiApplication` 不查 `.instance()` 且在模块结束于会话中途析构（前面 `test_mot_v2_bench_infra.py` 进程内导入 trackeval/scipy/OpenBLAS 改变了原生堆布局后，Qt offscreen 插件析构路径访问非法指针）；
    - 修复会话中途析构后，又暴露出 `gui/animations.py` 真实的生产级生命周期缺陷：动画 `finished` / `singleShot` / `valueChanged` 闭包在父窗口 `deleteLater()` 后触碰已析构的 C++ `effect/widget/anim`（PyQt6 槽内未捕获异常会转为 `0xC0000409` fastfail，析构中途解引用则直接 `0xC0000005` 访问冲突）。
 3. **修复（均含测试）**：`gui/animations.py` 统一 `sip.isdeleted` 存活守卫（存活路径行为不变）；`tests/conftest.py` 新增 session 级 `_shared_qapp`（完整 `QApplication`、全局保活到解释器退出），`test_squircle.py` 与 `test_sidebar_options_animation.py` 的 `qapp` 委托复用；`sidebar` 的 `window` teardown 在本模块内同步冲刷 `DeferredDelete`。
-4. **全套件实测**：P0.5 初次修复验证时为 `2206 passed, 2 skipped`；补入 `tai_active_only` 与 ORT 线程契约用例后的**全套件最终复跑**为标准命令 `venv\Scripts\python.exe -m pytest tests/ -q` 实测 **`2210 passed, 2 skipped in 74.52s`，EXIT=0**，零原生访问冲突。跟踪器专项 `pytest tests/test_tracker_rust_equivalence.py tests/test_tracker_snapshot.py` 显式单跑 **`32 passed in 1.65s`**（`ai/tracker.py`、`ai/tracker_backend.py`、`rust/` 与全部 golden 未改动）。注意不要在父 pytest 上加孤立 `-X utf8`：`test_visioncore_e2e_evidence.py` 用 `subprocess.run(text=True)` 按父 locale 解码子进程输出，父加 `-X utf8` 而 venv `sys.executable` 子进程不继承该 flag 时会导致 GBK 中文输出被按 UTF-8 解码失败（与跟踪器无关）。
+4. **全套件实测**：P0.5 初次修复验证时为 `2206 passed, 2 skipped`；补入 `tai_active_only` 与 ORT 线程契约用例后的**全套件最终复跑**为标准命令 `venv\Scripts\python.exe -m pytest tests/ -q` 实测 `2210 passed, 2 skipped in 74.52s`，补入 `validate_public_conf_scores` 守卫测试后的**最终全量复跑为 `2211 passed, 2 skipped in 63.16s`，EXIT=0**，零原生访问冲突。跟踪器专项 `pytest tests/test_tracker_rust_equivalence.py tests/test_tracker_snapshot.py` 显式单跑 **`32 passed in 1.65s`**（`ai/tracker.py`、`ai/tracker_backend.py`、`rust/` 与全部 golden 未改动）。注意不要在父 pytest 上加孤立 `-X utf8`：`test_visioncore_e2e_evidence.py` 用 `subprocess.run(text=True)` 按父 locale 解码子进程输出，父加 `-X utf8` 而 venv `sys.executable` 子进程不继承该 flag 时会导致 GBK 中文输出被按 UTF-8 解码失败（与跟踪器无关）。
 
 ### 6.3 缓存断点写入保护与 ORT/torch 亲和线程修复（P0.3 工程加固）
 
@@ -514,3 +515,75 @@ A2 R3/R4 纯 IoU TAI 精调头部结果（`half_dev`）：
 4. **`dancetrack_val_full` 本地前置资产缺口（本轮未测，绝不编造）**：
    - 协议 `dancetrack_val_full` 配置 `seqs="auto_all"` 需要 `_mot_v2_cache/dancetrack/.../meta.json` 缓存，但实测 `G:\基准测试\_mot_v2_cache` 下**尚无 `dancetrack` 目录**；
    - 原始目录 `G:\基准测试\DanceTrack\val` 虽有 25 条 val 序列 GT（20fps、约 3 万帧；同级第 26 个目录是 `seqmaps` 非序列），但**没有公开 `det/det.txt`**（`det` 检测文件 0/25 序列存在）。因此既不能跑纯公开框口径，也不能直接喂 `ConsensusMotTracker`（缺检测缓存）；临时用私有 YOLO 构建 3 万帧全特征缓存再跑对手基线是独立的大工程，且涉及口径 B 检测输入选择与 DanceTrack 专用对手参数核对，本轮如实记录为未执行项。后续若要补 DanceTrack 盲测，须先明确检测来源（下载官方公开 `det.txt` 或固定 YOLO26s `imgsz`/`conf` 私有缓存并新建与公开口径分开的协议名），一次性跑冻结参数，绝不用于选参。
+
+
+---
+
+## 9. MOT20 缓存验收、上游 `det.txt` 分数损坏审计与预注册盲测结果（2026-12-24）
+
+### 9.1 缓存验收与公开 `det.txt` score 截断事故审计
+
+MOT20 缓存构建器在断点续跑与 ORT/torch 亲和线程修复后跑完退出（退出码 0），自动验收对两套缓存的 `meta.json`（`sequences` 恰为 4 条指定序列、`has_gmc/has_reid/has_p3=True`）与全部 8 条序列逐一调用 `load_sequence` 做了**结构验收**，全部通过（报告 `G:\基准测试\_mot_v2_runs\logs\mot20_cache_verification.json`）：
+
+| 序列 | seqLength | 分辨率 (W×H) | 帧率 | 私有 `yolo26s_i1600_c03` 框数（均/帧） | 公开缓存框数（均/帧，score 已损坏） |
+|---|---|---|---|---|---|
+| MOT20-01 | 429 | 1920×1080 | 25 | 30,007（69.9） | 12,610（29.4） |
+| MOT20-02 | 2782 | 1920×1080 | 25 | 189,402（68.1） | 89,837（32.3） |
+| MOT20-03 | 2405 | 1173×880 | 25 | 322,383（134.0） | 177,347（73.7） |
+| MOT20-05 | 3315 | 1654×1080 | 25 | 428,475（129.3） | 381,349（115.0） |
+
+**但深入语义审计发现：MOT20 原始公开 `det/det.txt` 的第 7 列（score）已被上游整数截断损坏，结构验收查不出这种列值退化！**
+
+- 原始 `G:\基准测试\MOTChallenge\MOT20\train\<seq>\det\det.txt` 第 7 列**只有精确的 `0.0` 和 `1.0` 两个取值**（例如 `MOT20-01` 为 `0.0×8243` 和 `1.0×4367`；`MOT20-03` 有 **98.85%** 的框 `score=0`）。对比 MOT17 `det.txt` 第 7 列有 669 个连续小数值（0.05～1.0），属于典型的浮点 score 被 `int()`/`floor` 截断：所有 `<1.0` 的高置信框被截成 `0`，只有精确 `1.0` 留成 `1`。
+- 用逐帧 Hungarian IoU≥0.5（GT 取 `flag=1, class=1`）做独立验证（明确标注为自定义健康度诊断口径，非 TrackEval HOTA）：
+  - public 原始框**忽略 score 时**：全 MOT20 召回 **53.36%**、精度 **91.57%** —— **框坐标本身是健康的高精度公开检测框**；
+  - 只取 **`score==1`** 的框：召回只剩 **3.69%**（精度 87.81%）！
+  - 因此，所有按 score 阈值工作的跟踪器（TrackTrack `det_thr=0.4`、BoT-SORT `track_high=0.6`、ByteTrack `track_thresh=0.6`）在这份公开 `det.txt` 上**只能看到约 3.7% 真值召回的候选子集**，必然全面崩盘。
+- **隔离处置（不删除原文件、保留审计现场）**：
+  - `p1_blind_mot20_full_B1_public`（预注册的 MOT20 B1 公开输入评测）和 `mot20_official_panel_B1_public_full` 产生的 HOTA≈10～14、DetA≈3～5 的数字**全部作废、不计入任何结论或表格对比**；
+  - 已在 `G:\基准测试\_mot_v2_cache\mot20\train\public-frcnn\INVALID_SCORES_QUARANTINE.md` 及上述两个结果目录的 `INVALID_DATA_WARNING.md` 写入醒目警告；对应 `public-frcnn` MOT20 缓存的 **score 列隔离禁用**，直到用含连续浮点 score 的干净官方 MOT20 `det.txt` 重建（重建时需对公开目标 `--overwrite` 或清理该目标目录后重跑）；
+  - 已在构建器代码中加入 `validate_public_conf_scores` 拒绝守卫（§3.2 契约）和单元测试，从工程上防止未来再次静默生成这类毒缓存。
+
+### 9.2 MOT20 私有输入缓存健康度（`yolo26s_i1600_c03`，输入有效）
+
+`yolo26s_i1600_c03` 的 `conf` 来自 YOLO26s 直接输出，为正常连续浮点（如 `MOT20-03` 有 315,179 个不同值，`conf>=0.03` 全部保留）。用逐帧 Hungarian IoU≥0.5（GT `flag=1, class=1`，全 MOT20 共 **1,134,614** 个 GT 行人框，平均 **127 个/帧**，`MOT20-05` 最高密度约 195 个/帧）测得私有检测召回/精度：
+
+| `conf` 阈值 | IoU@0.5 召回 | IoU@0.5 精度 | 说明 |
+|---|---|---|---|
+| `>=0.03` | 59.48% | 75.08% | 低分全保留池上限 |
+| `>=0.10` | 45.75% | 81.76% | OSNet 特征提取最低线 |
+| `>=0.20` | 33.67% | 85.55% | — |
+| `>=0.30` | 25.34% | 87.65% | — |
+| `>=0.40` | 19.36% | 89.16% | 官方 MOT20 TrackTrack 预设 `det_thr=0.4` 所在线 |
+| `>=0.50` | **14.78%** | — | 我们预注册的 `A2_LOCKED` `birth_conf_thresh=0.5` 所在线 |
+
+**跨数据集置信度漂移实锤**：在 MOT17 A2 上 `track_high=0.45 / birth=0.5` 是好工作点，但在超拥挤 MOT20 上 YOLO26s 给密集小行人打分整体更低，阈值 `0.5` 会把原始检测召回砍到只剩 **14.78%**！这解释了后面 B2 盲测中我们候选 `DetA` 和 `MOTA` 落后的直接原因——不是共识关联本身失效（看下面的 AssA/IDSW 反而更好），而是出生置信度门把候选切得太狠。（注：诊断私有低分 `conf=0.03` 若用“每框独立新 ID”去跑含 `Identity` 指标的 TrackEval，会因 ~18 万个 track ID 触发 O(ids²) 矩阵分配而内存溢出；所以改用不建轨迹 ID 矩阵的逐帧 Hungarian IoU 匹配做健康度检查。）
+
+### 9.3 MOT20 预注册盲测结果（`yolo26s_i1600_c03`，`mode=full`，一次性、未调参）
+
+预注册文件 `G:\基准测试\_mot_v2_runs\specs\p1_preregistration_mot20_blind.json`（在任何 MOT20 评测前写死）与运行 spec 已落盘。B2 使用同一私有缓存输入（同框、同 OSNet、同 GMC），对手为 `run_mot_v2_official_baselines.py` 的 `default_jobs(is_mot20=True)` **固定 MOT20 官方预设参数**（ByteTrack `track_thresh=0.6/buffer=30/match=0.7/mot20=True`、BoT-SORT `high=0.6/low=0.1/new=0.7/buffer=30/match=0.7`、`otsort` 与 TrackTrack MOT20 预设 `det/init/match=0.4/0.4/0.55, max_time_lost=50`；注意这些是按 MOT20 官方约定预设的参数，并非针对本 YOLO26s 置信度分布调优），4 序列 `full` TrackEval COMBINED：
+
+目录 `G:\基准测试\_mot_v2_runs\p1_blind_mot20_full_B2_private`（官方单面板原始报告在 `mot20_official_panel_B2_priv_full`，数值完全一致）：
+
+| 配置 | HOTA | AssA | DetA | IDF1 | MOTA | IDSW | Frag |
+|---|---|---|---|---|---|---|---|
+| `tracktrack_official_osnet` | 30.34 | 41.33 | 22.44 | 39.85 | 27.63 | 1035 | 6945 |
+| `cm_A2_LOCKED`（**我们预注册锁定候选**） | 28.77 | 42.71 | 19.52 | 36.49 | 24.08 | 892 | 8439 |
+| `botsort_official_cachegmc_osnet` | 22.32 | 42.30 | 11.87 | 23.96 | 14.74 | 487 | 1742 |
+| `botsort_official_motion` | 22.30 | 42.28 | 11.85 | 23.94 | 14.73 | 488 | 1760 |
+| `bytetrack_official` | 21.70 | 40.87 | 11.58 | 23.14 | 14.33 | 472 | 1747 |
+| `ocsort_official` | 20.94 | 34.57 | 12.78 | 24.30 | 16.03 | 1138 | 7913 |
+
+**盲测结果判定（B2 有效输入，未过 P3 门）**：
+- 我们预注册的 `cm_A2_LOCKED` 得到 **HOTA 28.77 / AssA 42.71 / DetA 19.52 / IDF1 36.49 / MOTA 24.08 / IDSW 892 / Frag 8439**，排在 6 个配置中的**第 2 名**，仅次于 TrackTrack MOT20 预设（**HOTA 30.34 / AssA 41.33 / DetA 22.44 / IDF1 39.85 / MOTA 27.63 / IDSW 1035**），但明显领先其余官方预设（BoT-SORT 系 22.3 HOTA、ByteTrack 21.70、OC-SORT 20.94）。
+- 相对 TrackTrack 预设：我方 **AssA +1.38（42.71 对 41.33）、IDSW 少 143 次（-13.8%，892 对 1035）**，但 **HOTA -1.57、DetA -2.92、IDF1 -3.36、MOTA -3.55 落后**——同样**未满足 P3“盲测 HOTA、AssA、IDF1 同时胜出且 IDSW 更低”的硬门**。
+- 原因分析（事后归因，不在 MOT20 上回头改参重刷）：`A2_LOCKED` 的 `birth_conf_thresh=0.5` 和 `track_high_thresh=0.45` 继承自 MOT17 A2 的置信度标定，在 MOT20 上把召回切得太狠（§9.2 显示 0.5 阈值只剩 14.78% 原始召回），导致 `DetA/MOTA` 与 `IDF1` 受限；而在成功匹配的关联对之间，共识剥离与多帧一致性保持了更高的 AssA 与更低的 IDSW。
+
+### 9.4 P3 最终结论与后续可执行路径
+
+1. **P3 产品双实现落地维持“不进入”**：MOT17 `half_val`（A1/A2）与 MOT20 `full`（B2 私有有效口径）三次独立预注册盲测，没有任何一次实现 HOTA、AssA、IDF1 同时胜出且 IDSW 更低。`ai/` 与 `rust/` 及 golden 保持零改动，符合交接门槛。
+2. **修复 MOT20 公开口径的前置条件**：先从可信来源取得未做整数截断的官方 MOT20 `det.txt`（检查第 7 列为连续浮点、非纯 0/1），再清理/覆盖重建 MOT20 `public-frcnn` 缓存并重跑 B1（重建属于修复损坏输入，不是拿结果调参；候选参数仍保持预注册值或在新验证协议下重新预注册）。
+3. **下一轮算法迭代的正确切入点（须换新外部验证数据并预注册）**：
+   - **保留并继续强化已证实的核心**：`consensus_peel` 关联引擎与 GMC（跨 A1/A2 dev 均大幅正增量，且在 MOT20 `full` 上保持了比 TrackTrack 更高的 AssA 与更少 IDSW）。
+   - **做尺度/置信度分布自适应的阈值或候选分流**：本轮三处盲测失利的共同机制不是关联代价函数本身，而是固定绝对 `conf` 阈值跨序列段/跨数据集失配（MOT17 A2 `0.5` 好、MOT17 `half_val` 激进寿命/ORU 失效、MOT20 `0.5` 丢 85% 召回）。可在只用当前帧无监督统计量的前提下研究按候选分数分布（如高分分位数/软阈值）自适应归一化代价与出生门控，先在新的外部 dev 划分验证跨域稳健性。
+   - **移除或严格门控 ORU 虚拟观测回放**：A1 `half_val` 的主要掉分点来自 `MOT17-13` 相机运动场景，ORU 的插值虚拟观测在该场景伤害明显；若保留应按 GMC 残差与位移幅度严门控（或直接不启用，回到更简单稳定的基线配置做预注册验证）。

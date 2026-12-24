@@ -2,7 +2,7 @@
 
 > **版本**：1.0.0（2026-12-24）
 > **范围**：`gui/animations.py`、`tests/conftest.py`、`tests/test_squircle.py`、`tests/test_sidebar_options_animation.py`
-> **状态**：开发分支验证通过（分支 `codex/mot-v2-tracker`，未合入 main；`pytest tests/` 最终实测 `2210 passed, 2 skipped`，EXIT=0）
+> **状态**：开发分支验证通过（分支 `codex/mot-v2-tracker`，未合入 main；`pytest tests/` 最终实测 `2211 passed, 2 skipped`，EXIT=0）
 
 ## 1. 目标与背景
 
@@ -59,7 +59,7 @@ venv\Scripts\python.exe -m pytest tests/ -q
 ```
 
 - 原崩溃组合在修复前实测退出码 `-1073741819`；修复后连同后续 `test_visioncore_cutover_benchmark.py`、`test_default_backends.py` 组合 `97 passed`、EXIT=0。
-- 全套件标准命令实测：初次修复验证 `2206 passed, 2 skipped in 61.49s`；最终含后续新增用例的全量复跑 `2210 passed, 2 skipped in 74.52s`，EXIT=0，无访问冲突。
+- 全套件标准命令实测：初次修复验证 `2206 passed, 2 skipped in 61.49s`；含后续新增用例的历次全量复跑 `2210 passed, 2 skipped in 74.52s` 与最终加缓存守卫后 `2211 passed, 2 skipped in 63.16s`，EXIT=0，无访问冲突。
 
 ### 4.2 回归测试说明
 

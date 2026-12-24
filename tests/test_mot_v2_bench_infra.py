@@ -845,3 +845,20 @@ def test_official_grid_run_resume_reuse_half_val(tmp_path, monkeypatch):
     spec3["jobs"][0]["params"]["track_buffer"] = 90
     run_grid(spec3)
     assert sub_calls == [("j_new", {"track_buffer": 90})]
+
+
+def test_public_conf_degenerate_binary_rejected():
+    """公开检测置信度列若退化为纯 {0,1}（上游整数截断）必须拒绝；正常浮点分不误伤。"""
+    from benchmark.build_mot_v2_caches import validate_public_conf_scores
+
+    bad = np.array([0.0] * 97 + [1.0] * 3, dtype=np.float32)
+    with pytest.raises(ValueError, match="置信度列退化"):
+        validate_public_conf_scores(bad, "SYN-MOT20")
+    with pytest.raises(ValueError, match="置信度列退化"):
+        validate_public_conf_scores(np.ones(20, dtype=np.float32), "SYN-ALL1")
+
+    # 正常连续分数与单一非 0/1 常数分数均不触发误报
+    validate_public_conf_scores(np.linspace(0.01, 0.99, 100, dtype=np.float32), "OK-CONT")
+    validate_public_conf_scores(np.full(50, 0.5, dtype=np.float32), "OK-HALF")
+    # 样本极少（<10）时不误判 smoke 数据
+    validate_public_conf_scores(np.array([0.0, 1.0], dtype=np.float32), "OK-TINY")

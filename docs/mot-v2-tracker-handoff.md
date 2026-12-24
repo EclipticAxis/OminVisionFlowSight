@@ -17,7 +17,7 @@
 |---|---|---|
 | P0.1 修 2 个错误断言 | ✅ 完成 | `tests/test_mot_v2_consensus.py` 全绿；注意交接建议的 `cost3` 在 `reduce_step=0.05` 下也不接受 `0.68`，实际改用轮次可分矩阵 `cost4` 精确锁定降阈值行为，未改算法 |
 | P0.2 导出与接入并行消融器 | ✅ 完成 | `benchmark/mot_v2_proto/__init__.py` 导出共识类；`run_mot_v2_ablation.py` 支持 `tracker_type="consensus_mot"`；带合成间谍分发测试 |
-| P0.3 续跑 MOT20 缓存 | 断点续跑推进中（后台已挂自动验收） | 两套缓存（`yolo26s_i1600_c03` 与 `public-frcnn`）均已完成 `01` 和 `02`，续跑 `03/05`；修掉了构建器在部分目标 `need=False` 时重写并删除其 `gmc.npz` 的真实 bug（`pending_write_targets`），并修复了 ORT CPU EP 在绑核下默认 24 线程自旋导致缓存构建极慢的问题（`BatchedOSNetExtractor.cpu_threads` 默认取进程亲和核数，torch 同步 `set_num_threads`）。自动验收与 MOT20 盲测流水线在后台等待构建退出 |
+| P0.3 续跑 MOT20 缓存 | ✅ 构建与结构验收完成；⚠️ public 上游 score 截断已隔离 | 私有 `yolo26s_i1600_c03` 4 序列全部完整可用（连续 YOLO score）；`public-frcnn` 框坐标正常但上游 `det.txt` score 被整数截断成纯 `{0,1}`（`score==1` 框只覆盖 3.69% GT 召回），B1 公开框评测数字作废并已在缓存/结果目录写 `INVALID_*` 警告；新增 `validate_public_conf_scores` 守卫杜绝再次生成纯 0/1 置信度缓存 |
 | P0.4 高分辨率基线榜与对手补网格 | ✅ 完成 | 新增仓库内 `benchmark/run_mot_v2_official_grid.py`（支持断点 `resume`、`reuse` 全序列输出只读复用并统一重评 TrackEval、Pareto 前沿）。A2 面板 + 69 新网格（共 74 标签）与 A1 39 新网格 + 24 复用（共 63 标签）全部完成 |
 | P0.5 全套件原生崩溃核查 | ✅ 根因定位并修复 | 推翻交接“纯 GC 时机”猜测（`gc.disable()` 后仍崩）。真实原因是模块中途析构 `QGuiApplication` 叠加 `gui/animations.py` 回调解引用已析构 C++ 对象 / 延迟定时器重启死对象。修复后标准 `pytest tests/` 无原生崩溃全绿（详见 `docs/qt-animation-lifecycle-safety.md`） |
 
@@ -39,7 +39,7 @@
    - **A2 补充盲测**（`yolo26s_i1440_c03` `half_val`，锁定 `A2_LOCKED = {track_high_thresh:0.45, birth_conf_thresh:0.5, min_track_len:3, tai_iou_thresh:0.38, tai_app_exempt_sim:0.0}`）：`half_dev` 53.42，盲测 **HOTA 51.11 / AssA 58.21 / IDF1 61.32（全场最高）/ MOTA 47.58（全场最高）/ IDSW 134**（第 3/8）。对盲测 HOTA 对手榜首 `a2tt_d40_i50`（51.59 / 58.68 / IDF1 60.70 / MOTA 45.28 / IDSW 172），我方 **IDF1/MOTA/IDSW 胜但 HOTA -0.48、AssA -0.47 未同时胜出**——同样**未满足 P3 硬门**。目录 `G:\基准测试\_mot_v2_runs\p1_blind_a2_half_val_locked`。
    - **纪律声明**：`half_val` 只按预注册跑了一次；后续**不得根据 `half_val` 结果回头调参再刷 `half_val`**。P3（进入 `ai/` 与 `rust/omintrack` 双实现落地）前提未满足，本轮**明确不进入 P3**；`ai/tracker.py`、`ai/tracker_backend.py`、`rust/` 与 13 个既有 golden 全程零改动。若继续算法迭代，必须换用/新增外部验证数据（新序列划分或新数据集并如实披露旧 `half_val` 已暴露一次），并重新预注册。
 4. **MOT20 与 DanceTrack**：
-   - MOT20 盲测已在任何 MOT20 评测前预注册写死（`G:\基准测试\_mot_v2_runs\specs\p1_preregistration_mot20_blind.json`）：`mode=full` 下 B1 `public-frcnn` 输入测 `A1_LOCKED`、B2 `yolo26s_i1600_c03` 输入测 `A2_LOCKED`，对手为 `run_mot_v2_official_baselines.py` 固定的 MOT20 官方预设参数。缓存验收与盲测流水线结果落盘在 `G:\基准测试\_mot_v2_runs\p1_blind_mot20_full_B1_public` 与 `..._B2_private`（完成状态以这两目录的 `leaderboard.md` 为准，设计文档 §9 同步记录）。
+   - **MOT20 预注册盲测已执行完毕**（预注册 `specs/p1_preregistration_mot20_blind.json`，结果汇总见设计 §9）：有效输入 B2（`yolo26s_i1600_c03` `full`）中我方预注册 `cm_A2_LOCKED` 为 **HOTA 28.77 / AssA 42.71 / DetA 19.52 / IDF1 36.49 / MOTA 24.08 / IDSW 892**（6 配置中排第 2），低于 TrackTrack MOT20 预设（**30.34 / 41.33 / 22.44 / 39.85 / 27.63 / 1035**）的 HOTA/DetA/IDF1/MOTA，但 **AssA +1.38、IDSW 少 143 次（-13.8%）**，**仍未过 P3 同时胜出硬门**。失利主因是 MOT20 的 YOLO26s 置信度更低（`conf>=0.5` 原始召回只有 14.78%），`birth=0.5` 跨域失配砍掉了召回，而非共识关联恶化。B1（`public-frcnn`）因上游 `det.txt` score 损坏全部作废（目录内已放 `INVALID_DATA_WARNING.md`，严禁引用其分数）。结果目录 `G:\基准测试\_mot_v2_runs\p1_blind_mot20_full_B2_private`
    - `dancetrack_val_full` **未测**：本地 `_mot_v2_cache` 无 `dancetrack` 缓存，且 `G:\基准测试\DanceTrack\val` 25 条 GT（20fps、约 3 万帧）**没有公开 `det/det.txt`**（`seqmaps` 是第 26 个非序列目录）。不要误调 `resolve_protocol` 后直接跑而报缓存不存在。
 
 ### D. 对下方旧交接 §1～§7 的逐条勘误索引
