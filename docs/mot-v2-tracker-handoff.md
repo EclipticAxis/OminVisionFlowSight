@@ -52,6 +52,17 @@ DanceTrack `train` 40 序列已按**先于序列名单/GT 内容的预注册哈�
   - `no_app_on_low=False`（低分开外观）单独开大幅掉分（`w=0` 时掉到 42.8–43.1 等权 HOTA），但与 `w_angle=0.05` 组合出现强正协同（`w_angle` 主效应 **+0.918 等权 HOTA / +1.096 IDF1**，交互 `low_app×w_angle` **+0.689 / +1.057 AssA**）——方向先验约束住外观后，低分外观才能帮到匹配。
 - 最好配置 `ta0_t38_la1_w05`（`no_app_on_low=False, w_angle=0.05`，其余 TAI 同锚点）：COMBINED HOTA **47.413**、等权 HOTA **44.658**（+0.521）、AssA 32.534、IDF1 47.807、Frag 3084（−58），6 门过 4 门，但 **IDSW 1556（比锚点 1520 多 36，`g5` 未过）**、**折胜 3/5（`fold_1` −1.425、`fold_4` −1.402，`g2` 未过）**，且离 `tt_mot_fixed`（48.792 / IDSW 1401）仍差 **−1.379 HOTA、IDSW +155**。不要拿它去跑盲测。
 
+## 6. 方向 1（双 dev：非对称/门控低分外观融合 + 确认严格度）已跑完（`selected_tag=null`，盲测继续零暴露）
+
+- 模型沙箱改动：`benchmark/mot_v2_proto/consensus_tracker.py` 新增默认 `low_app_fusion_mode="inherit"` 与 `low_app_max_angle_dist=0.5`（默认走 `_combine(app_valid)`，与历史逐位一致）；`min_only`（低分 `min(c_base, d_app+penalty_low)`，外观只降不升代价）与 `gated_min`（叠加 `d_angle<=0.5` 方向门）仅供消融。新增 `tests/test_mot_v2_low_app_fusion.py`（6 项），预注册前全套件 **2249 passed, 2 skipped**。`ai/`、`rust/` 零改动。
+- 预注册：`G:\基准测试\_mot_v2_runs\specs\dual_dev_lowapp_gated_lifecycle_prereg.json`（UTC `2026-12-24T14:38:18Z`，SHA-256 `8ACEC3D4668CF4A052FCAF5295D47D5C9C3E358A9CDB1F32C28B68F7FF91B57B`）。产物：`G:\基准测试\_mot_v2_runs\dual_dev_lowapp_gated_lifecycle\`（**以退出码 0 干净完成**）。
+- **三重逐字节锚点全过**：`off_l2_w00` 在 D 池 20 个 txt（对首轮 `cm_qfix_z1`）和 M 池五条件 35 个 txt（对 §13 `q1r030_s00_z1`）全部 SHA-256 逐字节一致、指标差 `0.0`；次锚点 `lin_l2_w05` 的 20 个 txt 与上轮 `ta0_t38_la1_w05` 也逐字节一致。盲测 20 序列零跟踪/零评测/零读 GT，封存哈希前后不变。880 个跟踪任务仅 141s。
+- **正式判定**：跨域晋升硬门（D 池等权 HOTA ≥+0.30、≥4/5 折胜、IDSW 严格下降、Frag 不增、COMBINED 三项不降；且 M 池五条件 mean HOTA 不降、总 IDSW 不增、最差 A2 不降）**0/15 通过，`selected_tag=null`，`blind_worthy_count=0`**。
+- 核心结论（强烈跨域一致）：
+  1. **`min_only` / `gmin`（低分外观降代价）被彻底证伪**：8 个配置全部 **8 门全挂（`FAIL(8)`）**——D 池 IDSW 均值从 1520 暴涨到 **2611 / 2242**，M 池 IDSW 也从 805 涨到 **996 / 952**。**根因**：`consensus_peel` 是互最近邻（`argmin`）剥离，单向下调部分低分边的代价会翻转“这条低分偏好哪条轨”的列 `argmin` 顺序，让 `Lost` 轨/邻近轨抢走本属于别人的低分并连锁错位——**今后不要在混池互最近邻架构里靠降代价救援，必须改匹配池隔离结构**。
+  2. **`min_track_len=3`（严格出生确认）确实跨域降 IDSW**：M 池总 IDSW 从 805 降到 **701～729（−9~13%）**，D 池 IDSW 也严格下降（如 `off_l3_w00` 到 **1453**，−67）。代价是晚 1 帧确认输出导致早期 HOTA 微降。
+  3. 综合最好的 **`lin_l3_w05`**（`min_track_len=3` + `no_app_on_low=False` + `w_angle=0.05`）在 D 池大幅追近 TrackTrack：COMBINED HOTA **47.746**（等权 **44.929**，比锚点 **+0.792**）、IDF1 **48.584**、AssA 33.091、IDSW **1470**（−50）、Frag 3027（−115），**把对 `tt_mot_fixed` 的 HOTA 差距从 −1.774 缩小到 −1.046、IDF1 差距从 −1.62 缩小到 −0.41**（M 池总 IDSW 也降到 729）；**但未过 `d2`（D 折胜仍 3/5）、`m1`（M mean HOTA −0.084）、`m3`（M 最差 A2 −0.28）**，因此**不是合格盲测候选，严禁直接拿去跑盲测池或旧暴露集**。
+
 ---
 
 # 第五次交接（2026-12-24 早些时候，历史记录：勘误与尺度动力学预注册；最新阵地状态见顶部第六次交接）

@@ -43,6 +43,7 @@ EXPECTED_CONFIG_FIELDS = {
     "gmc_enabled": True,
     "scale_q_unit_fix": False, "scale_q_size_ratio": 0.03,
     "scale_vel_tau_sec": 0.0, "nonactive_scale_vel_zero": False,
+    "low_app_fusion_mode": "inherit", "low_app_max_angle_dist": 0.5,
 }
 
 

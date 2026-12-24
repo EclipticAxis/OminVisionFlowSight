@@ -131,6 +131,15 @@ class ConsensusMotConfig:
     # True：对 state != "tracked"（New 或 Lost）在 predict 前清零尺度速度均值
     nonactive_scale_vel_zero: bool = False
 
+    # 低分外观融合模式（默认 "inherit" 与历史逐位一致，仅供 dev 消融）：
+    # "inherit"：沿用 no_app_on_low 的线性加权重归一化（默认）；
+    # "min_only"：低分列取 min(c_base, emb_cost)，emb_cost = d_app + penalty_low（直接外观距离代价），
+    #            外观只在自身距离（加相同低分罚）低于几何基准代价时降低低分代价，绝不抬高代价；
+    # "gated_min"：min_only 基础叠加方向门，仅 d_angle <= low_app_max_angle_dist 时允许上述外观降代价。
+    # 非 "inherit" 模式下 no_app_on_low 被忽略（低分外观是否参与由本字段决定）。
+    low_app_fusion_mode: str = "inherit"
+    low_app_max_angle_dist: float = 0.5  # 仅 "gated_min" 用；d_angle∈[0,1]，0.5 对应方向差 <=90°
+
 
 def _iou_matrix(a, b):
     """xyxy 两组框的 IoU 矩阵，a (N,4)、b (M,4) -> (N,M)。"""
@@ -626,6 +635,15 @@ class ConsensusMotTracker:
         逐对归一化：有效权重和为 0 回退纯 d_geo；normalize_cost_weights
         True 时 cost = sum(w*d)/sum(w)，False 时
         cost = clip(sum(w*d) + penalty, 0, 1)。
+        low_app_fusion_mode（默认 "inherit"）：
+        - "inherit"：严格按上述公式与 no_app_on_low 计算（历史行为逐位不变）；
+        - "min_only"：低分列取 min(c_base, emb_cost)，其中 c_base 为低分不含外观的基准代价，
+          emb_cost = d_app + penalty_low（同一低分罚，无效特征对或非 gate 边恒 1.0）；
+          外观只降低或不改变低分代价，绝不抬高，且低分列永不触发新建轨迹；高列同 c_base；
+          非 inherit 模式均忽略 no_app_on_low；
+        - "gated_min"：在 min_only 上叠加方向门——仅 d_angle <= low_app_max_angle_dist
+          的低分对允许取 min，否则回退 c_base（d_angle 在此模式下即使 w_angle==0 也算出供门控，
+          但 w_angle==0 时角度项不进入代价加权和）。
         硬门：iou >= max(iou_min_gate, extra_iou_floor) 且（未开 maha 门或
         m2 <= maha_gate 或 iou >= 0.5）。合法边 cost clip 到 [0, 0.999999]，
         保证 cost < thr 判定与 1.0 占位无歧义。
@@ -668,8 +686,9 @@ class ConsensusMotTracker:
                     app_sim = tr.app_bank.similarity_vec(det_feat, self.frame_idx)
                     d_app[i] = np.clip(1.0 - app_sim, 0.0, 1.0)
                     app_valid[i] = det_valid
-            if low_mask is not None and cfg.no_app_on_low:
-                app_valid &= ~low_mask[None, :]
+        app_valid_all = app_valid.copy()
+        if low_mask is not None and cfg.no_app_on_low:
+            app_valid &= ~low_mask[None, :]
 
         d_conf = np.zeros((n_t, n_d), dtype=np.float64)
         det_conf = self._conf[det_ids]
@@ -680,37 +699,57 @@ class ConsensusMotTracker:
             d_conf[i] = np.abs(pred - det_conf)
 
         d_angle = np.zeros((n_t, n_d), dtype=np.float64)
-        if cfg.w_angle > 0.0:
+        if cfg.w_angle > 0.0 or cfg.low_app_fusion_mode == "gated_min":
             d_angle = self._angle_dists(tracks, det_ids, tb, db)
-
-        num = cfg.w_iou * d_geo
-        den = np.full((n_t, n_d), cfg.w_iou, dtype=np.float64)
-        if app_enabled:
-            num = num + cfg.w_app * d_app * app_valid
-            den = den + cfg.w_app * app_valid
-        if cfg.w_conf > 0.0:
-            num = num + cfg.w_conf * d_conf
-            den = den + cfg.w_conf
-        if cfg.w_maha > 0.0:
-            num = num + cfg.w_maha * d_maha
-            den = den + cfg.w_maha
-        if cfg.w_angle > 0.0:
-            num = num + cfg.w_angle * d_angle
-            den = den + cfg.w_angle
-        if cfg.normalize_cost_weights:
-            out = np.where(den > 0.0, num / np.maximum(den, 1e-12), d_geo)
-        else:
-            out = num
-
-        if apply_penalty_low and low_mask is not None and n_d:
-            out = out + np.where(low_mask, cfg.penalty_low, 0.0)[None, :]
 
         iou_floor = max(cfg.iou_min_gate, float(extra_iou_floor))
         gate = iou >= iou_floor
         if cfg.use_maha_gate:
             gate &= (m2 <= cfg.maha_gate) | (iou >= 0.5)
-        out = np.clip(out, 0.0, 0.999999)
-        out = np.where(gate, out, 1.0)
+
+        def _combine(av):
+            num = cfg.w_iou * d_geo
+            den = np.full((n_t, n_d), cfg.w_iou, dtype=np.float64)
+            if app_enabled:
+                num = num + cfg.w_app * d_app * av
+                den = den + cfg.w_app * av
+            if cfg.w_conf > 0.0:
+                num = num + cfg.w_conf * d_conf
+                den = den + cfg.w_conf
+            if cfg.w_maha > 0.0:
+                num = num + cfg.w_maha * d_maha
+                den = den + cfg.w_maha
+            if cfg.w_angle > 0.0:
+                num = num + cfg.w_angle * d_angle
+                den = den + cfg.w_angle
+            if cfg.normalize_cost_weights:
+                out_c = np.where(den > 0.0, num / np.maximum(den, 1e-12), d_geo)
+            else:
+                out_c = num
+            if apply_penalty_low and low_mask is not None and n_d:
+                out_c = out_c + np.where(low_mask, cfg.penalty_low, 0.0)[None, :]
+            out_c = np.clip(out_c, 0.0, 0.999999)
+            return np.where(gate, out_c, 1.0)
+
+        if cfg.low_app_fusion_mode == "inherit":
+            return _combine(app_valid), gate
+        if cfg.low_app_fusion_mode not in ("min_only", "gated_min"):
+            raise ValueError(f"未知 low_app_fusion_mode: {cfg.low_app_fusion_mode!r}")
+
+        lm = np.asarray(low_mask, dtype=bool) if low_mask is not None else None
+        av_base = (app_valid_all & ~lm[None, :]) if lm is not None else app_valid_all
+        cost_base = _combine(av_base)
+        if lm is None or not bool(np.any(lm)):
+            return cost_base, gate
+        pen = float(cfg.penalty_low) if (apply_penalty_low and low_mask is not None and n_d) else 0.0
+        emb_cost = np.where(app_valid_all, d_app + pen, 1.0)
+        emb_cost = np.clip(emb_cost, 0.0, 0.999999)
+        emb_cost = np.where(gate, emb_cost, 1.0)
+        low_comb = np.minimum(cost_base, emb_cost)
+        if cfg.low_app_fusion_mode == "gated_min":
+            low_comb = np.where(d_angle <= float(cfg.low_app_max_angle_dist), low_comb, cost_base)
+        out = cost_base.copy()
+        out[:, lm] = low_comb[:, lm]
         return out, gate
 
     def _angle_dists(self, tracks, det_ids, tb, db):
