@@ -587,3 +587,17 @@ MOT20 缓存构建器在断点续跑与 ORT/torch 亲和线程修复后跑完退
    - **保留并继续强化已证实的核心**：`consensus_peel` 关联引擎与 GMC（跨 A1/A2 dev 均大幅正增量，且在 MOT20 `full` 上保持了比 TrackTrack 更高的 AssA 与更少 IDSW）。
    - **做尺度/置信度分布自适应的阈值或候选分流**：本轮三处盲测失利的共同机制不是关联代价函数本身，而是固定绝对 `conf` 阈值跨序列段/跨数据集失配（MOT17 A2 `0.5` 好、MOT17 `half_val` 激进寿命/ORU 失效、MOT20 `0.5` 丢 85% 召回）。可在只用当前帧无监督统计量的前提下研究按候选分数分布（如高分分位数/软阈值）自适应归一化代价与出生门控，先在新的外部 dev 划分验证跨域稳健性。
    - **移除或严格门控 ORU 虚拟观测回放**：A1 `half_val` 的主要掉分点来自 `MOT17-13` 相机运动场景，ORU 的插值虚拟观测在该场景伤害明显；若保留应按 GMC 残差与位移幅度严门控（或直接不启用，回到更简单稳定的基线配置做预注册验证）。
+
+
+## 10. 置信度自标定与官方二值 score 契约修订（2026-12-24，开发中补充契约）
+
+> 详细交接、完整实验表与下一步预注册步骤见 [mot-v2-tracker-handoff](mot-v2-tracker-handoff.md) 顶部最新交接快照。
+
+1. **`ConsensusMotConfig` 自标定扩展字段（opt-in，默认关闭）**：
+   - `score_calib_enabled=False`、`score_calib_bins=64`、`score_calib_half_life_sec=2.0`、`score_calib_alpha=0.05`、`score_calib_high_ratio=0.50`、`score_calib_birth_ratio=0.65`、`score_calib_low_ratio=0.35`、`score_calib_min_thr=0.05`、`score_calib_max_thr=0.90`。
+   - 物理语义：`score_calib_high_ratio` 与 `score_calib_birth_ratio` 分别是区间 `[μ_low, μ_high]`（Otsu 划分出的低分簇均值与高分簇均值）上的位置比例 `high_pos` / `birth_pos`；`score_calib_low_ratio` 是相对 `track_high` 的比例。`track_high = μ_low + high_pos*(μ_high-μ_low)`，`birth = μ_low + birth_pos*(μ_high-μ_low)`，`track_low = track_high*low_ratio`。
+   - 因果契约：先用 `t-1` 直方图与平滑阈值门控第 `t` 帧，再把第 `t` 帧检测 `conf` 写入直方图（首非空帧用自身播种）；`birth >= track_high > track_low` 顺序恒定。关闭时 `ConsensusMotTracker` 行为与引入该特性前完全一致。
+   - 有效阈值在 `ConsensusMotTracker` 内通过 `_eff_high/_eff_birth/_eff_low` 作用于高低分池划分与 `_birth`（替代直接读 `cfg.track_high_thresh` 等字段）。
+2. **公开 `det.txt` 二值置信度列处理契约修订（取代 0.2.0 §9 中的截断误判）**：
+   - 经官方 `MOT20Labels.zip`（SHA-256 `95decf62...`）与本地 `det.txt` 逐字节相等核验，MOT20 官方公开 `det.txt` 第 7 列原生即为 `{0,1}` 二值标记且两组框精度均 >91%，不能视为损坏拒绝。
+   - `build_mot_v2_caches.py` 中 `inspect_public_conf_scores` / `validate_public_conf_scores` 只对 `NaN/inf` 抛 `ValueError`，对二值返回 `is_binary_01=True` 的审计字典；`remap_public_conf_rows` 与 CLI `--binary-conf-as` 支持把全部公开框置信度显式统一为指定常数（推荐 `1.0`，保留全部公开框），并写入 `meta.json` / `source_fingerprints`。

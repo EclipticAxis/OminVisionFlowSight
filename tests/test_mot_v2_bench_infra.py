@@ -847,18 +847,38 @@ def test_official_grid_run_resume_reuse_half_val(tmp_path, monkeypatch):
     assert sub_calls == [("j_new", {"track_buffer": 90})]
 
 
-def test_public_conf_degenerate_binary_rejected():
-    """公开检测置信度列若退化为纯 {0,1}（上游整数截断）必须拒绝；正常浮点分不误伤。"""
-    from benchmark.build_mot_v2_caches import validate_public_conf_scores
+def test_public_conf_binary_official_audit_and_remap():
+    """官方 MOT20 二值 det 列合法不误伤（仅拒绝 NaN/inf），支持显式统一置信度映射。"""
+    from benchmark.build_mot_v2_caches import (
+        inspect_public_conf_scores,
+        remap_public_conf_rows,
+        validate_public_conf_scores,
+    )
 
-    bad = np.array([0.0] * 97 + [1.0] * 3, dtype=np.float32)
-    with pytest.raises(ValueError, match="置信度列退化"):
-        validate_public_conf_scores(bad, "SYN-MOT20")
-    with pytest.raises(ValueError, match="置信度列退化"):
-        validate_public_conf_scores(np.ones(20, dtype=np.float32), "SYN-ALL1")
+    official_like = np.array([0.0] * 654 + [1.0] * 346, dtype=np.float32)
+    info = inspect_public_conf_scores(official_like, "MOT20-01")
+    assert info["is_binary_01"] is True and info["n"] == 1000
+    # 兼容函数同样不抛错并返回审计信息
+    assert validate_public_conf_scores(official_like, "MOT20-01")["is_binary_01"] is True
 
-    # 正常连续分数与单一非 0/1 常数分数均不触发误报
-    validate_public_conf_scores(np.linspace(0.01, 0.99, 100, dtype=np.float32), "OK-CONT")
-    validate_public_conf_scores(np.full(50, 0.5, dtype=np.float32), "OK-HALF")
-    # 样本极少（<10）时不误判 smoke 数据
-    validate_public_conf_scores(np.array([0.0, 1.0], dtype=np.float32), "OK-TINY")
+    # 真正损坏的 NaN/inf 才拒绝
+    with pytest.raises(ValueError, match="非有限值"):
+        validate_public_conf_scores(np.array([0.5, np.nan, 1.0]), "BAD-NAN")
+    with pytest.raises(ValueError, match="非有限值"):
+        inspect_public_conf_scores(np.array([np.inf, 1.0]), "BAD-INF")
+
+    # 连续浮点与常数 0.5 均标记为非二值
+    assert inspect_public_conf_scores(np.linspace(0.01, 0.99, 100), "OK")["is_binary_01"] is False
+    assert inspect_public_conf_scores(np.full(50, 0.5), "HALF")["is_binary_01"] is False
+
+    # 统一置信度映射：所有公开框保留、conf 变为目标常数、坐标不变
+    xy1 = np.array([10.0, 20.0, 50.0, 120.0], dtype=np.float32)
+    xy2 = np.array([100.0, 40.0, 160.0, 150.0], dtype=np.float32)
+    rows = [(xy1, 0.0), (xy2, 1.0)]
+    remapped = remap_public_conf_rows(rows, 1.0)
+    assert [r[1] for r in remapped] == [1.0, 1.0]
+    np.testing.assert_array_equal(remapped[0][0], xy1)
+    np.testing.assert_array_equal(remapped[1][0], xy2)
+    assert remap_public_conf_rows(rows, None) is rows
+    with pytest.raises(ValueError):
+        remap_public_conf_rows(rows, 1.5)

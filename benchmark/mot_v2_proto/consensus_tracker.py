@@ -34,6 +34,7 @@ from scipy.optimize import linear_sum_assignment
 
 from benchmark.mot_v2_proto.kalman import ScaleDampedKalman
 from benchmark.mot_v2_types import DetFrame
+from .score_calib import CausalScoreCalibrator
 
 _EPS_NORM = 1e-8
 _CONF_HIST_MAX = 5
@@ -111,6 +112,17 @@ class ConsensusMotConfig:
     ocr_iou_thresh: float = 0.3
     oru_enabled: bool = False
     gmc_enabled: bool = True
+
+    # 置信度分布在线自标定（默认关闭，开启时覆盖高/出生/低分阈值）
+    score_calib_enabled: bool = False
+    score_calib_bins: int = 64
+    score_calib_half_life_sec: float = 2.0
+    score_calib_alpha: float = 0.05
+    score_calib_high_ratio: float = 0.50
+    score_calib_birth_ratio: float = 0.65
+    score_calib_low_ratio: float = 0.35
+    score_calib_min_thr: float = 0.05
+    score_calib_max_thr: float = 0.90
 
 
 def _iou_matrix(a, b):
@@ -347,6 +359,24 @@ class ConsensusMotTracker:
         self.tracks = []
         self._next_id = 1
         self.frame_idx = 0
+        cfg = self.cfg
+        self._eff_high = cfg.track_high_thresh
+        self._eff_birth = cfg.birth_conf_thresh
+        self._eff_low = cfg.track_low_thresh
+        self._score_calib = (
+            CausalScoreCalibrator(
+                bins=cfg.score_calib_bins,
+                half_life_sec=cfg.score_calib_half_life_sec,
+                fps=self.fps,
+                alpha=cfg.score_calib_alpha,
+                high_ratio=cfg.score_calib_high_ratio,
+                birth_ratio=cfg.score_calib_birth_ratio,
+                low_ratio=cfg.score_calib_low_ratio,
+                min_thr=cfg.score_calib_min_thr,
+                max_thr=cfg.score_calib_max_thr,
+            )
+            if cfg.score_calib_enabled else None
+        )
 
     def _new_kf(self):
         cfg = self.cfg
@@ -391,6 +421,14 @@ class ConsensusMotTracker:
 
         self._xyxy = np.asarray(dets.xyxy, dtype=np.float64).reshape(-1, 4)
         self._conf = np.asarray(dets.conf, dtype=np.float64).reshape(-1)
+        if self._score_calib is not None:
+            self._eff_high, self._eff_birth, self._eff_low = self._score_calib.next_thresholds(
+                self._conf, dt=dt
+            )
+        else:
+            self._eff_high = cfg.track_high_thresh
+            self._eff_birth = cfg.birth_conf_thresh
+            self._eff_low = cfg.track_low_thresh
         n = self._xyxy.shape[0]
         self._feat, app_ok = self._select_features(dets)
         self._app_ok = app_ok
@@ -424,9 +462,9 @@ class ConsensusMotTracker:
             tr.box = tr.predicted_box.copy()
 
         # 4. 匹配（只登记）
-        high_ids = np.nonzero(self._conf >= cfg.track_high_thresh)[0]
+        high_ids = np.nonzero(self._conf >= self._eff_high)[0]
         low_ids = np.nonzero(
-            (self._conf >= cfg.track_low_thresh) & (self._conf < cfg.track_high_thresh)
+            (self._conf >= self._eff_low) & (self._conf < self._eff_high)
         )[0]
         mature = sorted(
             (tr for tr in prev_tracks if tr.history_count >= cfg.min_track_len),
@@ -831,7 +869,7 @@ class ConsensusMotTracker:
         cands.sort(key=lambda di: (-float(self._conf[di]), di))
         for di in cands:
             c = float(self._conf[di])
-            if c < cfg.birth_conf_thresh:
+            if c < self._eff_birth:
                 continue
             pool = []
             if cfg.tai_enabled and self.tracks:

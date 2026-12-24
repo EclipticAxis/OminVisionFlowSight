@@ -1,3 +1,162 @@
+# 最新有效交接（2026-12-24 第三次会话交接，最高优先级，先读这一节）
+
+> 本节由最新一轮（承接 P1 盲测未通过之后）写入。**本节的最新结论覆盖下文旧条目中的冲突内容**（尤其是旧文档里“MOT20 公开 `det.txt` 被截断损坏”的旧结论已被官方 SHA-256 证据推翻，详见下文 §B）。完整接口与早期基线背景仍可参考下文 `docs/mot-v2-tracker-design.md`（0.2.0）和本文件后半部分。
+
+## A. 交接时仓库与测试状态（已核验）
+
+- 分支：`codex/mot-v2-tracker`。前序三笔提交为 `2c453cf`（Qt 动画生命周期与测试隔离修复）、`d62bcb2`（P0 收尾与 P1 消融/盲测）、`7f4e339`（错误地拒绝二值 score 的守卫——本轮已在代码和文档中修正）。本轮新增改动已做一次显式路径快照提交，最新提交号看 `git log -1`（不通过 `git add -A`）。
+- **产品代码未动**：`git diff main --stat -- ai rust tests/golden` 为空（已实测验证为 0）。距离进入 P3 产品双实现仍须满足预先声明的盲测硬门槛。
+- 上一轮结束时的完整套件成绩：`pytest tests/` 不加 `-X utf8` 实测 `2211 passed, 2 skipped`（Qt 原生崩溃已由 `2c453cf` 根治）。
+- **本轮改动后的测试实测**：`venv\Scripts\python.exe -m pytest tests/test_mot_v2_bench_infra.py tests/test_mot_v2_score_calib.py tests/test_mot_v2_consensus.py -q` → **`33 passed`（2.52s）**；其中自标定+共识 `17 passed`。本轮改动后**尚未重跑全套 `pytest tests/`**（改动只涉及 `benchmark/` 沙箱与 opt-in 字段），下个会话请先跑一次标准全套件 `pytest tests/` 确认。
+
+### 本轮新增/修改的文件（均已包含在本次交接快照提交中）
+- 新增 `benchmark/mot_v2_proto/score_calib.py`：因果在线置信度分布自标定器 `CausalScoreCalibrator`（纯 float64 NumPy，无随机性，可移植 Rust）。
+- 新增 `tests/test_mot_v2_score_calib.py`：6 个单测（opt-in 默认关闭、高低分分布自适应、因果先验、空帧与 reset 确定性、tracker 集成与分数压缩适应）。
+- 修改 `benchmark/mot_v2_proto/consensus_tracker.py`：
+  - `ConsensusMotConfig` 新增 opt-in 字段（默认值保证旧配置输出不变）：`score_calib_enabled=False`、`score_calib_bins=64`、`score_calib_half_life_sec=2.0`、`score_calib_alpha=0.05`、`score_calib_high_ratio=0.50`、`score_calib_birth_ratio=0.65`、`score_calib_low_ratio=0.35`、`score_calib_min_thr=0.05`、`score_calib_max_thr=0.90`（注意字段名 `score_calib_high_ratio`/`birth_ratio` 的物理含义是 **沿两簇均值连线 `[μ_low, μ_high]` 的位置系数 `high_pos`/`birth_pos`**，不是绝对阈值乘子！）。
+  - `reset()` 初始化 `self._score_calib`（关闭时为 `None`）与 `self._eff_high/_eff_birth/_eff_low`；`update()` 每帧写入有效阈值并用 `_eff_high/_eff_low` 划分高低分池；`_birth` 用 `self._eff_birth`。
+- 修改 `benchmark/build_mot_v2_caches.py`：撤销对官方二值 score 列抛 `ValueError` 的错误守卫，改为 `inspect_public_conf_scores`（只拒绝 NaN/inf，返回审计 dict）与 `validate_public_conf_scores`（兼容包装，返回 dict）；新增 `remap_public_conf_rows(rows, target_conf)` 和 CLI `--binary-conf-as <float>`，并在 `meta.json` 与 `source_fingerprints` 记录 `conf_is_binary_source` / `binary_conf_as`。**完整保留了前序会话修的断点续跑不删 `need=False` 目标 `gmc.npz` 修复和 OSNet 线程收敛参数 `--osnet-threads`**。
+- 修改 `tests/test_mot_v2_bench_infra.py`：原 `test_public_conf_degenerate_binary_rejected` 改为 `test_public_conf_binary_official_audit_and_remap`（验证官方二值不抛错、NaN/inf 拒绝、统一映射保框保坐标）。
+- 修改 `PROJECT_BIBLE.md`：把前序“MOT20 公开 `det.txt` score 被截断（已加拒绝守卫）”的错误表述改为官方原生二值标记的勘误说明（顺手清理了该行原有的 `，，` 双逗号）。
+
+## B. 重大事实勘误：MOT20 官方公开 `det.txt` 二值列是官方原生格式（SHA-256 铁证）
+
+前一轮 `7f4e339` 误以为本地 `MOT20 det.txt` 的第 7 列被 `int()` 截断成 `{0,1}`，写了 `INVALID_SCORES_QUARANTINE.md` 并在构建器里加了拒绝守卫。本轮从 MOTChallenge 官网直接下载 **`https://motchallenge.net/data/MOT20Labels.zip`** 做密码学与统计双重核验，结论是前一轮判断有误：
+
+1. 下载的官方 zip 的 SHA-256 = `95decf629c332f80ace18024bf876996e6be89908ec593f05cda000270d6d9ad`，与第三方 `trackbench/mot20` 的 `build.json` 记录完全一致。
+2. 官方 zip 内 `train/MOT20-{01,02,03,05}/det/det.txt` 与 `G:\基准测试\MOTChallenge\MOT20\train\` 下本地文件 **逐字节 SHA-256 全部相等**（如 `MOT20-01` 双方 SHA-256 均为 `c1760544d0ffb236...`，大小均为 421,558 B）。官方解压留存目录：`G:\基准测试\_official_mot20_labels\MOT20Labels\`。
+3. 官方 `MOT20-01/det/det.txt` 第 7 列本来就是 `{0,1}` 标记（**0 占 65.4%，1 占 34.6%**，并非“97% 变 0”的截断形态）。对 GT person（`gt[:,7]==1, gt[:,6]>0.5`）做 IoU@0.5 匹配：
+   - `col6==0` 组（8,243 框）：**召回 38.13%，精度 91.46%**；
+   - `col6==1` 组（4,367 框）：召回 20.35%，精度 90.37%；
+   - **两组精度都超过 91%**，忽略该列用全部框时总召回 **58.48%**、总精度 **91.08%**。若是 `int()` 截断，`0` 组不可能有 91% 精度。
+4. 工程处理：保留原 `INVALID_SCORES_QUARANTINE.md` 不删改（留档），在旁边新增 `G:\基准测试\_mot_v2_cache\mot20\train\public-frcnn\OFFICIAL_SHA256_ERRATUM.md` 说明证据。构建代码已撤销拒绝守卫，新增 `--binary-conf-as` 显式统一映射。
+5. **新的干净 MOT20 公开框缓存**：`G:\基准测试\_mot_v2_cache\mot20\train\public-uniform1`（全部官方公开框保留、`conf` 统一映射为 `1.0`、含全量 OSNet 特征与 GMC；构建用官方路径 `G:\基准测试\_official_mot20_labels\MOT20Labels\train\<seq>\det\det.txt`）。交接时该缓存正在后台构建（见 §E），完成后用 `public-uniform1` 做 MOT20 公开协议对比。注意统一 `conf=1.0` 后 ByteTrack 等高低分阈值跟踪器的低分段自然为空（退化为单阶段 IoU 匹配），这是官方二值分布下“纯框输入”的固有性质，对比时如实披露即可，不算 bug。
+
+## C. P1 盲测落盘子指标的再分析（本轮从 `pedestrian_detailed.csv` 和原始缓存实测得出）
+
+盲测 `metrics.json` 里的整体 HOTA 掩盖了核心病因，拆解后非常清晰：
+
+1. **MOT20 私有盲测（`p1_blind_mot20_full_B2_private`）**：我方 `cm_A2_LOCKED` 对比 TrackTrack MOT20 预设 `tracktrack_official_osnet`：
+   - CLEAR：`FP` 我方 **24,866** 比对手 **29,867** 还少 5,001 个！但 `FN` 我方 **835,689** 比对手 **790,256** 多出 **45,433** 个；TrackTrack 比我们多输出的框中约 **90% 是真实命中**（多 45,433 TP、只多 5,001 FP），所以 MOTA 被 FN 拉低（24.08 vs 27.63）。
+   - HOTA 子指标：我方 `AssRe` **46.60** 赢对手 **43.75**（+2.85）、IDSW **892** 赢 **1035**；但 `DetRe` **20.14** 输 **23.28**（-3.14）、`AssPr` **70.70** 输 **76.09**。
+   - **根因是置信度标定漂移把真框饿死**：实测 YOLO26s 在 MOT20（`yolo26s_i1600_c03`）上的原始检测召回/精度为：`conf>=0.05` → 召回 **54.30%** / 精度 74.83%；`conf>=0.10` → **45.71% / 80.78%**；`conf>=0.20` → **33.76% / 85.12%**；`conf>=0.30` → **25.38% / 87.39%**；`conf>=0.50` → 召回只有 **14.95%**。而我们从 MOT17 锁死的 `track_high=0.45, birth=0.5` 让跟踪器**只能在最高那 15% 框上建轨**！TrackTrack 的 MOT20 预设 `det_thr=0.4, init_thr=0.4, match_thr=0.55` 门低得多（对比之下 BoT-SORT/ByteTrack 默认 `0.6` 在 MOT20 上 DetA 只有 11.8%）。
+2. **A2 `half_val`（`p1_blind_a2_half_val_locked`）**：我方 `cm_A2_LOCKED` 对 TrackTrack `a2tt_d40_i50`：
+   - 我方 `FP` **5,181** 比对手 **7,344** 少 29%（所以 MOTA **+2.30**、IDF1 **+0.62** 赢），LocA 也赢（82.26 vs 81.86），IDSW 赢（134 vs 172）；但 `DetRe` 低 **2.02**（49.92 vs 51.94）、`AssPr` 低 **1.33**（78.47 vs 79.80）、`Frag` 略高（585 vs 544）。属于“高精度低召回”体质，不是滤波器定位差。
+   - 对手 dev→val 自身也会掉分：A1 `offbo_bt_buf120` dev 54.89 → val 52.49（-2.40），我方 A1_LOCKED dev 55.17 → val 51.92（-3.25），超额过拟合落差实际约 -0.85 HOTA（`oru_enabled` 有贡献）。
+3. **ORU 实现存在代码缺陷，后续迭代保持关闭（`oru_enabled=False`）**：`consensus_tracker.py::_apply_matches` 里虚拟观测写的是 `vobs = 0.5 * (tr.last_obs + tr.kf.current_xyxy())`，只是固定 0.5 混合旧观测与当前预测框，**并没有往真实新观测 `box` 插值**，不是真正的线性插值回放，因此会破坏运动状态（与 `MOT17-13` 崩掉一致）。
+
+## D. 本轮创新：因果在线置信度自标定 `CausalScoreCalibrator` 与已完成的扰动实验
+
+### D.1 算法机制（`benchmark/mot_v2_proto/score_calib.py`）
+- 维护 64 个 `[0,1]` 分箱的指数衰减置信度直方图（半衰期默认 `2.0s`，按 `fps` 与 `dt` 换算衰减系数 `0.5 ** (dt/(half_life*fps))`）。
+- 用 Otsu 最大类间方差找分割点，计算**低分簇均值 `μ_low`（噪声尾水平）与高分簇均值 `μ_high`（目标置信水平）**作为两个锚点（退化单簇时回退为均值的 0.85/1.15 倍并保护区间）。**不直接把 Otsu 谷底当 `track_high`**（测试发现谷底太低，两个分布的谷底都会落在 ~0.12 而失去区分）。
+- 按相对位置取门限：`track_high = μ_low + high_pos*(μ_high-μ_low)`、`birth = μ_low + birth_pos*(μ_high-μ_low)`、`track_low = track_high * low_ratio`；对三者的平滑值做 EMA（默认 `alpha=0.05`），再保证 `low < high <= birth` 的严格排序与 `[min_thr, max_thr]` 限幅。
+- **严格因果**：第 `t` 帧的阈值只用 `t-1` 及以前统计出的直方图计算，随后才把第 `t` 帧的检测分数写入直方图（仅第 1 个非空帧用自身播种初始化）。纯 float64 数组操作，易在 Rust 侧逐位对齐。
+
+真实序列上自动收敛出的阈值示例：
+- A1 公开 FRCNN `MOT17-02`：稳定在 `track_high≈0.60, birth≈0.72, track_low≈0.21`；
+- A2 私有 YOLO26s `MOT17-02`：自动降到 `track_high≈0.38, birth≈0.46, track_low≈0.13`。
+
+### D.2 已完成的 `half_dev` 分数扰动实验（全部跑完，结果与脚本已落盘）
+
+实验设计：只用 MOT17 `half_dev`（每条序列前 50% 帧，跟踪器也只跑前半段，因果上与连续运行到 `half_dev` 边界逐字节一致；**没碰 `half_val` GT**）。对检测框 `xyxy`、外观 `feat_reid`、GMC 保持不变，只对 `conf` 做 4 种保序变换：
+- `orig`（原始分数）、`pow18`（`conf^1.8` 向下压缩分数，模拟 MOT20 式低分分布）、`lin06`（`0.6*conf` 线性缩小）、`pow06`（`conf^0.6` 抬升低分噪声尾）。
+- 所有跟踪器在 4 种变换下都用**各自同一套固定全局参数**（模拟换检测器时不重新调参）。落盘位置：
+  - 汇总 JSON：`G:\基准测试\_mot_v2_runs\score_calib_half_dev_exp\summary.json`
+  - 可复现驱动脚本（含 `__main__` 保护）：`G:\基准测试\_mot_v2_runs\score_calib_half_dev_exp\run_score_calib_dev_exp.py`
+  - **已经建好的 5 组临时缓存可直接复用，不需要重建**：`G:\基准测试\_mot_v2_runs\score_calib_half_dev_exp\cache_A2\{orig,pow18,lin06,pow06}` 和 `cache_A1\orig`（注意这些缓存本身只含前半段 `seq_length=H`，跑 `mode='full'` 即可，GT 用 `G:\基准测试\_mot_v2_runs\score_calib_half_dev_exp\gt_half_dev`）。
+  - 对应 TrackEval 输出和官方基线结果分别在 `trk_A2_*`、`ext_A2_*`、`trk_A1_orig` 等子目录下。
+
+表中单元格格式为 `HOTA / AssA / IDF1 / IDSW`（所有配置均 `oru_enabled=False, gmc_enabled=True, proto_bank_size=1, appearance_source='reid', track_low_thresh=0.1, min_track_len=3, track_buffer=60`）：
+
+**A2 私有检测（`yolo26s_i1440_c03` 前半段）**：
+
+| 配置 | `orig` | `pow18`（压缩） | `lin06`（×0.6） | `pow06`（抬升） | 四分布 HOTA 均值 |
+|---|---|---|---|---|---|
+| `Fix_06_07`（固定 0.6/0.7） | 50.44 / 63.46 / 59.64 / 63 | 41.49 / 61.51 / 45.12 / 42 | **0.00（零输出）** | 52.62 / 61.24 / 63.72 / 157 | 36.14 |
+| `Fix_045_05`（原分布手调最优 0.45/0.5） | **52.93** / 62.24 / 64.76 / 134 | 49.91 / 63.02 / 59.36 / 64 | 39.52 / 62.10 / 41.94 / 34 | 50.53 / 56.42 / 60.55 / 293 | 48.72 |
+| `Fix_03_04`（固定 0.3/0.4） | 51.70 / 58.34 / 62.36 / 217 | 51.49 / 61.85 / 62.73 / 129 | 51.32 / 62.51 / 62.03 / 93 | 48.08 / 53.36 / 56.90 / 495 | 50.65 |
+| **`Calib_def`**（默认自标定 0.50/0.65/0.35） | **52.76** / 61.26 / 64.17 / 162 | **50.67** / 61.22 / 61.74 / 121 | **52.56** / 60.61 / 63.95 / 160 | **51.81** / 58.44 / 62.46 / 223 | **51.95** |
+| `Calib_h35_b55`（0.35/0.55） | 51.80 / 58.45 / 62.98 / 227 | **51.72** / 61.12 / 63.44 / 142 | 51.84 / 58.40 / 62.78 / 226 | 50.91 / 57.24 / 61.12 / 314 | 51.57 |
+| `Calib_h65_b8`（0.65/0.80） | 52.29 / 61.78 / 64.03 / 128 | 49.68 / 61.94 / 59.78 / 89 | 52.47 / 62.08 / 64.49 / 122 | 52.35 / 60.13 / 63.47 / 171 | 51.70 |
+| 官方原版 `ext_tt`（TrackTrack 默认 0.6/0.7 未按 A2 调） | 50.50 / 62.72 / 59.24 / 79 | 41.50 / 61.64 / 44.94 / 52 | **0.00（零输出）** | 52.09 / 59.54 / 62.74 / 182 | 36.05 |
+| 官方原版 `ext_bo`（BoT-SORT GMC+OSNet 默认 0.6） | 49.67 / 60.84 / 58.46 / 115 | 41.45 / 61.93 / 44.66 / 63 | **0.00（零输出）** | 52.46 / 60.09 / 62.56 / 202 | 35.89 |
+
+（另测过 `Calib_2stage` 与 `Calib_h35_2stage`：在 `second_iou_min=0.3` 下整体略低于 `Calib_def`，数值见 `summary.json`。）
+
+**A1 公开检测（`public-frcnn` 前半段）**：
+
+| 配置 | `orig` | `pow18` | `lin06` | `pow06` |
+|---|---|---|---|---|
+| `Fix_06_07` | **54.57** / 64.31 / 62.96 / 176 | 53.93 / 63.51 / 62.23 / 151 | **0.00（零输出）** | 54.57 / 64.04 / 62.81 / 171 |
+| `Fix_045_05` | 54.51 / 63.99 / 62.80 / 170 | 54.15 / 63.67 / 62.50 / 163 | **54.56** / 64.58 / 62.92 / 131 | 54.55 / 63.91 / 62.85 / 194 |
+| `Calib_def` | 54.10 / 63.61 / 62.41 / 173 | 53.92 / 63.55 / 61.96 / 149 | 53.92 / 63.50 / 62.27 / 161 | **54.58** / 64.29 / 62.96 / 172 |
+| `Calib_h65_b8` | 54.08 / 63.76 / 62.41 / 151 | 54.02 / 63.86 / 61.92 / 113 | 53.77 / 63.55 / 62.21 / 140 | 54.60 / 64.47 / 62.93 / 151 |
+| 官方 `ext_tt`（orig） / `ext_bo`（orig） | `ext_tt`: 53.96/62.96/61.97/186；`ext_bo`: **54.54**/63.61/62.67/263 | — | — | — |
+
+### D.3 从扰动表得出的关键判断
+1. **自标定抗标定漂移已被证明非常有效**：在 A2 上，`Calib_def` 四分布 HOTA 为 `52.76 / 50.67 / 52.56 / 51.81`（均值 **51.95**、极差仅 2.09 HOTA）；相比之下原分布手调最优的 `Fix_045_05` 四分布为 `52.93 / 49.91 / 39.52 / 50.53`（均值仅 **48.72**、波动 13.4 HOTA），`Calib_def` 在四条件平均上**领先原分布手调固定阈值 +3.23 HOTA**，而官方默认阈值 TrackTrack/BoT-SORT 在 `lin06` 下直接**零输出**。
+2. **还需弥合的小差距**：
+   - A2 `orig` 上 `Calib_def` 的 AssA（61.26）略低于 `Fix_045_05`（62.24），IDSW 162 对 134 略高（即略偏召回、精度略散）；
+   - A2 `pow06`（抬升噪声）下偏松的 `high_pos=0.35` 会放进噪声（IDSW 升到 314），而 `high_pos` 稍高（如 0.65 的 `Calib_h65_b8`）在 `pow06` 和 `pow18` 间更均衡但 `pow18` 略紧；
+   - A1 上 `Calib_def` 比手调 `0.45` 固定点低约 0.45 HOTA（54.10 vs 54.51），仍需在 `half_dev` 上把比率/结构参数联合调好，争取**原分布也不输手调固定阈值、且跨分布波动最小**。
+3. 注意 `ext_tt` 在 A2 上用默认 `0.6/0.7` 本来就偏低（50.50），正式对比必须同时放入**前序 P0/P1 在 `half_dev` 调好的官方对手参数**（A1 如 `offbo_bt_buf120`、A2 如 `a2tt_d40_i45` 等，结果在 `G:\基准测试\_mot_v2_runs\` 下前序网格目录里），不能只赢未调默认参数的对手。
+
+## E. 交接时仍在后台运行的两个有限任务（留给下一个 agent 直接收割，切勿重复启动）
+
+以下两个脚本都是**有限时长、写完自己退出**的正常任务（没有死循环、没有网络下载）。每个任务在进程列表里有两个 PID（venv `python.exe` 启动器 + 子进程实际 Python 解释器），不是重复运行！**交接会话特意让它们继续跑完**，下一个 agent 先看日志末尾判断状态：
+
+1. **DanceTrack val 特征/检测缓存构建（GPU）**
+   - 输出目录：`G:\基准测试\_mot_v2_cache\dancetrack\val\yolo26s_i1280_c03`
+   - 日志文件：`$env:TEMP\build_dancetrack_cache.log`（本机展开一般为 `C:\Users\asus\AppData\Local\Temp\build_dancetrack_cache.log`）
+   - 交接时 PID：`2440`（venv 启动器）与 `3484`（子解释器），跑到约 `dancetrack0073`。
+   - 完成标志：日志末尾出现 **`ALL DONE in ...s`**，且 `meta.json` 中 `sequences` 长度为 **25**（DanceTrack val 共 25 序列、25,508 帧、20fps）。
+   - 若已异常终止（日志无 `ALL DONE` 且 PID 已退出），断点续跑原命令：
+     `venv\Scripts\python.exe -X utf8 benchmark/build_mot_v2_caches.py --dataset dancetrack --split val --gt-root "G:\基准测试\DanceTrack\val" --cache-root "G:\基准测试\_mot_v2_cache" --seqs all --modes private --imgsz 1280 --model models/yolo26s.pt --conf 0.03 --iou 0.7 --private-det-key yolo26s_i1280_c03 --with-gmc --osnet-threads 4`
+   - **用途**：DanceTrack val 在 MotCore-V2 中**从未被任何一轮测试或调参碰过**，是留给我们的**纯净未暴露外部泛化盲测集**。只能用于冻结配置后的预注册盲测，**严禁在上面调参**。
+
+2. **MOT20 公开框统一置信度缓存 `public-uniform1` 构建（纯 CPU）**
+   - 输出目录：`G:\基准测试\_mot_v2_cache\mot20\train\public-uniform1`
+   - 日志文件：`$env:TEMP\build_public_uniform1.log`（同 `C:\Users\asus\AppData\Local\Temp\build_public_uniform1.log`）
+   - 交接时 PID：`12912`（venv 启动器）与 `13712`（子解释器），进度在 `MOT20-03`（`MOT20-01`、`MOT20-02` 已完成并通过 `load_sequence` 验证）。
+   - 完成标志：日志末尾出现 **`PUBLIC-UNIFORM1 BUILD COMPLETE`**，且 `meta.json` 的 `sequences` 为 `['MOT20-01','MOT20-02','MOT20-03','MOT20-05']`、`has_reid=true`、`has_gmc=true`。
+   - 脚本已备份在 `$env:TEMP\build_mot20_public_uniform1.py`（若临时目录被清理需重写：逻辑就是从 `G:\基准测试\_official_mot20_labels\MOT20Labels\train\<seq>\det\det.txt` 用 `load_mot_det_txt` 读全量框、`conf` 置 `1.0`、用 `BatchedOSNetExtractor(..., cpu_threads=2)` 算 `feat_reid`、GMC 复制自 `yolo26s_i1600_c03/<seq>/gmc.npz`，用 `save_sequence_cache`/`write_cache_meta` 原子写入）。
+
+## F. 下一步精确执行方案（严格保持预注册与防过拟合纪律）
+
+### Step 1（先做，10 分钟内）：确认环境与收割后台缓存
+- 跑全套件 `pytest tests/`（不加 `-X utf8`）确认我们本轮小改动后依旧全绿；若出现与 P0.5 不同的新失败再单独排查。
+- 检查 §E 两个任务日志：跑完则用 `load_sequence` 逐一验证 25 条 DanceTrack 序列和 4 条 `public-uniform1` 序列均可加载、帧数等于 `meta.seq_length`；没跑完就等它们跑完再动 GPU/重活。
+
+### Step 2（只在 `half_dev` 上）：自标定比率与结构参数的多条件联合稳健选参（~1 小时）
+- **数据范围硬约束**：只用 `half_dev`。直接复用 §D.2 已建好的 5 个前半段缓存（`cache_A2/{orig,pow18,lin06,pow06}` 和 `cache_A1/orig`），GT 用 `G:\基准测试\_mot_v2_runs\score_calib_half_dev_exp\gt_half_dev`（注意每个序列 GT 已裁为前 `H` 帧且帧号 `1..H`），跑 `mode='full'` 即可。
+- **搜索维度**（保持 `oru_enabled=False`、`score_calib_enabled=True`、`gmc_enabled=True`）：
+  - 自标定位置系数 `score_calib_high_ratio`（即 `high_pos`）∈ `{0.40, 0.45, 0.50, 0.55}`、`score_calib_birth_ratio`（即 `birth_pos`，控制出生严格度）∈ `{0.65, 0.75, 0.85, 0.95}`（`birth_pos >= high_pos` 时门槛关系自然正确；也可测试 `high_pos≈0.45` 稍松匹配 + `birth_pos≈0.8` 严出生的组合——经典“匹配松、出生严”往往能同时压低 IDSW 和 FN）；
+  - `score_calib_low_ratio` ∈ `{0.30, 0.35, 0.45}`；
+  - 结构参数少量联合：纯 IoU TAI 阈值 `tai_iou_thresh` ∈ `{0.38, 0.45, 0.55}`（前序 P1 已证明 `tai_iou_thresh` 本身在 A2 有正效果，外观豁免 `tai_app_exempt_sim` 固定 `0.0` 不再浪费时间）、`min_track_len` ∈ `{2, 3}`、`w_app` ∈ `{0.35, 0.5}`、`proto_bank_size` 先用 `1`（多原型未证有效）；
+  - 平滑参数 `score_calib_alpha` ∈ `{0.05, 0.12}`（防止分数突跳）。
+- **预先写死的选参目标（先声明公式再跑网格，避免看着结果改目标函数）**：对每个候选计算 5 个条件（`A2_orig, A2_pow18, A2_lin06, A2_pow06, A1_orig`）的 HOTA/AssA/IDF1/IDSW，选择 `mean_HOTA_5cond` 高且 `min_HOTA_A2_4tf` 不低于约 50、且 IDSW 不过高的帕累托前沿候选；**并用 `half_dev` 内的序列级交叉验证复核**（例如把 7 个 dev 序列分成两组 `{02,05,09,11}` 与 `{04,10,13}` 分别看两组上的均值增益是否同向为正，只选两组都稳的配置，防止单一 dev 序列过拟合）。
+- 选参时对照的对手要包含**在 `half_dev` 上调优后的官方强基线**（A1 `offbo_bt_buf120` dev 54.89；A2 `a2tt_d40_i45` 等），而不只是默认 `0.6/0.7` 对手。
+
+### Step 3：冻结配置 + 写预注册文件后，一次性盲测（绝不回头调参）
+选出 1~2 个冻结配置后，**先把配置、对手选择规则、预注册时间（UTC）写入 `G:\基准测试\_mot_v2_runs\specs\round2_preregistration.json`**，然后按顺序执行：
+
+1. **纯净未暴露盲测 A：`DanceTrack val`**（25 序列全量 `full`，GT 在 `G:\基准测试\DanceTrack\val`，缓存用 §E 建好的 `dancetrack/val/yolo26s_i1280_c03`）：
+   - 我们的 tracker：严格使用预注册冻结的同一套全局参数（跑 `ConsensusMotTracker`；`track_low_thresh` 在自标定下由 `_eff_low` 接管）。
+   - 对手在**同一批检测框、同一份 OSNet、同一份 GMC**上跑（用外部沙箱 runner + 本机 Ultralytics 参照均可，标签注明来源）：
+     - 官方 TrackTrack 官方公布的 DanceTrack val 预设（源码 `set_parameters` 已核实）：`det_thr=0.6, init_thr=0.6, match_thr=0.8, tai_thr=0.55, min_len=3, min_box_area=100, max_time_lost=40`（DanceTrack `fps=20`，`run.py` 设 `max_time_lost=frameRate*2=40`），并且**必须传 `data_path="DanceTrack/val"`**——因为官方 `track.py:92` 有 `if self.state != TrackState.Tracked and 'Dance' in self.args.data_path:` 分支，`data_path` 不含 `"Dance"` 会少掉它针对舞蹈场景的清零 `w/h` 速度逻辑！
+     - 同时跑一组**官方 TrackTrack MOT 固定全局参数**（如 `det=0.4, init=0.45` 或 `0.6/0.7`）和官方 BoT-SORT（`cmc_method='cache'`, `app-source=reid`, `track_buffer=30`）与 ByteTrack 官方参数作为未按 DanceTrack 调参的统一全局对照，分表清晰标注预设来源。对手同样**禁止在 DanceTrack val 上调参**。
+   - TrackEval 调用参数：`benchmark="DanceTrack", split="val", mode="full"`，`gt_dir=Path(r"G:\基准测试\DanceTrack\val")`，用 `benchmark/mot_v2_eval.py` 的 `run_trackeval_for_tags`（不要改原始 GT 目录）。报告 HOTA/AssA/DetA/IDF1/MOTA/IDSW 并判定是否全面胜过同输入最佳对手。
+2. **纯净未暴露盲测 B（公开协议辅助）**：MOT20 `public-uniform1`（4 序列 `full`），我方与官方基线同一输入跑一遍（结果连同“官方公开列为二值标记已统一映射为 1.0”说明一起报告）。
+3. **已暴露一次的确认性复测（只能作次要证据，必须标注“非首次纯净盲测”）**：MOT17 `half_val`（A1 公开 / A2 私有）与 MOT20 私有 `full`（`yolo26s_i1600_c03`）。
+   - 预期验证假设：MOT20 上自标定器应自动把 `track_high/birth` 降到 `~0.15~0.3` 的目标簇区间，把此前饿死的 ~45,000 个 TP 补回来（同时保住我方原有的低 FP、`AssRe` 与 `IDSW` 优势），看它能否在 MOT20 私有复测中从“只赢 AssA/IDSW”变成同时赢 HOTA/AssA/IDF1。
+   - **严格纪律**：如果这轮仍未过 P3 硬门，就如实记录负结果，**禁止在这些集合上继续调参重刷**。后续若还要干净盲测，需再引入新的未暴露外部数据集（例如 `hf-mirror` 上 SportsMOT 的公开 GT、或 KITTI tracking 公开训练标签）。
+4. 全部设计文档与 `PROJECT_BIBLE.md` 同步：在 `docs/mot-v2-tracker-design.md` 增补本轮“二值 score 勘误 + 自标定方法契约 + `half_dev` 扰动实验结果 + DanceTrack/复测结果”，提交用显式路径 `git add`（用户未跟踪的模型权重与 `.mavis/` 永远不提交），遵守 `<type>(<scope>): <summary>` 格式。
+
+---
+
+以下为早期交接与 P1 交接记录（保留作完整历史与接口参考；与上方最新快照冲突时以上方为准）。
+
 # MotCore-V2 跟踪器超越计划 — 会话暂停交接快照（Handoff）
 
 > **日期**：2026-12-23  
