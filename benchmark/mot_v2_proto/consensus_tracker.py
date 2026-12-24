@@ -124,6 +124,13 @@ class ConsensusMotConfig:
     score_calib_min_thr: float = 0.05
     score_calib_max_thr: float = 0.90
 
+    # 尺度动力学消融开关（默认全关：与旧行为逐位一致，仅供 half_dev 消融）
+    scale_q_unit_fix: bool = False  # True：Q 的 log 尺寸分量改用无量纲 std_size
+    scale_q_size_ratio: float = 0.03  # 无量纲 log 尺寸过程噪声标准差基准
+    scale_vel_tau_sec: float = 0.0  # 尺度速度独立时间常数（秒）；<=0 沿用 vel_tau_sec
+    # True：对 state != "tracked"（New 或 Lost）在 predict 前清零尺度速度均值
+    nonactive_scale_vel_zero: bool = False
+
 
 def _iou_matrix(a, b):
     """xyxy 两组框的 IoU 矩阵，a (N,4)、b (M,4) -> (N,M)。"""
@@ -387,6 +394,12 @@ class ConsensusMotTracker:
             r_pos_ratio=cfg.r_pos_ratio,
             r_size_ratio=cfg.r_size_ratio,
             nsa_conf_enabled=cfg.nsa_conf_enabled,
+            scale_q_unit_fix=cfg.scale_q_unit_fix,
+            scale_q_size_ratio=cfg.scale_q_size_ratio,
+            scale_vel_tau_frames=(
+                cfg.scale_vel_tau_sec * self.fps if cfg.scale_vel_tau_sec > 0 else None
+            ),
+            nonactive_scale_vel_zero=cfg.nonactive_scale_vel_zero,
         )
 
     def _make_bank(self):
@@ -403,7 +416,8 @@ class ConsensusMotTracker:
         0. frame_idx += 1，缓存当前帧数组；
         1. GMC（gmc_enabled 且传入 M）：先 apply_gmc 再手动变换 last_obs
            与 predicted_box；
-        2. 全存活轨 predict，box 置 predicted_box；
+        2. 全存活轨 predict（nonactive=(state != "tracked") 传入 KF，
+           仅 nonactive_scale_vel_zero=True 时生效），box 置 predicted_box；
         3. 辅助量向量化：safe_app（conf 阈值 + 与更高置信检测的最大 IoA）、
            特征选择与有效行掩码；
         4. 匹配阶段只往 _matched 登记表写 (tid -> (det_idx, is_low))，
@@ -457,7 +471,8 @@ class ConsensusMotTracker:
 
         # 2. predict
         for tr in prev_tracks:
-            tr.kf.predict(dt, miss_count=tr.misses)
+            tr.kf.predict(dt, miss_count=tr.misses,
+                          nonactive=(tr.state != "tracked"))
             tr.predicted_box = tr.kf.current_xyxy()
             tr.box = tr.predicted_box.copy()
 

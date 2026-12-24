@@ -1,8 +1,8 @@
 # MotCore-V2 多目标跟踪内核重构与开源标杆超越计划
 
-> **版本**：0.3.2（2026-12-24）
-> **范围**：`docs/mot-v2-tracker-design.md`、`docs/mot-v2-tracker-handoff.md`、`PROJECT_BIBLE.md`、`benchmark/run_mot_v2_official_baselines.py`、`tests/test_mot_v2_external_runner_semantics.py`，以及仓库外沙箱 runner `G:\基准测试\_external_trackers\runner\run_external_more.py`；原型仍为 `benchmark/mot_v2_proto/`（本阶段不改动 `ai/tracker.py`、`ai/tracker_backend.py` 与 `rust/omintrack`）
-> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2232 passed, 2 skipped**；P3 产品落地**仍未触发**：MOT17 `half_val` 与 MOT20 私有 `full` 盲测未过 P3 维持原判，Round-2 DanceTrack val 经 §12 外部基线 `tt_mot_fixed` 分支语义勘误复评后，我方冻结结果在 tracker-only 七项指标上均落后修正后的 TrackTrack MOT 固定参数组；MOT20 公开 `det.txt` 原生二值 score 按 §10 审计 + 显式统一映射）
+> **版本**：0.4.0（2026-12-24）
+> **范围**：`benchmark/mot_v2_proto/kalman.py`、`benchmark/mot_v2_proto/consensus_tracker.py`、`tests/test_mot_v2_consensus.py`、`tests/test_mot_v2_scale_dynamics.py`、本文件、`docs/mot-v2-tracker-handoff.md`、`PROJECT_BIBLE.md`（本阶段不改动 `ai/`、`rust/` 与既有 golden；`ScaleDampedKalman` 仅存在于原型沙箱，`ai/`、`rust/`、`visioncore/` 均无引用）
+> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2240 passed, 2 skipped**；P3 产品落地**仍未触发**。0.3.2 §12 已完成 DanceTrack `tt_mot_fixed` 基线勘误并提交 `2a9be35`；0.4.0 §13 已在严格 `half_dev` 五条件完成尺度动力学 16 配置预注册消融——锚点 35 个 txt 与 Round-2 逐字节一致、指标零差异，**0/15 配置通过全部预注册 dev 硬门，`selected_tag=null`**，不改默认值、不追加网格、未触碰 `half_val`/MOT20/DanceTrack）
 > **交接说明**：2026-12-23 暂停交接时的历史背景、外部沙箱位置与踩坑备忘见 [mot-v2-tracker-handoff](mot-v2-tracker-handoff.md)（2026-12-24 续作结果持续回填该文件）；最新字段/缓存/评测契约与实测分数以本文档为准。
 
 
@@ -131,13 +131,14 @@
 | 分组 | 字段与默认值 | 精确契约 |
 |---|---|---|
 | 运动与滤波 | `vel_tau_sec=5.0, q_pos_ratio=0.05, q_vel_ratio=0.00625, r_pos_ratio=0.05, r_size_ratio=0.05, nsa_conf_enabled=False, use_maha_gate=False, maha_gate=13.277` | 内部 `ScaleDampedKalman` 时间常数按 `vel_tau_sec*fps` 帧传入；`nsa_conf_enabled=True` 时以检测置信度缩放观测噪声；`w_maha>0` 或 `use_maha_gate=True` 才计算马氏距离 |
+| 尺度动力学消融开关（0.4.0 新增） | `scale_q_unit_fix=False, scale_q_size_ratio=0.03, scale_vel_tau_sec=0.0, nonactive_scale_vel_zero=False` | **默认全关时与 0.3.x 行为逐位一致**（`np.array_equal` 单测 + 35 个真实 `half_dev` 输出 txt SHA-256 与 Round-2 完全一致验证）。`ScaleDampedKalman` 状态为 `[cx, cy, log w, log h, vx, vy, vlogw, vlogh]`：① 默认 `scale_q_unit_fix=False` 保留历史量纲 bug（`Q` 的 log 尺寸位置分量 `q[2],q[3]` 用像素尺度 `std_pos = q_pos_ratio*h_px*sqrt(dt)*(1+0.1*miss_count)`）；`scale_q_unit_fix=True` 时改用无量纲 `std_size = scale_q_size_ratio*sqrt(dt)*(1+scale_q_miss_boost*max(miss_count,0))`（KF 层 `scale_q_miss_boost=0.1`），像素分量不变。② `scale_vel_tau_sec > 0` 时按 `scale_vel_tau_sec*fps` 帧独立构造尺度速度转移块 `A[p,v]=tau_s*(1-exp(-dt/tau_s))`、`A[v,v]=exp(-dt/tau_s)`（仅 `_LW,_VLW` 与 `_LH,_VLH` 两对），`<=0`（默认 0.0）沿用 `vel_tau_sec*fps`。③ `nonactive_scale_vel_zero=True` 时，`ConsensusMotTracker.update` 对 predict 前 `tr.state != "tracked"`（New 未成熟或 Lost）的轨迹传 `nonactive=True`，KF 在 `A @ x` 前清零 `x[_VLW]=x[_VLH]=0`（只清尺度速度均值、不动 P 与像素速度）；`nonactive_scale_vel_zero=False`（默认）忽略该标志。ORU 回放分支 `kf.predict(dt)` 不传 `nonactive`，保持原默认。`tests/test_mot_v2_consensus.py` 与 `tests/test_mot_v2_scale_dynamics.py` 锁定默认值与公式 |
 | 检测分流与寿命 | `track_high_thresh=0.6, track_low_thresh=0.1, birth_conf_thresh=0.7, track_buffer=60, min_track_len=3, strict_new_removal=True, max_output_misses=0` | 高分池为 `conf >= track_high_thresh`，低分池为 `track_low_thresh <= conf < track_high_thresh`；新生轨只从高分池且 `conf >= birth_conf_thresh` 出生（有效出生下限为 `max(track_high_thresh, birth_conf_thresh)`）；`history_count` 为累计匹配次数（含出生），`history_count >= min_track_len` 即永久成熟；未匹配轨在统一收尾处恰好 `misses += 1` 一次，未成熟轨 `strict_new_removal=True` 时次帧未匹配即删除；丢失轨 `misses > track_buffer` 删除；只输出 `state == "tracked" and misses <= max_output_misses` |
 | 关联引擎 | `assoc_mode="consensus_peel", init_match_thr=0.70, reduce_step=0.05` | `consensus_peel` 与 `hungarian` 共用 `_build_cost` 的同一 `cost, gate`。`hungarian`：`linear_sum_assignment` 后过滤 `gate and cost <= init_match_thr`，忽略 `reduce_step`。`consensus_peel`：`_consensus_peel` 每轮接受互为 `argmin` 且 `gate` 为真、`cost < thr` 的对（`np.argmin` 并列取索引最小，确定性），移除成交行列后 `thr -= reduce_step`（`reduce_step == 0` 保持固定阈值继续剥到无新对） |
 | 代价权重与门 | `w_iou=0.5, w_app=0.5, w_conf=0.1, w_angle=0.0, w_maha=0.0, normalize_cost_weights=True, hmiou_strength=1.0, iou_min_gate=0.1, angle_dt=3` | 几何 `d_geo = 1 - iou*((1-hmiou_strength) + hmiou_strength*h_ratio)`（`hmiou_strength=0` 为纯 2D IoU）；外观 `d_app = clip(1-sim,0,1)`；置信趋势 `d_conf`；角度 `d_angle`；马氏 `d_maha = min(m2/maha_gate,1)`。`normalize_cost_weights=True` 按每对有效线索权重和归一化，缺外观对自动回退纯几何量纲；硬门 `iou >= max(iou_min_gate, extra_iou_floor)` 及可选马氏门（`m2 <= maha_gate or iou >= 0.5` 豁免）；无效边 `cost=1, gate=False` |
 | 低分模式 | `low_conf_mode="mixed_penalty", penalty_low=0.2, second_iou_min=0.5, no_app_on_low=True` | **`penalty_low` 只在 `mixed_penalty` 生效**（成熟轨含 `tracked`+`lost`，高低分合并匹配，低分列加罚）；**`second_iou_min` 只在 `two_stage` 的 Pass B 生效**（Pass A 成熟轨×高分不罚低分；Pass B 上一帧 `misses==0` 的未匹配成熟轨×低分，IoU 下限 `second_iou_min`）。做 `penalty_low` 或 `second_iou_min` 消融时必须与对应模式配对，脱离模式的配置是恒等空操作 |
 | 外观与多原型库 | `appearance_source="reid"`（`none/p3/reid/auto`）、`proto_bank_size=4, proto_ema_base=0.95, proto_lr_scale=4.0, proto_merge_sim=0.85, proto_age_decay=0.995, app_update_min_conf=0.2, app_update_max_ioa=0.35, app_update_on_low=False` | 每轨 `_ProtoBank` 保持单位 L2 原型；余弦 `>= proto_merge_sim` 时按 `lr=clip(lr_scale*(1-ema_base)*conf, 0.005, 0.5)` EMA 合并，否则库未满新增、库满替换最久未更新槽位；写入门为 `conf >= app_update_min_conf` 且与更高分检测的最大 IoA `<= app_update_max_ioa`（低分写入另受 `app_update_on_low` 控制）；匹配相似度带 `age_decay` 时间衰减，TAI 豁免用不衰减的 `raw_max_sim_vec` |
 | 出生 TAI 与恢复 | `tai_enabled=True, tai_iou_thresh=0.55, tai_app_exempt_sim=0.45, tai_active_only=False, ocr_enabled=False, ocr_iou_thresh=0.3, oru_enabled=False, gmc_enabled=True` | TAI 在 `_apply_matches` 之后按 `(-conf, det_idx)` 顺序处理剩余高分候选：候选与池内轨 `IoU >= tai_iou_thresh` 默认拦截出生，除非候选特征有效且与**每个**重叠轨的 `raw_max_sim` 都 `< tai_app_exempt_sim`（任一重叠轨无外观库则不可豁免；`tai_app_exempt_sim=0.0` 永不豁免 = 纯 IoU TAI）。`tai_active_only=False`（默认，向后兼容）池为全部 `self.tracks`（含 `lost` 轨的预测框）；`tai_active_only=True` 池为 **`misses == 0 and state in ("tracked","new")`**（含循环内刚追加的新生轨，因此候选间 NMS 仍生效），精确排除 `lost` 轨与 `strict_new_removal=False` 下未匹配新生轨的预测鬼影框——对应官方 TrackTrack `init_tracks` 只取 `TrackState.Tracked or New` 的真实实现（官方 `track_aware_nms` 同时排除 `Lost`，并做候选间 NMS）。`ocr_enabled` 在主关联后对已丢失成熟轨按 `last_obs` IoU 贪心恢复；`oru_enabled` 对 `misses>0` 匹配轨恢复快照重放预测/虚拟观测插值；`gmc_enabled` 且传入 `M` 时先变换 KF 与观测历史 |
-| 确定性与测试锁定 | 全模块无随机源，所有排序/并列按索引或 `track_id` 升序 | `tests/test_mot_v2_consensus.py` 用 `EXPECTED_CONFIG_FIELDS` 锁定上述默认值；`tai_active_only=False` 的默认轨迹与扩展前 SHA-256 逐字节一致（跨进程池验证）；新增 `tai_active_only` 专项测试覆盖 `lost` 鬼影忽略、`misses>=1` 的 `new` 鬼影忽略、活跃轨/新生轨 NMS 保留与外观豁免放行/拦截 |
+| 确定性与测试锁定 | 全模块无随机源，所有排序/并列按索引或 `track_id` 升序 | `tests/test_mot_v2_consensus.py` 用 `EXPECTED_CONFIG_FIELDS` 锁定上述默认值；`tai_active_only=False` 的默认轨迹与扩展前 SHA-256 逐字节一致（跨进程池验证）；尺度动力学开关默认值由 `tests/test_mot_v2_scale_dynamics.py` 用 `np.array_equal` 逐位对拍锁定，且预注册实测锚点 35 个 txt 与 Round-2 SHA-256 完全一致 |
 
 ## 4. 维护指南
 
@@ -743,3 +744,135 @@ MOT20 缓存构建器在断点续跑与 ORT/torch 亲和线程修复后跑完退
   - 假设内容：在遮挡、转身或新生轨尚未稳定时，持续外推 `vlogw/vlogh` 会系统性地把预测框拉大或拉小，损害 IoU 门控命中与关联纯度（对应 AssA/IDF1/Frag/IDSW）。
   - **纪律**：以上只是物理/机制假设，**严禁据此在 DanceTrack val、MOT17 `half_val` 或 MOT20 上改参重刷**。若验证，只能在允许的 dev 数据（如 MOT17 `half_dev` 及明确声明的新 dev 划分）上以 clean-room 自写参数化（例如状态/丢失期相关的 log 尺寸速度阻尼与尺度不确定度增长解耦）做消融；即使 dev 显著为正，也必须冻结后到**从未暴露的外部数据集**做一次预注册盲测。
 - **已知协议元数据小债（本次未改行为，仅登记）**：`benchmark/mot_v2_protocols.json` 中 `mot17_train_frcnn_half_dev` 描述仍写“唯一允许调参的划分”，而 `mot20_train_half_dev` 也标了 `tuning_allowed: true`；鉴于 MOT20 train 已在 `full` 盲测暴露，当前纪律一律以本文件 §11.4 与交接顶部“禁止在 MOT20 回头调参”为准，后续协议文件升版本时同步收紧标记并补校验测试。
+
+---
+
+## 13. 尺度动力学开关与 MOT17 `half_dev` 预注册消融（0.4.0，2026-12-24）
+
+### 13.1 目标与背景（为什么）
+
+§12 勘误证实 TrackTrack 在 DanceTrack 上对 New/Lost 轨迹清零宽高速度是一条重要机制（仅修正该官方分支就使 `tt_mot_fixed` HOTA +0.362、AssA +0.516）。为在**允许调参的 dev 数据**上检验我方尺度动力学能否借鉴这一物理思想，审查 `benchmark/mot_v2_proto/kalman.py` 时发现了一个更底层的**过程噪声量纲 bug**：
+
+- 状态向量是 `[cx, cy, log w, log h, vx, vy, vlogw, vlogh]`，其中 `log w, log h`（`_LW=2, _LH=3`）是**无量纲对数坐标**（初始方差 `0.1**2`，观测方差 `r_size_ratio**2 = 0.0025`）。
+- 原 `predict` 却将像素尺度的 `std_pos = q_pos_ratio * h_px * sqrt(dt) * miss_boost` 同时赋给 `q[0], q[1], q[2], q[3]`——`log w / log h` 的过程噪声标准差在 `h_px≈100` 时高达 `5.0`（方差约 `25`，比观测方差大 4 个数量级），并且随 `miss_count` 继续放大。
+- 后果（纯数值仿真证实，见 §13.5）：尺寸通道卡尔曼增益 `K_size ≈ 0.99988` 饱和，每次匹配校正几乎 100% 覆盖尺寸状态；`P[lw, vlw]` 互协方差被 `(1-K)` 因子抹平到 `≈0`，尺度速度 `vlogw` 根本学不出来。因此，在旧量纲下直接调尺度速度阻尼或清零尺度速度是**死参数**。
+
+为**不破坏历史冻结配置的复现**，本改动以默认全关的 4 个显式开关接入原型沙箱（`ai/`、`rust/` 不使用 `ScaleDampedKalman`，零影响），仅在 MOT17 `half_dev` 上做一次性预注册消融。
+
+### 13.2 架构与数学契约（是什么）
+
+字段名、默认值与精确公式见 §3.4.1 契约表“尺度动力学消融开关”行；核心不变量如下：
+
+| 契约项 | 硬约束 |
+|---|---|
+| 默认零副作用 | `ConsensusMotConfig()` 的 4 个新字段默认值必须保持 `False / 0.03 / 0.0 / False`；不得把消融观测到的候选值写进 dataclass 默认值 |
+| 默认逐位等价 | `scale_q_unit_fix=False`、`scale_vel_tau_sec<=0` 时，`A` 与 `q` 的构造表达式和运算顺序与 0.3.x 原代码完全一致；`nonactive_scale_vel_zero=False` 时 `predict` 不修改 `x[_VLW] / x[_VLH]`，且 `nonactive` 入参被完全忽略 |
+| `scale_q_unit_fix=True` | 仅把 `Q` 的 `_LW, _LH` 位置标准差换成无量纲 `std_size`（`std_size = scale_q_size_ratio * sqrt(dt) * (1 + 0.1*max(miss_count, 0))`）；`cx, cy` 仍用像素 `std_pos`，`Q` 其他分量不变 |
+| `scale_vel_tau_sec > 0` | 仅覆盖 `(log w, vlogw)` 与 `(log h, vlogh)` 两对 `A` 转移块；`cx/vx`、`cy/vy` 仍用 `vel_tau_frames = vel_tau_sec * fps` |
+| `nonactive_scale_vel_zero=True` | `nonactive` 判定为 predict 前的 `tr.state != "tracked"`（涵盖 `"new"` 与 `"lost"`，不含“上一帧匹配成功且已成熟”的 `"tracked"`）；在 `self.x = A @ self.x` **之前**将 `x[_VLW], x[_VLH]` 置 `0.0`，不修改 `P` |
+| Clean-room 与边界 | 仅改 `benchmark/mot_v2_proto/` 与测试；`ai/`、`rust/`、golden 零改动；不 import/复制 TrackTrack 源码进仓库 |
+
+### 13.3 预注册、范围硬锁与完整性核验（契约）
+
+- **先写后跑**：预注册 `G:\基准测试\_mot_v2_runs\specs\scale_dynamics_half_dev_ablation_prereg.json` 于 UTC `2026-12-24T12:11:51Z` 用 `open('x')` 排他写入，SHA-256 `27AF2777C93C60CEBE95AD0561C74EFC44334E9C3254CC1D3E9AC207F64FAA8A`（写完后至今复核未变）。
+- **代码 pin**：pin 的是全套件实测 **2240 passed, 2 skipped** 之后的精确代码哈希——`kalman.py` SHA-256 `A55A3BAC61124F2109F34CC8856C91EE8F264F6383C6533FBD55E5680D88716B`、`consensus_tracker.py` SHA-256 `DCAC0F8C637A8D3C2E3955C13C14C56BC649069485CA8E02EFD7BDE27634999A`。运行器在启动前和结束后两次核验代码哈希一致。
+- **范围硬锁**：`scope.mode = "half_dev_only"`，只加载 Round-2 已落盘的五条件**预裁半长缓存**（`G:\基准测试\_mot_v2_runs\score_calib_half_dev_exp\cache_{A2,A1}\...`，如 `MOT17-02` 帧数 `H=300`）与已物化的 `gt_half_dev`（GT 最大帧号 `300`），脚本启动前逐序列断言 `gt_half_dev` 目录存在（绝不回退读全量 GT）。**全程未读取或评测 `half_val`、MOT20、DanceTrack。**
+- **固定 16 配置（一次预注册，不追加）**：
+  - 公共底参：Round-2 冻结 `selection.json` 的 `frozen_config` 15 个键原样不动（`score_calib` 开启、`min_track_len=2`、`w_app=0.35` 等全部不动，隔离尺度动力学单变量）。
+  - 核心 `2×2×2` 8 格：`scale_q_unit_fix ∈ {False, True}`、`scale_vel_tau_sec ∈ {0.0（沿用 5s）, 0.8}`、`nonactive_scale_vel_zero ∈ {False, True}`，固定 `scale_q_size_ratio=0.03`。
+  - `Q` 灵敏度 8 格：`scale_q_unit_fix=True` 固定，`scale_q_size_ratio ∈ {0.015, 0.06}` 与上述 4 组 `(stau, znon)` 组合交叉。
+  - **tag 编码约定**：`q{0/1}` = `scale_q_unit_fix`；`r{三位}` = `scale_q_size_ratio*1000`（`r015/r030/r060` 对应 `0.015/0.03/0.06`）；`s{两位}` = `scale_vel_tau_sec*100` 百分秒（**`s80` 表示 `0.80 秒`，不是 80 秒**；`s00` 表示 `0.0` 沿用 `5s`）；`z{0/1}` = `nonactive_scale_vel_zero`。
+- **预注册硬门（全部对锚点 `anchor_tag = q0r030_s00_z0`，严格/非严格不等号按预注册写死）**：
+  1. 五条件 `mean_HOTA_5` 相对锚点增益 **≥ +0.20**（高于 §8.5 记录的 0.05～0.1 dev 噪声底）；
+  2. CV 组 `G1`（02/05/09/11）均值 HOTA 相对锚点 **严格 > 0**；
+  3. CV 组 `G2`（04/10/13）均值 HOTA 相对锚点 **严格 > 0**（CV 口径：每序列先对 5 条件取 per-seq HOTA 均值，再在组内取均值）；
+  4. 最差 A2 四条件 HOTA `min_HOTA_A2_4` **≥** 锚点；
+  5. 五条件总 `IDSW` **≤** 锚点；
+  6. 五条件均值 `AssA` 与 `IDF1` **均 ≥** 锚点。
+  - 机选顺序：在通过全部 6 门的非锚点配置中按 `(-round(Δmean_HOTA_5, 12), total_IDSW_5, tag)` 取第一；0 个通过则 `selected_tag = null`。
+- **完整性硬门（先于排名计算，实测全部通过）**：
+  - `anchor_tag`（即 Round-2 冻结参数 + 新开关默认值）在 5 条件 × 7 序列的 **35 个跟踪 txt 与 Round-2 落盘 txt 的 SHA-256 逐一完全相同（byte-identical）**；
+  - `anchor_tag` 的 `combined` 与 `per_sequence` 所有指标与 Round-2 `eval_<cond>/metrics.json` 的**最大绝对差 = 0.0**（分片 TrackEval 与原 Round-2 评测口径严格等价）；
+  - Round-2 与 dev_exp 的参考 `metrics.json`、Round-2 `selection.json` 在运行后 SHA-256 全部未变；
+  - `integrity_report.json` 于 UTC `2026-12-24T12:15:08Z` 落盘，总运行耗时约 **3 分 10 秒**（CPU 逻辑核 8..23 亲和性绑定、BLAS 线程=1、12 workers 跟踪、每条件 4 parts × 4 workers TrackEval）。
+
+### 13.4 实测结果与预注册判定
+
+产物根目录：`G:\基准测试\_mot_v2_runs\scale_dynamics_half_dev_ablation\`（`integrity_report.json`、`selection.json`、`ranking.json`、`factorial_effects.json`、`dev_ablation_report.md`、`posthoc_descriptive_analysis.json` 及分条件 `eval_<cond>/metrics.json`）。
+
+**锚点与参照（五条件 `half_dev` COMBINED，百分制）**：
+
+| 参照 | mean HOTA | min A2 HOTA | mean AssA | mean IDF1 | total IDSW | total Frag | CV G1 | CV G2 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `anchor_r2`（Round-2 冻结） | 52.9484 | 51.624 | 61.5658 | 63.3674 | 821 | 3654 | 48.4792 | 50.8749 |
+| `Calib_def`（附加参照，只读复用） | 52.3812 | 50.668 | 61.0280 | 62.9470 | 839 | 3589 | 48.2206 | 50.1392 |
+
+**全部 16 配置结果（按 mean HOTA 降序）**：
+
+| tag | qfix | s_q | stau(s) | znon | mean HOTA | ΔHOTA | min A2 | mean AssA | mean IDF1 | IDSW tot | Frag tot | ΔG1 / ΔG2 | 预注册 6 门结果 |
+|---|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---|---|
+| `q1r060_s80_z1` | 1 | 0.06 | 0.8 | 1 | 53.1240 | **+0.1756** | 51.766 | 61.769 | 63.662 | 807 | 3550 | +0.112 / +0.257 | 5/6（仅 g1 未过） |
+| `q1r030_s00_z1` | 1 | 0.03 | 0.0 | 1 | 53.1102 | **+0.1618** | 51.754 | 61.789 | 63.759 | 805 | 3499 | +0.299 / +0.273 | 5/6（仅 g1 未过） |
+| `q1r015_s80_z1` | 1 | 0.015 | 0.8 | 1 | 53.1098 | **+0.1614** | 51.658 | 61.778 | 63.819 | 813 | 3482 | +0.290 / +0.230 | 5/6（仅 g1 未过） |
+| `q1r030_s80_z1` | 1 | 0.03 | 0.8 | 1 | 53.1084 | **+0.1600** | 51.727 | 61.788 | 63.726 | 809 | 3493 | +0.218 / +0.300 | 5/6（仅 g1 未过） |
+| `q1r060_s00_z1` | 1 | 0.06 | 0.0 | 1 | 53.1010 | **+0.1526** | 51.744 | 61.732 | 63.661 | 802 | 3553 | +0.135 / +0.241 | 5/6（仅 g1 未过） |
+| `q1r015_s00_z1` | 1 | 0.015 | 0.0 | 1 | 53.0724 | +0.1240 | 51.615 | 61.734 | 63.778 | 804 | 3506 | +0.188 / +0.199 | 4/6（g1、g4 未过） |
+| `q1r060_s80_z0` | 1 | 0.06 | 0.8 | 0 | 52.9822 | +0.0338 | 51.690 | 61.544 | 63.421 | 815 | 3488 | -0.102 / +0.165 | 3/6 |
+| `q0r030_s00_z1` | 0 | 0.03 | 0.0 | 1 | 52.9486 | +0.0002 | 51.624 | 61.566 | 63.368 | 821 | 3654 | 0 / 0 | 4/6（g1、g2 未过） |
+| `q0r030_s80_z0` | 0 | 0.03 | 0.8 | 0 | 52.9486 | +0.0002 | 51.624 | 61.566 | 63.368 | 821 | 3654 | 0 / 0 | 4/6（g1、g6 未过） |
+| `q0r030_s80_z1` | 0 | 0.03 | 0.8 | 1 | 52.9486 | +0.0002 | 51.624 | 61.566 | 63.368 | 821 | 3654 | 0 / 0 | 4/6（g1、g6 未过） |
+| `q0r030_s00_z0` (anchor) | 0 | 0.03 | 0.0 | 0 | 52.9484 | 0 | 51.624 | 61.566 | 63.367 | 821 | 3654 | 0 / 0 | 锚点（不参选） |
+| `q1r015_s80_z0` | 1 | 0.015 | 0.8 | 0 | 52.8576 | -0.0908 | 51.707 | 61.286 | 63.391 | 825 | 3407 | -0.191 / -0.023 | 1/6 |
+| `q1r060_s00_z0` | 1 | 0.06 | 0.0 | 0 | 52.8424 | -0.1060 | 51.713 | 61.279 | 63.211 | 822 | 3456 | -0.287 / -0.113 | 1/6 |
+| `q1r030_s80_z0` | 1 | 0.03 | 0.8 | 0 | 52.8038 | -0.1446 | 51.621 | 61.191 | 63.172 | 834 | 3430 | -0.262 / -0.039 | 0/6 |
+| `q1r030_s00_z0` | 1 | 0.03 | 0.0 | 0 | 52.7548 | -0.1936 | 51.618 | 61.151 | 63.160 | 850 | 3376 | -0.550 / -0.090 | 0/6 |
+| `q1r015_s00_z0` | 1 | 0.015 | 0.0 | 0 | 52.7464 | -0.2020 | 51.569 | 61.155 | 63.336 | 848 | 3363 | -0.442 / -0.138 | 0/6 |
+
+（注：表中 `mean AssA`/`mean IDF1` 为显示保留 3 位小数，硬门判定使用未截断均值浮点。三个 `q0` 非锚点配置 mean HOTA 均为 `52.9486`（仅比锚点高 `0.0002`）、mean IDF1 均为 `63.3676`；其中 `q0r030_s00_z1` 的 `mean AssA=61.5658` 与锚点相等故 `g6` 通过（仅 `g1/g2` 未过），而 `q0r030_s80_z0` 与 `q0r030_s80_z1` 的 `mean AssA=61.5656` 比锚点低 `0.0002` 故 `g6` 也未过，精确原值见 `ranking.json`。）
+
+**预注册正式判定**：
+
+- **通过全部 6 道硬门的非锚点配置数 = 0 / 15**，`selection.json` 如实记录 **`selected_tag = null`**（文件 SHA-256 `45897CEE12CF8B3A8C0544C1A9446A14BF5AED9F749818E6D1A84FF05BE04324`），`blind_test = null`，`product_landing = False`。
+- 按 `no_escape` 预注册条款：**不放宽 `+0.20` 阈值、不更换锚点、不追加第二轮网格、不拿表现最好的配置去 `half_val`/MOT20/DanceTrack 验证**。
+- 但必须如实区分两个事实：① 没有配置达到本次设定的 `+0.20` HOTA 幅度门；② 有 **5 个配置恰好只差了 `g1` 这一条**（其余 5 条 HOTA 最差值、双 CV 组、IDSW、AssA/IDF1 硬门全过），表明尺度动力学组合存在**真实且方向一致的 dev 正信号**，只是幅度落在 `+0.12～+0.176 HOTA` 区间，低于本次预注册设定的幅度阈值。
+
+### 13.5 因子简单效应与机制归因（事后描述性分析，不改变 `selected_tag=null`）
+
+以下分析写入独立的 `posthoc_descriptive_analysis.json`，仅作机制理解与下一轮 dev 假设设计输入，**不构成对预注册结果的改写**。
+
+**1. 核心 8 格条件简单效应**（`s_q=0.03` 固定，对另一个因子的两个水平取平均）：
+
+| 指标 | `znon` 效应 @ `qfix=0`（旧 Q） | `znon` 效应 @ `qfix=1`（修 Q） | `qfix` 效应 @ `znon=0` | `qfix` 效应 @ `znon=1` |
+|---|---:|---:|---:|---:|
+| mean HOTA (5) | **+0.0001** | **+0.3300** | -0.1692 | **+0.1607** |
+| mean AssA (5) | +0.0000 | **+0.6177** | -0.3949 | **+0.2228** |
+| mean IDF1 (5) | +0.0001 | **+0.5766** | -0.2013 | **+0.3752** |
+| total IDSW (5) | 0 | **-35** | +21 | **-14** |
+| total Frag (5) | 0 | +93 | **-251** | **-158** |
+
+读数要点：
+- **`znon` 的效果强烈依赖于 `qfix`**：旧量纲下开不开 `nonactive_scale_vel_zero` 几乎完全等价（IDSW/Frag 零变化、HOTA 差 `0.0002` 以内）；只有先修复 `Q` 量纲，`znon` 才释放出 `+0.33 HOTA / +0.62 AssA / -35 IDSW` 的强正效应。
+- **单独修 `Q`（`qfix=1, znon=0`）是双刃剑**：它让尺寸速度重新学习并参与遮挡外推，一方面大幅降低 `Frag`（平均 -251），另一方面让未观测时的错误尺度外推进入关联代价，导致 `AssA` 下降 `-0.395`、HOTA 下降 `-0.169`、IDSW 增加 `+21`。把非活跃轨的尺度速度清零（`znon=1`）恰好**消除了这部分错误外推**：保留了 HOTA/AssA/IDF1 增益与 IDSW 下降，同时 `Frag` 仍比原锚点低（例如 `q1r030_s00_z1` 的 `Frag=3499` 对锚点 `3654`，少 `155` 次；相对纯 `qfix,znon=0` 的 `3376` 则多 `123` 次）。
+- **最简两开关组合 `q1r030_s00_z1`**（只需 `scale_q_unit_fix=True` + `nonactive_scale_vel_zero=True`，`scale_vel_tau_sec` 保持 `0.0` 不改）：相对锚点 HOTA **+0.1618**（53.1102−52.9484）、AssA **+0.2228**（61.7886−61.5658）、IDF1 **+0.3918**（63.7592−63.3674）、min A2 **+0.130**、IDSW **-16**、Frag **-155**、G1 **+0.299** / G2 **+0.273**；相对 `Calib_def` 更是全维度领先（mean HOTA +0.729、min A2 +1.086、IDF1 +0.812、IDSW -34、Frag -90）。相对 `s_q` 灵敏度看，`0.015 / 0.03 / 0.06` 三个值在 `znon=1` 下都能把 mean HOTA 推到 `53.07～53.12`，说明效果**不是单点魔法数字伪影**，而是对 `s_q` 在 `[0.015, 0.06]` 范围内相当稳健的结构性效应。
+
+**2. 为什么旧 `Q` 会废掉尺度速度——纯数值机制验证**（纯合成 40 帧尺寸平滑收缩轨迹，不读任何数据集）：
+
+| 指标（第 6～40 帧均值） | `qfix=False`（旧量纲） | `qfix=True`（修量纲，`s_q=0.03`） |
+|---|---:|---:|
+| 尺寸通道卡尔曼增益 `K_size` | **0.999880**（饱和） | **0.541151**（正常融合） |
+| 平均 `|P[lw, vlw]|` 互协方差 | **≈ 0（抹平）** | **0.000215**（正常建立） |
+| 学到的平均 `|vlogw|` 尺度速度 | **0.000021** | **0.005760**（约 275 倍） |
+| 校正前尺寸对数预测误差 | **0.005999** | **0.000552**（缩小约 10.9 倍） |
+
+数学解释：在 legacy `predict` 中，每帧 `P[lw,lw]` 被注入约 `25` 的像素级方差，远大于 `R_size=0.0025`，于是 `K = P/(P+R) ≈ 1`；`correct` 后尺寸互协方差被 `(1-K)` 压缩到近零，速度状态无法从尺寸观测获得信息更新，`vlogw` 始终近零。这从机理上证明了两点：① 旧 KF 中“尺度速度外推”名存实亡，遮挡期实际是纯随机游走的尺寸先验；② `scale_q_unit_fix` 才是激活尺度动力学的必要前提。
+
+### 13.6 维护指南与下一步纪律
+
+- **代码维护**：
+  - 修改 `kalman.py` 或 `consensus_tracker.py` 的默认行为属于破坏性变更：必须先跑 `tests/test_mot_v2_scale_dynamics.py` 的 `np.array_equal` 对拍与 `tests/test_mot_v2_consensus.py` 默认值契约；历史冻结配置复现依赖默认关闭。
+  - 纯合成验证命令：`venv\Scripts\python.exe -m pytest tests/test_mot_v2_scale_dynamics.py tests/test_mot_v2_consensus.py tests/test_mot_v2_proto.py -q`；全套件 `venv\Scripts\python.exe -m pytest tests/`。
+  - 复现本次 dev 消融（**仅供只读核对；正式目录有 `spec_lock.json`/`selection.json`，运行器拒绝覆盖重跑**）：结果与自包含脚本在 `G:\基准测试\_mot_v2_runs\scale_dynamics_half_dev_ablation\`，运行脚本 SHA-256 `5B0B1101FBD6C7E9D96121455724FD597D06A108112148AA9D917152ECAC915B`。若需重跑验证确定性，必须复制到**全新目录**并修改脚本内 `RUN_ROOT`/`PREREG_PATH` 指向新的独立复核 spec，不得覆盖本目录。
+- **禁止把本次 dev 观测直接带去已暴露集合**：严禁现在把 `q1r030_s00_z1`（或任何 `z1` 组合）拿去 `half_val`、MOT20 或 DanceTrack 跑“确认性测试”。这些集合已暴露，本次结果本身也是看了它们的替代 dev 信息后设计的，再跑已暴露集会制造不可信的假阳性。
+- **下一轮正确路线（须另开新一轮预注册，本任务不执行）**：
+  1. **先解决“盲测集已枯竭”问题**：本地 MOT17 train（两半）、MOT20 train、DanceTrack val 均已暴露。下一轮若要把 `qfix + znon` 方向推向验证，必须先引入**从未接触过 GT 的外部数据**（例如 DanceTrack `train`——本机未下载，官方 GT 公开；或 SportsMOT val）。若要利用其中一部分做 dev 调参/细化，必须事先划定另一半或另一数据集作为**一次性盲测集**，并在跑任何跟踪前写入不可覆盖的预注册。
+  2. **在新 dev 假设上值得检验的改进点**（仅作下轮设计输入，本轮不跑）：`znon` 相对纯 `qfix` 会带来约 `+93` 的组内 Frag 增加（尽管仍低于 legacy 锚点），且 `qfix` 下像素位置 Q 与 log 尺寸 Q 的时间尺度耦合（`q_pos_ratio` 与 `r_size_ratio` 比例）尚未正交解耦；可探索非活跃轨仅清零长时丢失/未成熟轨的尺度速度、或把尺度速度阻尼时间常数与 `r_size_ratio` 联合做小规模因子消融。任何候选只有先在允许的 dev 上过预注册硬门，再到**未暴露外部盲测集**一次性通过 P3，才谈得上进入 `ai/` + `rust/` 产品双实现（届时 clean-room 双端实现必须直接使用正确量纲，不得把 legacy 量纲 bug 移植进产品）。

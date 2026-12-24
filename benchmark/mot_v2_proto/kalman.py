@@ -9,8 +9,8 @@ vlogw/vlogh 为 log 尺寸的每帧变化率（无量纲）。
 
 时间单位约定：dt 以“帧间隔”计（dt=1.0 表示 1 帧）。本模块不直接感知
 fps；由调用方（tracker）把特征时间尺度换算成帧数后通过
-``vel_tau_frames`` 传入（tracker 固定按 30fps 语义换算
-``vel_tau_frames = vel_tau_sec * 30``）。
+``vel_tau_frames`` 传入（tracker 按自身 fps 换算
+``vel_tau_frames = vel_tau_sec * fps``）。
 
 核心机制（阻尼匀速模型）：
 - predict 时速度按 ``d = exp(-dt / max(tau, 1e-6))`` 阻尼衰减，
@@ -34,6 +34,21 @@ fps；由调用方（tracker）把特征时间尺度换算成帧数后通过
   M_lin，平移项 t 只影响均值；协方差用完整 8x8 线性变换矩阵
   J（位置块与速度块均为 M_lin，其余对角为 1）传播 P <- J P J^T，
   严格等价于线性齐次变换（平移不进协方差）。
+
+尺度动力学消融开关（全部默认关闭；关闭时与历史行为逐位一致）：
+- ``scale_q_unit_fix``：修正 Q 的量纲不一致。legacy 行为把像素尺度的
+  ``std_pos`` 同时赋给无量纲 log 尺寸位置 q[2]/q[3]（与 ``_R`` 的
+  log 尺寸观测方差 ``r_size_ratio^2``、初始 P 的 ``0.1^2`` 不同量纲，
+  为复现历史结果默认保持）。True 时 log 尺寸分量改用无量纲
+  ``std_size = scale_q_size_ratio * sqrt(dt)
+                  * (1 + scale_q_miss_boost * max(miss_count, 0))``。
+- ``scale_vel_tau_frames``：尺度速度（vlogw/vlogh）的独立阻尼时间常数
+  （帧）。None 或 <=0 时沿用 ``vel_tau_frames``；>0 时仅覆盖
+  (log w, vlogw) 与 (log h, vlogh) 两对转移块，像素两对不变：
+  ``A[p,v] = tau_s*(1-exp(-dt/tau_s))``、``A[v,v] = exp(-dt/tau_s)``。
+- ``nonactive_scale_vel_zero`` + predict 的 ``nonactive`` 标志：非活跃
+  （New 未成熟或 Lost）目标在 ``A @ x`` 之前清零尺度速度均值
+  ``x[_VLW] = x[_VLH] = 0``，尺寸位置不再漂移；不动 P、不清像素速度。
 """
 
 from __future__ import annotations
@@ -68,6 +83,11 @@ class ScaleDampedKalman:
         r_pos_ratio: float = 0.05,
         r_size_ratio: float = 0.05,
         nsa_conf_enabled: bool = False,
+        scale_q_unit_fix: bool = False,
+        scale_q_size_ratio: float = 0.03,
+        scale_q_miss_boost: float = 0.1,
+        scale_vel_tau_frames: float | None = None,
+        nonactive_scale_vel_zero: bool = False,
     ) -> None:
         self.vel_tau_frames = float(vel_tau_frames)
         self.q_pos_ratio = float(q_pos_ratio)
@@ -75,6 +95,13 @@ class ScaleDampedKalman:
         self.r_pos_ratio = float(r_pos_ratio)
         self.r_size_ratio = float(r_size_ratio)
         self.nsa_conf_enabled = bool(nsa_conf_enabled)
+        self.scale_q_unit_fix = bool(scale_q_unit_fix)
+        self.scale_q_size_ratio = float(scale_q_size_ratio)
+        self.scale_q_miss_boost = float(scale_q_miss_boost)
+        self.scale_vel_tau_frames = (
+            None if scale_vel_tau_frames is None else float(scale_vel_tau_frames)
+        )
+        self.nonactive_scale_vel_zero = bool(nonactive_scale_vel_zero)
         self.x = np.zeros(8, dtype=np.float64)
         self.P = np.eye(8, dtype=np.float64)
 
@@ -101,10 +128,16 @@ class ScaleDampedKalman:
     # ------------------------------------------------------------------ #
     # 预测
     # ------------------------------------------------------------------ #
-    def predict(self, dt: float = 1.0, miss_count: int = 0) -> np.ndarray:
+    def predict(
+        self, dt: float = 1.0, miss_count: int = 0, nonactive: bool = False
+    ) -> np.ndarray:
         """阻尼匀速预测，返回当前预测 xyxy。
 
         miss_count：连续丢失帧数（非本帧新增 miss），用于放大位置过程噪声。
+        nonactive：调用方标记本帧该目标非活跃（New 未成熟或 Lost）。仅当
+            ``nonactive_scale_vel_zero=True`` 时，在 ``A @ x`` 之前清零尺度
+            速度均值（vlogw/vlogh），尺寸位置不再漂移；不动 P、不清像素速度。
+            开关关闭（默认）时该参数不改变任何数值。
         """
         dt = max(float(dt), 1e-6)
         tau = max(self.vel_tau_frames, 1e-6)
@@ -115,6 +148,20 @@ class ScaleDampedKalman:
         for p, v in zip(_POS, _VEL):
             A[p, v] = a
             A[v, v] = d
+        if self.scale_vel_tau_frames is not None and self.scale_vel_tau_frames > 0:
+            # 尺度速度（vlogw/vlogh）独立阻尼时间常数：仅覆盖 (log w, vlogw)
+            # 与 (log h, vlogh) 两对转移块，像素两对保持上面的 a/d。
+            tau_s = max(float(self.scale_vel_tau_frames), 1e-6)
+            d_s = float(np.exp(-dt / tau_s))
+            a_s = tau_s * (1.0 - d_s)
+            A[_LW, _VLW] = a_s
+            A[_VLW, _VLW] = d_s
+            A[_LH, _VLH] = a_s
+            A[_VLH, _VLH] = d_s
+        if self.nonactive_scale_vel_zero and nonactive:
+            # 非活跃轨只清零尺度速度均值（不改 P、不动协方差对称性）。
+            self.x[_VLW] = 0.0
+            self.x[_VLH] = 0.0
         self.x = A @ self.x
         self.P = A @ self.P @ A.T
 
@@ -123,10 +170,22 @@ class ScaleDampedKalman:
         std_pos = self.q_pos_ratio * h_px * np.sqrt(dt) * miss_boost
         std_vel = self.q_vel_ratio * h_px * np.sqrt(dt)
         std_vlog = self.q_vel_ratio * np.sqrt(dt)
-        q = np.array(
-            [std_pos, std_pos, std_pos, std_pos,
-             std_vel, std_vel, std_vlog, std_vlog], dtype=np.float64
-        )
+        if self.scale_q_unit_fix:
+            # 量纲修正：log 尺寸位置用无量纲标准差（与 R / 初始 P 量纲一致）。
+            std_size = (
+                float(self.scale_q_size_ratio)
+                * np.sqrt(dt)
+                * (1.0 + float(self.scale_q_miss_boost) * max(int(miss_count), 0))
+            )
+            q = np.array(
+                [std_pos, std_pos, std_size, std_size,
+                 std_vel, std_vel, std_vlog, std_vlog], dtype=np.float64
+            )
+        else:
+            q = np.array(
+                [std_pos, std_pos, std_pos, std_pos,
+                 std_vel, std_vel, std_vlog, std_vlog], dtype=np.float64
+            )
         self.P = self.P + np.diag(q * q)
 
         # 防退化：限制 log w / log h 合理范围

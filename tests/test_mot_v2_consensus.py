@@ -41,6 +41,8 @@ EXPECTED_CONFIG_FIELDS = {
     "tai_active_only": False,
     "ocr_enabled": False, "ocr_iou_thresh": 0.3, "oru_enabled": False,
     "gmc_enabled": True,
+    "scale_q_unit_fix": False, "scale_q_size_ratio": 0.03,
+    "scale_vel_tau_sec": 0.0, "nonactive_scale_vel_zero": False,
 }
 
 

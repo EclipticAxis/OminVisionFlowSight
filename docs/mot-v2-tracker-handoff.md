@@ -43,6 +43,16 @@
    - **New/Lost 期尺度速度处理解耦**：TrackTrack 的 Dance 分支仅对 `track.py:92` 做一处改动就让 `tt_mot_fixed` HOTA +0.362、AssA +0.516、IDF1 +0.637。我方 `ScaleDampedKalman` 对 `vlogw/vlogh` 与像素速度共用 `tau = vel_tau_sec * fps`（`vel_tau_sec=5.0` → 100~150 帧，单帧衰减约 1%），`miss_count` 只放大 Q 的位置方差、不衰减尺度速度；`ConsensusMotTracker` 对 New/Lost 统一 `predict` 不清尺度速度。可在 **dev** 上 clean-room 验证“New/Lost 状态相关的 log 尺寸速度阻尼/不确定度增长”假设，但必须到未暴露外部集一次性验收。
    - **连续性与低分找回**：我方修正后在 DanceTrack 的 `Frag` 比 TrackTrack 修正版高 693（4152 对 3459）、IDSW 多 221，在 MOT20 则是固定阈值切掉召回导致 DetA/IDF1 输。可在 dev 上围绕确认前容错、`low_conf_mode="two_stage"` 与 Lost 重关联代价做机制消融，禁止拿 DanceTrack 数字筛选配置。
 
+## 4. 尺度动力学 dev 消融已完成（0.4.0，2026-12-24 晚，紧接勘误提交 `2a9be35` 后执行）
+
+- **代码与测试（研究沙箱，默认全关）**：在 `benchmark/mot_v2_proto/kalman.py` 与 `consensus_tracker.py` 增加 4 个默认关闭的开关 `scale_q_unit_fix=False, scale_q_size_ratio=0.03, scale_vel_tau_sec=0.0, nonactive_scale_vel_zero=False`；`tests/test_mot_v2_consensus.py` 同步默认值契约，新增 `tests/test_mot_v2_scale_dynamics.py`（8 项测试，含 `np.array_equal` 逐位对拍、闭式矩阵公式、非死参数与子进程 import 守护）。产品 `ai/`、`rust/`、`visioncore/` 均不使用 `ScaleDampedKalman`，全程零改动。完整数学契约见 [设计](mot-v2-tracker-design.md) 0.4.0 §3.4.1 与 §13。
+- **重大底层发现（量纲 bug）**：原 `ScaleDampedKalman.predict` 把像素单位 `std_pos = q_pos_ratio*h_px*...` 赋给无量纲 `log w / log h` 的 Q 分量，导致尺寸通道 `K_size≈0.99988` 饱和、`P[lw,vlw]` 互协方差被抹平、尺度速度根本学不出来（纯数值仿真实测 `|vlogw|` 均值仅 `0.000021`，修 Q 后 `0.00576`、尺寸预测误差缩小 10.9 倍）。因此在旧 Q 下直接调尺度速度阻尼（`stau`）或清零尺度速度（`znon`）**都是死参数**。
+- **预注册与范围**：`G:\基准测试\_mot_v2_runs\specs\scale_dynamics_half_dev_ablation_prereg.json`（UTC `2026-12-24T12:11:51Z` 先写后跑，SHA-256 `27AF2777C93C60CEBE95AD0561C74EFC44334E9C3254CC1D3E9AC207F64FAA8A`）。**只跑 MOT17 `half_dev` 五条件**（预裁半长缓存 + `gt_half_dev`），16 配置固定网格（8 格核心 2×2×2 + 8 格 `s_q` 灵敏度），**未触碰 `half_val`、MOT20、DanceTrack**。
+- **锚点与完整性铁证**：锚点 `q0r030_s00_z0`（Round-2 冻结参数 + 新开关默认）35 个跟踪 txt 与 Round-2 **SHA-256 逐字节一致**，`combined` 与 `per_sequence` 指标与原 `metrics.json` **最大绝对差 0.0**；原参考文件与代码 pin 哈希未变。产物在 `G:\基准测试\_mot_v2_runs\scale_dynamics_half_dev_ablation\`（含 `integrity_report.json`、`selection.json`、`ranking.json`、`dev_ablation_report.md`、事后描述性归因 `posthoc_descriptive_analysis.json`）。
+- **正式预注册结论（不可改写）**：**0 / 15 个非锚点配置通过全部 6 道 dev 硬门，`selection.json` 记录 `selected_tag=null`**。`no_escape` 条款生效：不放宽阈值、不追加网格、不改 dataclass 默认值、不拿这些配置去已暴露盲测集验证。
+- **真实科学信号（供下一轮未暴露盲测准备参考，非本轮胜出）**：有 **5 个配置恰好只未过 `g1`（mean HOTA 增益 ≥ +0.20）这一条**，其余 5 条（G1/G2 CV 正增益、min A2 不降、IDSW 不增、AssA/IDF1 不降）全过。条件简单效应显示强协同：`znon` 在旧 Q 下效应 `+0.0001 HOTA`（死参数），在修 Q 下效应 **+0.330 HOTA / +0.618 AssA / +0.577 IDF1 / 总 IDSW -35**。其中最简两开关组合 **`q1r030_s00_z1`**（仅开 `scale_q_unit_fix=True` + `nonactive_scale_vel_zero=True`，不改 `stau`）相对锚点：mean HOTA **+0.1618**（53.1102）、min A2 **+0.130**、AssA **+0.223**、IDF1 **+0.392**、IDSW **-16**（805）、Frag **-155**（3499，低于锚点 3654，虽比纯 `qfix` 的 `z0` 高），CV G1/G2 分别 **+0.299 / +0.273**，在 `s_q ∈ [0.015, 0.06]` 内方向稳健——但增益幅度就是没到 +0.20，**不能称为“本轮通过配置”**。
+- **测试状态**：代码 pin 前与全部文档完成后，两套状态的全套件 `venv\Scripts\python.exe -m pytest tests/` 实测均为 **2240 passed, 2 skipped**。严禁直接把 `q1r030_s00_z1` 拿去 `half_val`/MOT20/DanceTrack 验证（已暴露）；下一步若要推进该方向，必须先获取**从未暴露的外部数据**并分清 dev 与一次性盲测角色、另写预注册。
+
 ---
 
 # 第四次会话交接（2026-12-24，历史记录；其中 `tt_mot_fixed` 对比结论已被上方第五次交接勘误）
