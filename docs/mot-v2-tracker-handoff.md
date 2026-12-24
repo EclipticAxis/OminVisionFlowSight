@@ -40,6 +40,18 @@ DanceTrack `train` 40 序列已按**先于序列名单/GT 内容的预注册哈�
 - 本次未改仓库 Python/Rust 代码（只加文档与仓库外脚本/数据）；全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2240 passed, 2 skipped**（两次提交 `2a9be35` 勘误、`ef9647d` 尺度动力学消融已在前序完成）。
 - G: 盘还留有约 **24.2 GB 纯临时冗余**（`G:\基准测试\_downloads\ms_tar_segments` 19.48 GB 分段副本、`_dancetrack_train_staging` 3.65 GB 早期预解压副本、`_downloads` 下几个测速小块目录约 1.1 GB）。沙箱策略拦截了 `Remove-Item -Recurse`，未强删；用户可在资源管理器里直接删掉这几个目录（专项文档 §5.3 列了精确清单），**不要删**正式数据目录、密封 GT 或原始归档 `DanceTrack.tar.gz`。
 
+## 5. `train_dev` 第二轮 2×2×2×2 全因子消融已跑完（1.1.0 同步；`selected_tag=null`，盲测继续零暴露）
+
+- 用户授权在 `DanceTrack train_dev`（20 条 dev 序列）上继续做一轮预注册 dev 消融；**G 盘用户明确说不用清理，所有临时目录保持原样**。模型代码零改动，只新增测试 `tests/test_mot_v2_assoc_flags.py`（3 项：`no_app_on_low` / `w_angle` 行为闭式契约 + 16 组合确定性），预注册前全套件 **2243 passed, 2 skipped**。
+- 预注册：`G:\基准测试\_mot_v2_runs\specs\dancetrack_train_dev_tai_lowapp_factorial_prereg.json`（UTC `2026-12-24T14:16:40Z`，SHA-256 `A53D4098AA7E34601D7F2281F68C08C623C8B09E89F7BD3ADF4C8482B653CE99`）。产物目录：`G:\基准测试\_mot_v2_runs\dancetrack_train_dev_tai_lowapp_factorial\`。
+- 结果与证据链：锚点 `ta0_t38_la0_w00`（=`cm_qfix_z1`）20 个跟踪 txt 与首轮逐字节 SHA-256 一致、指标最大差 `0.0`；盲测缓存 41 文件和密封 GT zip 运行前后哈希未变，盲测零跟踪/零评测/零读 GT。主流程 87.9s 跑完且全部结果与 `selection.json` 已落盘；脚本**最后一行 stdout 打印**因 `md.index` 字符串精确匹配错误抛 `ValueError`（退出码 1，发生在落盘之后），未重跑，原脚本保留并另存未执行的 `run_dev_grid_repro_fixed.py`（详情见专项文档 §6.3）。
+- **正式判定**：6 道晋升门（等权逐序列 HOTA 增益 ≥+0.30、≥4/5 折 HOTA 胜、COMBINED HOTA/AssA/IDF1 不降、IDSW 与 Frag 不增）**0/15 通过，`selected_tag=null`**，`blind_worthy_count=0`，P3 不触发。
+- 四个因子的清晰结论（正交主效应）：
+  - `tai_active_only`（排除 Lost 鬼影 TAI 池）效应≈0（+0.001 HOTA），**假设被证伪**；
+  - `tai_iou_thresh` 从 0.38 放宽到 0.55 显著负效应（等权 HOTA −0.118、IDF1 −0.335、IDSW +57），说明严 TAI 在防重复出生，**放宽假设被证伪**；
+  - `no_app_on_low=False`（低分开外观）单独开大幅掉分（`w=0` 时掉到 42.8–43.1 等权 HOTA），但与 `w_angle=0.05` 组合出现强正协同（`w_angle` 主效应 **+0.918 等权 HOTA / +1.096 IDF1**，交互 `low_app×w_angle` **+0.689 / +1.057 AssA**）——方向先验约束住外观后，低分外观才能帮到匹配。
+- 最好配置 `ta0_t38_la1_w05`（`no_app_on_low=False, w_angle=0.05`，其余 TAI 同锚点）：COMBINED HOTA **47.413**、等权 HOTA **44.658**（+0.521）、AssA 32.534、IDF1 47.807、Frag 3084（−58），6 门过 4 门，但 **IDSW 1556（比锚点 1520 多 36，`g5` 未过）**、**折胜 3/5（`fold_1` −1.425、`fold_4` −1.402，`g2` 未过）**，且离 `tt_mot_fixed`（48.792 / IDSW 1401）仍差 **−1.379 HOTA、IDSW +155**。不要拿它去跑盲测。
+
 ---
 
 # 第五次交接（2026-12-24 早些时候，历史记录：勘误与尺度动力学预注册；最新阵地状态见顶部第六次交接）

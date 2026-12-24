@@ -1,8 +1,8 @@
 # DanceTrack train 隔离 dev / 盲测阵地与官方 test 渠道契约
 
-> **版本**：1.0.0（2026-12-24）
-> **范围**：DanceTrack `train` 40 序列的角色切分与 GT 物理隔离、盲测特征缓存预先封存、dev 首轮固定面板参考评测、DanceTrack 官方 test（CodaBench `14885`）渠道与公开榜口径核验。涉及文档：`docs/dancetrack-train-dev-blind-protocol.md`、`docs/tracking-quality-benchmark.md`、`docs/mot-v2-tracker-design.md`、`docs/mot-v2-tracker-handoff.md`、`PROJECT_BIBLE.md`；脚本与产物全部在仓库外 `G:\基准测试\`，不改动 `ai/`、`rust/`、`benchmark/` 代码与任何既有 golden。
-> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2240 passed, 2 skipped**；`train` 隔离物化、两池缓存构建与 dev 首轮固定面板均已按预注册完成——**dev 盲测提名门未通过，`blind_candidate=null`**，20 条 `blind_reserved` 序列至今零跟踪、零 TrackEval、GT 零明文落盘，P3 产品落地不触发）。
+> **版本**：1.1.0（2026-12-24）
+> **范围**：DanceTrack `train` 40 序列的角色切分与 GT 物理隔离、盲测特征缓存预先封存、dev 首轮固定面板参考评测、`train_dev` 第二轮 2×2×2×2 全因子 dev 消融（含新增测试 `tests/test_mot_v2_assoc_flags.py`）、DanceTrack 官方 test（CodaBench `14885`）渠道与公开榜口径核验。涉及文档：`docs/dancetrack-train-dev-blind-protocol.md`、`docs/tracking-quality-benchmark.md`、`docs/mot-v2-tracker-design.md`、`docs/mot-v2-tracker-handoff.md`、`PROJECT_BIBLE.md`；脚本与数据产物全部在仓库外 `G:\基准测试\`，不改动 `ai/`、`rust/`、`benchmark/` 代码与任何既有 golden。
+> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2243 passed, 2 skipped**；`train` 隔离物化、两池缓存与 dev 首轮面板、第二轮 2×2×2×2 dev 消融均已按各自预注册完成——**两轮 dev 均未通过晋升/提名门：`blind_candidate=null`（首轮）与 `selected_tag=null`（第二轮，0/15 过晋升门）**，20 条 `blind_reserved` 序列至今零跟踪、零 TrackEval、GT 零明文落盘，P3 产品落地不触发）。
 
 ---
 
@@ -208,3 +208,125 @@
 - `G:\基准测试\_downloads\train2_chunks`、`ms_speed_test`、`ms_direct_speed_test`、`ms_long_speed_test` 以及 `_probe_range.bin`、`ms_probe10m.bin`（合计约 **1.1 GB**，测速小块）
 
 **请保留**（不可删）：`G:\基准测试\_downloads\DanceTrack.tar.gz`（原始归档备份）、用户原有的 `G:\基准测试\_downloads\dancetrack_train1.zip` 与 `dancetrack_val.zip`、本文 §3.1 列出的所有预注册/分配/密封清单、`train_dev`、`train_blind_input`、两池 canonical 缓存、密封 GT zip 和全部 `G:\基准测试\_mot_v2_runs\` 证据目录。
+
+---
+
+## 6. `train_dev` 第二轮：2×2×2×2 全因子 dev 消融（TAI 出生抑制 / 低分外观 / 方向代价，1.1.0）
+
+### 6.1 目标与假设（为什么测这四个因子）
+
+首轮 dev 面板显示，我方（`cm_qfix_z1` / `cm_r2frozen`）相对 TrackTrack 最强固定参数组 `tt_mot_fixed` 的核心差距在 **IDF1 / AssA / IDSW / Frag**（身份关联纯度与轨迹连续性）而非 MOTA。结合源码对照（我们的 `_birth` TAI 池、`no_app_on_low` 权重重归一化与 TrackTrack `init_tracks` / `utils.py` 代价）提出四个待检验机制假设（详见预注册 JSON）：
+
+- **H1**：TAI 默认 `tai_active_only=False` 把 `Lost` 鬼影轨预测框也算入出生拦截池，可能压死真实新目标出生。
+- **H2**：R2 冻结的 `tai_iou_thresh=0.38` 过低（比标准 `0.55` 更严），可能过度抑制出生、损害 DetA 与 Frag。
+- **H3**：`no_app_on_low=True`（默认）把低分候选的外观项清零并重归一化权重（低分近似纯几何匹配），放弃 OSNet 在遮挡/低分候选上的身份区分力；TrackTrack 对高低分均保留 `0.5*cos_dist`。
+- **H4**：`w_angle=0.0`（默认未启用）缺少运动方向一致性线索，交叉/并行且外观相似的舞者易错配。
+
+### 6.2 因子与配置契约（2×2×2×2 = 16 全因子正交，无追加）
+
+公共底参 = **`cm_qfix_z1`**（Round-2 冻结 15 键 + `scale_q_unit_fix=True, nonactive_scale_vel_zero=True`），全部 16 格只交叉变化以下 4 个既有 `ConsensusMotConfig` 字段（模型跟踪代码零改动）：
+
+| tag 记号 | 映射字段 | 低水平（0） | 高水平（1） | 备注 |
+|---|---|---|---|---|
+| `ta`（`ta0` / `ta1`） | `tai_active_only` | `False` | `True` | `True` 时 TAI 池限定 `misses==0` 且 `state∈{tracked,new}` |
+| `t38` / `t55`（`ti`） | `tai_iou_thresh` | `0.38` | `0.55` | tag 取 `tai_iou_thresh*100` |
+| `la0` / `la1`（`la`） | `no_app_on_low`（**反向映射**） | `la0` → `True`（低分无外观，基线） | `la1` → `False`（低分开外观） | 因子编码 `low_app`：`0` 代表低水平无低分外观，`1` 代表开启低分外观 |
+| `w00` / `w05`（`w`） | `w_angle` | `0.0` | `0.05` | tag 取 `w_angle*100`（`w05` 表示 `0.05`） |
+
+- 锚点 `anchor_tag = ta0_t38_la0_w00`：显式写出 4 个因子键的低水平默认值（21 键），已在预注册前用数据类 `__eq__` 断言与首轮 `cm_qfix_z1` 的 17 键参数构造出的 `ConsensusMotConfig` **逐字段完全相等**。
+- 模型代码 pin：`consensus_tracker.py` SHA-256 `DCAC0F8C637A8D3C2E3955C13C14C56BC649069485CA8E02EFD7BDE27634999A`、`kalman.py` SHA-256 `A55A3BAC61124F2109F34CC8856C91EE8F264F6383C6533FBD55E5680D88716B`——与首轮 dev 运行完全相同（证明首轮后模型实现零改动）。
+- 本阶段仅新增仓库测试文件 `tests/test_mot_v2_assoc_flags.py`（3 项测试：`no_app_on_low` 低分外观开关闭式契约、`w_angle` 方向代价判别、完整 16 格组合构造与双跑确定性对拍）；预注册前全套件实测 **2243 passed, 2 skipped**。
+
+### 6.3 预注册、硬门与执行记录（含一次性脚本退出码说明）
+
+- **预注册**：`G:\基准测试\_mot_v2_runs\specs\dancetrack_train_dev_tai_lowapp_factorial_prereg.json`，UTC `2026-12-24T14:16:40Z` 排他创建（`open('x')`），SHA-256 `A53D4098AA7E34601D7F2281F68C08C623C8B09E89F7BD3ADF4C8482B653CE99`。运行目录创建在其之后：`G:\基准测试\_mot_v2_runs\dancetrack_train_dev_tai_lowapp_factorial\`。
+- **预注册晋升硬门（相对锚点，6 条须全过）**：
+  1. `g1`：**等权逐序列 HOTA 均值** `mean_seq_HOTA_20` 提升 **≥ +0.30**（主判据采用等权逐序列均值，防长序列 COMBINED 池绑架）；
+  2. `g2`：5 个 CV 折中至少 **4 折**折均值 HOTA 严格高于锚点；
+  3. `g3`：COMBINED HOTA **≥** 锚点；
+  4. `g4`：COMBINED AssA 与 IDF1 均 **≥** 锚点；
+  5. `g5`：COMBINED IDSW **≤** 锚点；
+  6. `g6`：COMBINED Frag **≤** 锚点。
+  - 机选排序：`(-round(mean_seq_HOTA增益,12), combined_IDSW, combined_Frag, tag)` 取第一；0 个通过则 `selected_tag=null`。
+  - 附加信息标签（不参与放宽晋升门）：`beats_tt_mot_fixed_p3_style_on_dev` 与 `blind_worthy_flag = promote_gate_pass and beats_tt_mot_fixed_p3_style_on_dev`。
+- **运行与完整性核验（全部通过）**：
+  - 320 个 `(配置, 序列)` 独立任务（每个任务新建 `ConsensusMotTracker` 实例，与首轮逐序列新建一致）、16 进程并行、`BLAS=1`，跟踪耗时 **55.8s**；16 tags 分 4 组并行 TrackEval 耗时 **31.4s**；实验主流程总耗时 **87.9s**。
+  - 锚点 `ta0_t38_la0_w00` 的 **20 个跟踪 txt 与首轮 `cm_qfix_z1` 逐字节相同**（与预注册 pin 的 SHA-256 也一致），`combined` 与 `per_sequence` 指标**最大绝对差 `0.0`**。
+  - 运行前后盲测缓存 41 文件 SHA-256 与密封 GT zip SHA-256 全部未变；盲测跟踪 / TrackEval / GT 读取均为 `False`。
+- **一次性脚本退出码说明（如实披露）**：实验产物与 `selection.json`（`open('x')`）在脚本退出前**已全部完整写入磁盘**，但脚本最后一行 `print("\n".join(md[md.index("## 2. 固定外部参照"):]))` 误用列表精确元素匹配（元素含标题后缀）抛出 `ValueError`，导致进程退出码为 `1`（**发生时间：全部结果落盘与完整性核验之后**）。按一次性纪律**未重跑实验**；原执行脚本保持原样归档（SHA-256 `81CB0509CD4098781E5479A42CB78FE42E0A39155D39C45D1D5A229BC0684618`），另存一份**未执行**的修正打印语句复现脚本 `run_dev_grid_repro_fixed.py`（SHA-256 `3BB64F620A7C06B6519818254EF235E115F458D5A60E805C35389FA9F0D07CA2`，仅供未来在新目录复现使用）。原始 `factorial_report.md` 中“两两交互效应”标题重复一行属字符串替换排版瑕疵，不影响任何数值；下表数值直接取自 `metrics.json` / `ranking.json` / `selection.json`（SHA-256 分别为 `4F96331B…41C8A6E51`、`A9712FD4…4A455E`、`0337C000…D1C030`；`integrity_report.json` SHA-256 `24165DBD…65385`）。
+
+### 6.4 全部 16 配置实测结果
+
+固定参照（只读复用首轮指标，未重跑外部基线）：
+
+| 参照 | COMBINED HOTA | 等权 per-seq HOTA | AssA | DetA | IDF1 | IDSW | Frag |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `tt_mot_fixed`（主对手标尺） | **48.792** | **46.958** | **33.698** | **70.916** | **48.993** | **1401** | **2656** |
+| `tt_dance` | 47.975 | 45.283 | 32.939 | 70.185 | 48.302 | 1722 | 2879 |
+| `cm_r2frozen`（附加参照） | 46.958 | 44.373 | 31.651 | 69.995 | 46.765 | 1533 | 3393 |
+| 锚点 `ta0_t38_la0_w00`（=`cm_qfix_z1`） | 47.018 | 44.137（精确 44.1375） | 32.019 | 69.358 | 47.376 | 1520 | 3142 |
+
+16 格完整结果（按等权逐序列 HOTA 均值降序）：
+
+| 排名 | tag | COMBINED HOTA | 等权 HOTA | Δ等权 vs 锚点 | AssA | IDF1 | IDSW | Frag | 折胜(/5) | 晋升门结果 | 超 `tt_mot_fixed`（P3式） |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
+| 1 | `ta0_t38_la1_w05` | 47.413 | **44.658** | **+0.521** | **32.534** | **47.807** | 1556 | **3084** | 3 | FAIL（g2、g5） | False |
+| 2 | `ta1_t38_la1_w05` | 47.412 | 44.657 | +0.520 | 32.533 | 47.806 | 1557 | 3084 | 3 | FAIL（g2、g5） | False |
+| 3 | `ta0_t55_la1_w05` | 47.296 | 44.531 | +0.394 | 32.376 | 47.568 | 1613 | 3111 | 3 | FAIL（g2、g5） | False |
+| 4 | `ta1_t55_la1_w05` | 47.296 | 44.531 | +0.394 | 32.376 | 47.568 | 1613 | 3111 | 3 | FAIL（g2、g5） | False |
+| 5 | `ta0_t55_la0_w05` | 46.891 | 44.356 | +0.218 | 31.865 | 47.717 | 1606 | 3224 | 4 | FAIL（5 项） | False |
+| 6 | `ta1_t55_la0_w05` | 46.891 | 44.356 | +0.218 | 31.865 | 47.717 | 1606 | 3224 | 4 | FAIL（5 项） | False |
+| 7 | `ta0_t38_la0_w05` | 46.760 | 44.245 | +0.108 | 31.659 | 47.501 | 1544 | 3210 | 4 | FAIL（5 项） | False |
+| 8 | `ta1_t38_la0_w05` | 46.759 | 44.245 | +0.107 | 31.658 | 47.501 | 1545 | 3211 | 4 | FAIL（5 项） | False |
+| 9 | `ta1_t38_la0_w00` | 47.023 | 44.145 | +0.007 | 32.026 | 47.415 | 1520 | 3143 | 1 | FAIL（g1、g2、g6） | False |
+| 10 | `ta0_t38_la0_w00`（锚点） | 47.018 | 44.137 | 0 | 32.019 | 47.376 | 1520 | 3142 | — | 锚点 | False |
+| 11 | `ta0_t55_la0_w00` | 46.799 | 44.000 | -0.138 | 31.687 | 47.038 | 1556 | 3153 | 2 | FAIL（6 项） | False |
+| 12 | `ta1_t55_la0_w00` | 46.799 | 44.000 | -0.138 | 31.687 | 47.038 | 1556 | 3153 | 2 | FAIL（6 项） | False |
+| 13 | `ta1_t38_la1_w00` | 46.106 | 43.146 | -0.991 | 30.777 | 46.368 | 1541 | 3053 | 0 | FAIL（5 项） | False |
+| 14 | `ta0_t38_la1_w00` | 46.105 | 43.146 | -0.992 | 30.777 | 46.369 | 1541 | 3053 | 0 | FAIL（5 项） | False |
+| 15 | `ta0_t55_la1_w00` | 45.605 | 42.830 | -1.308 | 30.091 | 45.407 | 1615 | 3077 | 0 | FAIL（5 项） | False |
+| 16 | `ta1_t55_la1_w00` | 45.605 | 42.830 | -1.308 | 30.091 | 45.407 | 1615 | 3077 | 0 | FAIL（5 项） | False |
+
+### 6.5 正交因子主效应与两两交互效应（8 格对 8 格）
+
+主效应方向（高水平 − 低水平；HOTA/AssA/IDF1 正为好，IDSW/Frag 负为好）：
+
+| 因子 | Δ 等权 HOTA | Δ COMBINED HOTA | Δ AssA | Δ IDF1 | Δ IDSW | Δ Frag |
+|---|---:|---:|---:|---:|---:|---:|
+| `tai_active`（排除 Lost 鬼影 TAI 池） | **+0.001** | +0.001 | +0.001 | +0.005 | +0.2 | +0.2 |
+| `tai_thr`（0.38 → 0.55 放宽 TAI） | **-0.118** | -0.177 | -0.243 | -0.335 | **+57.0** | +18.8 |
+| `low_app`（开启低分外观） | **-0.394** | -0.263 | -0.364 | -0.625 | +24.8 | -101.2 |
+| `w_angle`（0.0 → 0.05 开启方向代价） | **+0.918** | **+0.707** | **+0.964** | **+1.096** | +22.0 | +51.0 |
+
+两两交互效应（标准 2^k 编码效应 `E_AB = mean(y|x_A x_B=+1) - mean(y|x_A x_B=-1)`，在 2⁴ 中每组各 8 格）：
+
+| 交互项 | Δ 等权 HOTA | Δ COMBINED HOTA | Δ AssA | Δ IDF1 | Δ IDSW | Δ Frag |
+|---|---:|---:|---:|---:|---:|---:|
+| `tai_active*tai_thr` | -0.001 | -0.001 | -0.001 | -0.005 | -0.2 | -0.2 |
+| `tai_active*low_app` | -0.001 | -0.001 | -0.001 | -0.005 | 0.0 | -0.2 |
+| `tai_active*w_angle` | -0.001 | -0.001 | -0.001 | -0.005 | +0.2 | 0.0 |
+| `tai_thr*low_app` | -0.103 | -0.132 | -0.179 | -0.265 | +8.2 | +6.8 |
+| `tai_thr*w_angle` | +0.110 | +0.184 | +0.268 | +0.324 | +2.0 | +1.5 |
+| **`low_app*w_angle`** | **+0.689** | **+0.792** | **+1.057** | **+0.704** | **-15.2** | **-18.5** |
+
+### 6.6 结论、机制解读与预注册正式判定
+
+**正式预注册判定**：`promote_gate_pass_count = 0`（**0 / 15** 非锚点通过全部 6 道晋升门），`selection.json` 记录 **`selected_tag = null`**（SHA-256 `0337C000FA919662F300FD3F8D789DB92816A8F812B1C09570B808A2F6D1C030`），`blind_worthy_count = 0`。**未触发盲测，20 条 `blind_reserved` 继续封存，产品 P3 不触发，本轮未追加任何额外网格。**
+
+机制层面的四点清晰结论（哪些假设被证伪、哪些得到支持）：
+
+1. **H1 被证伪（`tai_active_only` 效应≈0）**：排除 Lost 鬼影轨出 TAI 池在 16 格中几乎完全中性——`ta0` 与 `ta1` 成对配置结果差均在千分之一 HOTA 量级（如第 1 名 `ta0` 44.6584 对第 2 名 `ta1` 44.6574），`tai_active` 的全部三个交互项也都在 `±0.001` 内。说明在 `score_calib` 与现有低分/门控组合下，Lost 鬼影轨的 TAI 拦截几乎不是净瓶颈。**后续不要再单独拿 `tai_active_only` 当主力改动方向**。
+2. **H2 被证伪（放宽 TAI 0.38→0.55 反而伤指标）**：`tai_thr` 主效应全面负向——IDF1 掉 0.335、AssA 掉 0.243、IDSW 涨 57。这证实 R2 冻结参数里偏严的 `0.38` TAI **确实在抑制重复/虚假出生**：放宽它让伪轨或相邻目标错误出生并参与身份争夺，净效应是抬高 IDSW、拉低关联纯度。后续在 `train_dev` 上不应把放宽 TAI 到 `0.55` 当默认改进项（0.38 甚至可作为锚点保留）。
+3. **H3 单独开启低分外观有害，但揭示了对 H4 的强依赖**：`low_app` 在 `w_angle=0` 时让等权 HOTA 从 ~44.0–44.14 掉到 **42.83–43.15**（IDF1 掉到 45.4–46.37）。机制解释：低分检测的 OSNet 外观向量噪声大（半遮挡、运动模糊、与旁人拼接），没有运动方向约束时，单靠 `cost = 归一化(w_iou*d_geo + w_app*d_app + w_conf*d_conf) + penalty_low` 会被高权重外观相似度（`w_app=0.35`）拉去匹配方向完全不对的候选；同时开启 `w_angle=0.05` 后，方向代价把“外观像但运动方向不符”的低分候选压出匹配阈值，此时低分外观只作为方向一致候选之间的辅助裁决——`low_app×w_angle` 交互 **+0.689 等权 HOTA / +1.057 AssA**，直接让 `la1_w05` 四格包揽前四名。
+4. **最好的组合仍差什么——为什么没过硬门**：第 1 名 `ta0_t38_la1_w05`（`tai_active_only=False, tai_iou_thresh=0.38, no_app_on_low=False, w_angle=0.05`）确实在 **6 道门里过了 4 道**：
+   - 过：`g1` 等权 HOTA +0.521（≥+0.30）、`g3` COMBINED HOTA 47.413（>47.018）、`g4` AssA 32.534（+0.515）/ IDF1 47.807（+0.431）、`g6` Frag 3084（−58）；
+   - **未过 `g5`**：IDSW **1556 vs 1520（+36）**；
+   - **未过 `g2`**：折胜率 **3/5**——逐折 HOTA 为 `[40.694, 49.388, 45.103, 50.393, 37.715]` 对锚点 `[38.772, 50.813, 42.503, 49.483, 39.117]`，即 `fold_0 (+1.922)`、`fold_2 (+2.600)`、`fold_3 (+0.910)` 赢，但 **`fold_1 (−1.425)`、`fold_4 (−1.402)` 明显回退**。
+   换句话说，`low_app + w_angle` 的协同**改善了平均关联质量与 HOTA，但尚未解决“特定场景/段落下的身份切换与跨序列一致性”**，离 `tt_mot_fixed`（HOTA 48.792、IDSW 1401、Frag 2656）还有 **−1.379 COMBINED HOTA、IDSW +155、Frag +428** 的明显差距。**这套预注册硬门成功拦下了一个“均值好看但折间不稳且 IDSW 变差”的候选，没有浪费盲测池。**
+
+### 6.7 下一轮 dev 研究的设计输入（仅作记录，本轮不执行）
+
+- 若后续继续在 `train_dev` 迭代（须另写新预注册），已证伪的 `tai_active_only` 单独开关和放宽 `tai_iou_thresh=0.55` 不应再占用网格预算；`tai_active_only` 保持 `False`、`tai_iou_thresh` 可保持在 `0.38`（或测试更严方向但须防过度压制）。
+- 真正值得在新预注册中检验的两个结构性方向：
+  1. **低分外观的“门控/非对称融合”而非线性加权重归一化**：本轮 `low_app` 单独开启掉分、`low_app×w_angle` 交互为正，提示低分外观不应无条件以 `w_app=0.35` 线性拉高代价。可 clean-room 在原型沙箱测试“非对称代价融合”（例如低分列外观只在相似度足够高时降低代价/豁免，或在 Lost 轨重关联时才启用低分外观，而 Active-New 局部关联保持几何优先），并看能否消除 `fold_1/fold_4` 式回退与 IDSW 上升。
+  2. **出生确认严格度（本轮固定未测的 `min_track_len` / `strict_new_removal`）**：本两轮冻结参数都是 `min_track_len=2` + `strict_new_removal=True`，IDSW 始终高于 TrackTrack（TrackTrack 用 `min_len=3`）。可在新 dev 预注册中测试 `min_track_len=3` 与 `strict_new_removal` 开关对 IDSW 与折一致性的影响。
