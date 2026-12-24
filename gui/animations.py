@@ -1,3 +1,6 @@
+from functools import partial
+
+from PyQt6 import sip
 from PyQt6.QtCore import (
     QRect,
     QPropertyAnimation,
@@ -9,6 +12,42 @@ from PyQt6.QtCore import (
     QObject,
 )
 from PyQt6.QtWidgets import QDialog, QGraphicsOpacityEffect, QWidget
+
+
+def _qt_alive(obj) -> bool:
+    """PyQt6 包装器非 None 且底层 C++ 对象尚未析构（sip.isdeleted 防护）。"""
+    return obj is not None and not sip.isdeleted(obj)
+
+
+def _clear_opacity_effect(effect, widget) -> None:
+    """安全恢复不透明度并移除 graphicsEffect：任一 C++ 对象已析构则安全跳过。"""
+    if _qt_alive(effect) and _qt_alive(widget):
+        effect.setOpacity(1.0)
+    if _qt_alive(widget):
+        widget.setGraphicsEffect(None)
+
+
+def _set_label_text_if_alive(widget, text: str) -> None:
+    if _qt_alive(widget):
+        widget.setText(text)
+
+
+def _start_animation_if_alive(anim, widget) -> None:
+    """延迟 singleShot 启动守卫：动画或目标控件已随窗口销毁时禁止启动。"""
+    if _qt_alive(anim) and _qt_alive(widget):
+        anim.start()
+
+
+def _reverse_and_restart_if_alive(anim, target) -> None:
+    """循环动画的 finished 重入守卫：C++ 对象析构中不重入 setDirection/start。"""
+    if not (_qt_alive(anim) and _qt_alive(target)):
+        return
+    anim.setDirection(
+        QPropertyAnimation.Direction.Backward
+        if anim.direction() == QPropertyAnimation.Direction.Forward
+        else QPropertyAnimation.Direction.Forward
+    )
+    anim.start()
 
 
 class Easing:
@@ -50,8 +89,7 @@ class AnimationHelper:
         anim.setEasingCurve(easing)
 
         def _cleanup() -> None:
-            effect.setOpacity(1.0)
-            widget.setGraphicsEffect(None)
+            _clear_opacity_effect(effect, widget)
 
         anim.finished.connect(_cleanup)
         return anim
@@ -99,7 +137,9 @@ class AnimationHelper:
                 easing=easing,
                 parent=parent,
             )
-            QTimer.singleShot(index * stagger_delay, anim.start)
+            QTimer.singleShot(
+                index * stagger_delay, partial(_start_animation_if_alive, anim, widget)
+            )
             animations.append(anim)
         return animations
 
@@ -137,9 +177,9 @@ class AnimationHelper:
         group.addAnimation(position)
 
         def _cleanup() -> None:
-            effect.setOpacity(1.0)
-            widget.setGraphicsEffect(None)
-            widget.move(end_pos)
+            _clear_opacity_effect(effect, widget)
+            if _qt_alive(widget):
+                widget.move(end_pos)
 
         group.finished.connect(_cleanup)
         return group
@@ -154,7 +194,9 @@ class AnimationHelper:
         animations = []
         for index, widget in enumerate(widgets):
             anim = AnimationHelper.fade_slide_in(widget, duration=base_duration, parent=parent)
-            QTimer.singleShot(index * stagger_delay, anim.start)
+            QTimer.singleShot(
+                index * stagger_delay, partial(_start_animation_if_alive, anim, widget)
+            )
             animations.append(anim)
         return animations
 
@@ -194,13 +236,12 @@ class AnimationHelper:
         group.addAnimation(fade_in)
 
         def _apply_text() -> None:
-            widget.setText(new_text)
+            _set_label_text_if_alive(widget, new_text)
 
         fade_out.finished.connect(_apply_text)
 
         def _cleanup() -> None:
-            effect.setOpacity(1.0)
-            widget.setGraphicsEffect(None)
+            _clear_opacity_effect(effect, widget)
 
         group.finished.connect(_cleanup)
         return group
@@ -236,8 +277,7 @@ class AnimationHelper:
         group.addAnimation(up)
 
         def _cleanup() -> None:
-            effect.setOpacity(1.0)
-            widget.setGraphicsEffect(None)
+            _clear_opacity_effect(effect, widget)
 
         group.finished.connect(_cleanup)
         return group
@@ -329,9 +369,7 @@ class AnimationHelper:
         anim.setStartValue(max_opacity)
         anim.setEndValue(min_opacity)
         anim.setEasingCurve(QEasingCurve.Type.InOutSine)
-        anim.finished.connect(lambda: anim.setDirection(
-            QPropertyAnimation.Direction.Backward if anim.direction() == QPropertyAnimation.Direction.Forward else QPropertyAnimation.Direction.Forward
-        ) or anim.start())
+        anim.finished.connect(partial(_reverse_and_restart_if_alive, anim, effect))
         return anim
 
     @staticmethod
@@ -351,13 +389,13 @@ class AnimationHelper:
 
         def on_value_changed(value):
             # 使用 QTransform 或 scale 方式，简化处理
+            if not (_qt_alive(widget) and _qt_alive(anim)):
+                return
             widget.setProperty("scale", value)
             widget.update()
 
         anim.valueChanged.connect(on_value_changed)
-        anim.finished.connect(lambda: anim.setDirection(
-            QPropertyAnimation.Direction.Backward if anim.direction() == QPropertyAnimation.Direction.Forward else QPropertyAnimation.Direction.Forward
-        ) or anim.start())
+        anim.finished.connect(partial(_reverse_and_restart_if_alive, anim, widget))
         return anim
 
 
@@ -376,7 +414,8 @@ class HoverAnimation:
 
     def _on_value_changed(self, value):
         self._hover_progress = float(value)
-        self.widget.update()
+        if _qt_alive(self.widget):
+            self.widget.update()
 
     def animate_to(self, target: float):
         self._anim.stop()
@@ -456,6 +495,8 @@ def apply_hover_scale(
 
     def apply_scale(value):
         # 这里需要配合自定义 paint 使用，暂存 scale 值
+        if not (_qt_alive(widget) and _qt_alive(enter_anim)):
+            return
         widget.setProperty("_hover_scale", float(value))
         widget.update()
 
