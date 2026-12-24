@@ -2,6 +2,12 @@
 
 ## Round-2 已完成：Step 1→3 全部执行，DanceTrack 盲测未过 P3 门
 
+### 0. 官方评测渠道勘误（2026-12-24 复核）
+
+- **MOT20 有现行官方 test 在线评测**：[CodaBench 竞赛 10050](https://www.codabench.org/competitions/10050/) 的 `Testing Phase` 为 `Current`、`end=null`。旧 MOTChallenge 网站存档不等于 MOT20 评测终止，此前泛化为“MOT20 无官方提交渠道”的说法作废。
+- 官方规则：zip 根目录 `MOT20-01.txt`～`MOT20-08.txt`、每行 10 列；提交至少间隔 24 小时，建议一种方法设置只提交一次，服务器不得用于训练/调参。
+- 后续只有在 train/dev 迭代、未暴露本地盲测与 P3 硬门全部通过后，才冻结并考虑 MOT20 test 官方提交；上传需用户明确授权，返回分数不得用于回头调参。MOT17 是否有现行官方渠道仍需独立核验，不能由 MOT20 外推。
+
 ### 1. 可核验状态与产物
 
 - 分支 `codex/mot-v2-tracker`；产品代码 `ai/`、Rust 与 golden 未改。标准 `venv\Scripts\python.exe -m pytest tests/` 实测 **2217 passed, 2 skipped**。

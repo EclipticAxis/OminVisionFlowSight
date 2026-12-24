@@ -1,6 +1,6 @@
 # MotCore-V2 多目标跟踪内核重构与开源标杆超越计划
 
-> **版本**：0.3.0（2026-12-24）
+> **版本**：0.3.1（2026-12-24）
 > **范围**：`docs/mot-v2-tracker-design.md`、`benchmark/mot_v2_types.py`、`benchmark/mot_v2_cache.py`、`benchmark/build_mot_v2_caches.py`、`benchmark/run_mot_v2_ablation.py`、`benchmark/run_mot_v2_official_grid.py`、`benchmark/mot_v2_proto/`（含 `consensus_tracker.py`）及配套测试（阶段 0~2 沙箱阶段不改动 `ai/tracker.py`、`ai/tracker_backend.py` 与 `rust/omintrack` 默认行为）
 > **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；P0/P1、Round-2 五条件自标定联合选参与 DanceTrack val 一次性预注册盲测均已完成——**所有盲测均未过 P3 门，未进入 `ai/`/`rust/` 产品落地**；MOT20 公开 `det.txt` 的原生二值 score 已按 §10 勘误为审计 + 显式统一映射，不再拒绝）
 > **交接说明**：2026-12-23 暂停交接时的历史背景、外部沙箱位置与踩坑备忘见 [mot-v2-tracker-handoff](mot-v2-tracker-handoff.md)（2026-12-24 续作结果持续回填该文件）；最新字段/缓存/评测契约与实测分数以本文档为准。
@@ -13,7 +13,7 @@
 - 同输入摸底（2026-12-23，TrackEval `COMBINED`，关 ReID/GMC，Ultralytics 8.4.148 YAML 默认参数摸底口径，非对手官方调优参数）：MOT17 train FRCNN 7 序列公开检测下本仓库默认 UKF HOTA=39.61 / AssA=37.65 / IDSW=1131，ByteTrack 47.32 / 50.64 / 720；DanceTrack val 6 序列子集同一 YOLO26s 缓存下本仓库 HOTA=27.65 / AssA=12.66 / IDSW=813，TrackTrack（关 ReID/GMC）44.18 / 28.19 / 230。
 - 根因：滤波观测噪声 R 在归一化尺度下过大、UKF α=1e-3 权重相消、预测滞后触发严 IoU 门控失败；缺现代轨迹状态机（tentative/confirmed/lost）与新生轨迹重复抑制（TAI）；`cascade` Stage 1 quirk 破坏高低分分流；现有离线 runner 不传 `frame`/`reid_backend`，历史 MOT 报告全部在零外观条件下测得。
 
-MOTChallenge 已于 2026-04-16 关闭提交并冻结归档，MOT17/MOT20 test GT 不公开，因此所有本地可验证目标均基于 **train 的固定划分协议** 与 **DanceTrack val 泛化集**，严禁把未验证的 test 推算值当作本地实测成绩。
+旧 MOTChallenge 网站已于 2026-04-16 转为静态存档，但这不等于 MOT20 官方评测终止：**MOTChallenge-20 已迁移至 [CodaBench 竞赛 10050](https://www.codabench.org/competitions/10050/)**，2026-12-24 经页面及公开 API 复核，`Testing Phase` 为 `Current`、`end=null`。MOT17/MOT20 test GT 仍不公开，因此日常调参与本地可验证目标继续基于 **train 的固定划分协议** 与外部泛化集；MOT20 test 只作为最终冻结后的官方盲测，严禁把未验证的 test 推算值当作本地实测成绩。
 
 本项目刚切换 MIT License，Ultralytics（AGPL-3.0）与 StrongSORT（GPL-3.0）等代码只能在仓库外、进程隔离的外部沙箱中用于计算对照基线分数，禁止复制或 import 进产品代码。进入 `ai/` 与 `rust/` 的实现必须基于论文机制与自主设计 clean-room 编写。
 
@@ -645,3 +645,9 @@ MOT20 缓存构建器在断点续跑与 ORT/torch 亲和线程修复后跑完退
 - DanceTrack val 现已暴露一次，只能作为确认性证据；禁止根据其指标修改冻结配置后重刷同一集合。MOT17 `half_val` 与 MOT20 同样不得回头调参。后续算法改动必须先在允许的 dev 数据上形成新假设，并引入新的未暴露外部验证集做干净盲测。
 - 复现实验时必须先读两份预注册 JSON；不得用 DanceTrack 结果反向筛选 `ranking.json` 中其他候选。跟踪文件与 TrackEval 分片可断点复用，但任何配置变化都必须使用新 run 目录与新预注册，不得覆盖本轮证据。
 - 本轮仓库产品代码、Rust 与 golden 均未改；标准全套件实测 **2217 passed, 2 skipped**。缓存收割另有 MOT20 `public-uniform1` 4 序列、8,931 帧通过 `load_sequence`，置信度全部为显式映射后的 `1.0`，但未用于本轮调参或 DanceTrack 盲测。
+
+### 11.5 MOT20 官方 test 在线评测渠道（0.3.1 勘误）
+
+- 官方入口为 [CodaBench `MOTChallenge-20 (MOT20)`](https://www.codabench.org/competitions/10050/)，竞赛 ID `10050`、Testing Phase ID `16383`；页面/API 显示阶段活跃且无截止日期。此前“旧站关闭所以 MOT20 无官方提交渠道”的表述作废，旧站存档与现行 CodaBench 评测必须区分。
+- 官方 Participation 规则要求 zip 根目录包含 `MOT20-01.txt` 至 `MOT20-08.txt` 八个文件，每行 10 列；服务器结果默认仅提交者可见，可选择公开。两次提交至少间隔 24 小时，并明确建议只提交一种方法设置，**评测服务器不得用于训练或调参**。
+- 因此后续路线增加一个一次性官方验收阶段：先在允许的 train/dev 上完成方法迭代，经未暴露本地盲测和 P3 硬门后冻结代码、配置、检测来源与速度口径，再生成官方 test 提交包。未经用户明确授权不上传；官方服务器分数返回后不得据其回头调参重刷。

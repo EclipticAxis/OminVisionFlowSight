@@ -1,10 +1,10 @@
 # 跟踪质量量化基准：MOT17 / MOT20 / DanceTrack
 
-> **版本**：0.2.4 — 2026-12-03
+> **版本**：0.2.5 — 2026-12-24
 > **范围**：批次 0 评测基建的基准选型与协议定型；约束后续所有滤波器/关联层改造（NSA-KF、OCM、HMIoU、TCM、ORU 等）的量化验收方式。不涉及跟踪器行为变更。
 > **状态**：M0 主体完成——基建重建（34 passed + 1 skipped，含 TrackEval 端到端合成用例），DanceTrack val 与 MOT17 FRCNN 基线均已落盘（§6.1），双后端真实基准逐位一致；MOT20 暂未下载（泛化抽查可后补）。
 >
-> **0.2.0 变更**：数据集根目录定为 `G:\基准测试`（用户指定，脚本参数化）；MOTChallenge 网站已于 2026-04-16 转为静态存档、**提交评测通道关闭**，MOT17/20 test 改为"存档 leaderboard 横向参照"（§2、§7）；DanceTrack 官方源为 HF `noahcao/dancetrack`，本机 huggingface.co 不可达，经 hf-mirror.com 下载且**仅需 val.zip**（§2、§5.2）。
+> **0.2.0 变更**：数据集根目录定为 `G:\基准测试`（用户指定，脚本参数化）；旧 MOTChallenge 网站已于 2026-04-16 转为静态存档；DanceTrack 官方源为 HF `noahcao/dancetrack`，本机 huggingface.co 不可达，经 hf-mirror.com 下载且**仅需 val.zip**（§2、§5.2）。
 >
 > **0.2.1 变更（PR #21 审计 P0-3 + P1-5）**：① 回归门槛统一为 HOTA 绝对回退 **0.002**（§6，取代 0.2 笔误）；② 评测口径护栏——`evaluate_trackeval.py` 期望序列默认 GT 全量（或 `--seqs`），tracker 结果缺序列**立即报错并列出**（不再静默交集收窄），报告 meta 写入 `evaluated_sequences`，`ensure_seqmap` 缺失才生成、不一致默认报错（仅 `--allow-seqmap-rewrite` 才覆写并记录 `seqmap_rewritten`）。
 >
@@ -13,6 +13,8 @@
 > **0.2.3 变更（PR#26 复核 N-1）**：§6.1"逐位一致"结论加限定——仅在 ukf 上成立，auto 模式的 AUTO 离散切换可能放大浮点噪声（批次 3 对拍实测 MOT17 auto HOTA 双端差 ~1.4e-6）。
 >
 > **0.2.4 变更（P2-7 自动回归网）**：新增 §6.2——`benchmark/check_regression.py`（validate / validate-dir / compare 三子命令）把 §6 回归门槛从"人工盯"变为"机器拦"；新增 CI `benchmark-regression.yml` 对入库报告做 schema v2 静态校验（真实重测需数据集，不在 CI 跑）；阈值契约不变（HOTA/AssA 0.002、IDSW 零容忍），compare 对齐键与退出码契约见 §6.2。
+>
+> **0.2.5 变更（MOT20 官方渠道勘误）**：旧 MOTChallenge 网站存档不代表 MOT20 评测终止。现行 [CodaBench 竞赛 10050](https://www.codabench.org/competitions/10050/) 的 `Testing Phase` 为 `Current`、`end=null`；MOT20 test 恢复为最终冻结后的一次性官方盲测，遵守 24 小时提交间隔与禁止服务器调参规则（§2）。
 
 ---
 
@@ -34,12 +36,13 @@
 | **MOT17** | train（纵向对照用全序列或固定 train/val 半分） | ✅ | **主场景基准** | 监控行人场景与本项目最贴近；支持 DPM/FRCNN/SDP 公开检测，衔接 PR #18/#19 的 FRCNN 历史基线 |
 | **MOT17** | test | ❌（GT 不公开，需提交 MOTChallenge 服务器） | 里程碑验证 | 仅阶段性提交，不作日常迭代 |
 | **MOT20** | train | ✅（仅 4 序列，统计噪声大） | 泛化抽查 | 密集人群遮挡场景；阶段性检查，不作合入硬门槛 |
-| **MOT20** | test | ❌（同 MOT17 test） | 里程碑验证 | 同上 |
+| **MOT20** | test | ❌（GT 不公开；官方 CodaBench 在线评测可用） | 最终官方盲测 | 冻结后一次性提交；禁止用于调参 |
 
 约定：
 - DanceTrack test 同样需服务器提交，日常一律用 **val**。
 - MOT17 train 的纵向对照协议一经选定（全序列 vs 半分）即冻结写入基线报告，禁止中途更换口径制造"提升"。
-- **2026-11-27 修订**：MOTChallenge 已停止运营（静态存档），MOT17/20 test 的服务器提交不再可行；test 行保留仅作语义说明，实际横向对照引用存档 leaderboard（2026-04-16 存档状态）与公开结果 CSV，不再安排提交动作。
+- **2026-11-27 修订**：旧 MOTChallenge 网站转为静态存档；当时 test 横向对照引用存档 leaderboard 与公开结果 CSV。
+- **2026-12-24 再修订**：MOT20 现行官方评测位于 [CodaBench 竞赛 10050](https://www.codabench.org/competitions/10050/)，Testing Phase 活跃且无截止日期。官方规则要求 zip 根目录八个序列结果文件、每行 10 列，两次提交至少间隔 24 小时并建议一种方法设置只提交一次；只能在最终冻结后提交，严禁用服务器反馈调参。MOT17 不因本条自动推定存在现行提交渠道，需另行核验。
 - 数据集根目录：`G:\基准测试\`（`MOTChallenge\MOT17|20\`、`DanceTrack\`、`_downloads\` 临时包）；全部脚本以 `--root` 参数接收，禁止硬编码。
 
 ## 3. 检测协议（两条线，分开报告）
