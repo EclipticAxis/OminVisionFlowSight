@@ -1,98 +1,227 @@
-# 最新有效交接（第七次交接：交给下一个 Agent 的总交接快照，最高优先级，先读这一节）
+# 最新有效交接（第八次交接：赛道 B 系统级刷榜论文攻关总快照，2026-12-25，最高优先级，先读这一节）
+
+> **写给下一位 Agent**：用户把本项目交给新会话继续完成。**请先严格按顺序只读以下文件再采取任何行动**：
+> 1) 根目录 `AGENTS.md`（子代理纪律、双实现等价、文档沉淀与测试硬约束；用户级规则要求子代理模型为 `kimi-for-coding`、思考强度仅 high/max、spawn 时不得覆盖模型或低档位）；
+> 2) 本文件本节（第八次交接，自包含最高优先级；下文第七次交接已降级为历史记录，冲突一律以本节和 Track B 专项协议 1.1.1 为准）；
+> 3) `docs/mot-trackb-system-sota-protocol.md`（1.1.1，赛道 B 完整契约与首轮工程实现记录 §6）；
+> 4) `docs/dancetrack-train-dev-blind-protocol.md`（1.4.0，盲测与 dev 隔离物理/密码学契约）；
+> 5) `PROJECT_BIBLE.md` 的 §16、§17（以及 §11.2/§11.3 最新行）。
+> **当前停住状态**：没有任何后台实验或下载进程在跑；没有等待收割的后台任务；**用户尚未批准任何外部下载（D1–D6 全部处于待批状态）**；未做任何官方服务器上传。下一棒开局**不要自动开跑训练/下载/上传**，先向用户确认 Q4 下载审批与 CodaBench 账号审核进展（见本节第 6 节）。
+
+---
+
+## 1. 五分钟环境快照（交接前已实测核验）
+
+- **仓库与分支**：`E:\Vision Bata`（Windows，PowerShell 7），分支 `codex/mot-v2-tracker`（`main` 停在 `e8cb5a1`），**全部本地提交均未 push**。
+- **本会话提交链**（时间从早到晚）：
+  - `3412448` `docs(benchmark): 记录选项 A 双 dev 结构消融 0/7 负结果`
+  - `906b8f0` `feat(benchmark): 增加关联结构开关并完成 B-算法双 dev 消融`（B-算法 0/12 `selected_tag=null`）
+  - `28f29f0` `docs(benchmark): 建立赛道 B 系统级冲榜协议并核实官方渠道`（Track B 协议 1.0.0）
+  - `2c47073`（完整哈希 `2c470736f47376dbe120a23fd990f1dadeab1a13`）`feat(benchmark): 增加系统级在线与离线及 ReID 模块并完成 B2 初筛`
+  - 本次交接文档还有一个最终 `docs` 提交（短 sha 由本次会话最终回复告知用户，不在提交内容内自引用自身哈希）。HEAD 父提交即 `2c47073`。
+- **全套件基线**：`venv\Scripts\python.exe -m pytest tests/` 在最近一次代码未变时实测 **`2281 passed, 2 skipped`**（约 57s，离线无需数据集可跑）。本次交接为纯文档改动，提交前会在最终树上再跑一次全绿并写入状态头（各文档状态头已写 `2281`）。
+- **Python 与硬件（`venv` 不可变铁律）**：固定用 `E:\Vision Bata\venv\Scripts\python.exe`（Python `3.11.16`，`torch 2.11.0+cu128` CUDA 可用，`ultralytics 8.4.148` **严禁升级**）。`venv` 里**没有** `transformers`、`sklearn`，**不要往 `venv` 里 pip install 任何新包**（需要时放 G: 盘独立 venv）。硬件：RTX 5080 Laptop GPU（15.89 GiB 显存）、Ryzen AI 9 HX 370（24 线程）、33.4 GB 内存。
+- **进程状态**：交接前用 `Get-CimInstance Win32_Process` 核实与实验相关的 Python 进程数为 **0**（仅有系统常驻 blender MCP / comfy-mcp / kimi-proxy，不要动它们）。
+- **用户未跟踪文件（严禁 `git add`、严禁删除/修改）**：`.mavis/`、`models/yolov8m.pt`、`models/yolov8s.pt`、根目录 `yolo11n-obb.pt`、`yolo26n-cls.pt`、`yolo26n-depth.pt`、`yolo26n-obb.pt`、`yolo26n-pose.pt`、`yolo26n-seg.pt`、`yolo26n.pt`、`yolov8n.pt`、`benchmark/results/cutover/20261208_visioncore_perf_repeat*.json`。提交一律 `git add -- <显式文件列表>` 后用 `git diff --cached --name-only` 核对。
+- **磁盘与临时垃圾**：G: 空闲约 302 GB，H: 空闲约 282.5 GB（H: 大量目录是用户个人 CAD/游戏/照片文件，**不要动 H: 上任何已有内容**，大数据优先放 `G:\基准测试\` 下新目录）。G: 上 6 个纯冗余下载垃圾目录（约 22.6 GiB，路径见下文第七次交接 §7）可由用户在资源管理器删除，shell 策略拦截 `Remove-Item -Recurse` 不要绕过。`_downloads\MOT20.zip`（5 MB）是断掉的残卷（PK 头、无中央目录），**不是有效数据，不要读取使用也不要覆盖**；D1 正式下载请用新文件名或先向用户说明后清理。
+
+---
+
+## 2. 最终目标与当前主赛道（用户已拍板：赛道 B 系统级路线）
+
+- **最终目标**：在**主流 MOT 测试集官方榜单**上取得**史无前例的成绩**，供用户撰写 **SOTA 刷榜论文**。这意味着最终交付必须包含**官方服务器评测的 test 指标与 CodaBench 提交 ID**，而不只是本地 dev 分数。
+- **路线转向已定**：赛道 A（纯在线同输入 tracker-only）共做了 **5 轮预注册 dev 实验全部未过门**（首轮 `blind_candidate=null`，第 2–5 轮分别 0/15、0/15、0/7、0/12 过门且 `selected_tag=null`）。用户明确放弃继续在 tracker-only 局部开关网格上磨参，批准了 **选项 2：赛道 B 系统级完全体路线**（用户原话：“没问题，就按你的推荐来”）：
+  - **L1 强系统底座**（提 DetA/MOTA）：在公开训练集 GT 上训练的强 ReID（固定轮次 `last.pt`）与强检测器（高召回候选池 `dets` 与 NMS 0.95 池 `dets_95` 差集 `extra_dets`）；
+  - **L2 自研在线跟踪核心**（提 AssA/IDF1，论文方法主角）：clean-room 的在线关联内核（模块已建：`benchmark/mot_v2_proto/system_tracker.py`），并计划融合**因果 SAM2 掩码传播记忆**（见下方文献证据）；
+  - **L3 clean-room 离线后处理**（冲榜面高分 + 消融）：离线轨迹段连接与插值（模块已建：`benchmark/mot_v2_proto/offline_link.py`），论文中 `online_only`（纯在线）与 `full_system`（含离线后处理）**分开报告、做双口径消融表**。
+- **主攻战场与两档目标水位（“已发表 SOTA 线”与“CodaBench 公开页榜线”必须分开设定）**：
+  - **主冲榜双战场：MOT17（CodaBench `10049`）+ MOT20（CodaBench `10050`）**；**DanceTrack（`14885`）为第三数据集对比已发表线**。
+  - **MOT17**：官方存档（2026-04-16 官方 CSV `OVERALL`）已发表私有检测最高 **SPAM `67.544` HOTA**（公开检测最高 `FastTracker` `66.442`；TrackTrack `67.131`）；当前 CodaBench 公开页第 1 `bestmodel` **`71.09` HOTA**（原始 `71.088`，第 2 `70.06`、第 3 `69.43`），指标比例自洽（DetA 69.65 / AssA 72.84），超过去即“公开页第 1 + 已发表第 1”双料第一。
+  - **MOT20**：存档已发表最高 **TIFTrack `67.469` HOTA**；当前公开页前 3 为 **`71.75` / `71.65` / `70.51`**（DetA 68–69 / AssA 74.5–75.5，比例自洽、真实可达），第 4 骤降到 `67.49`。先超 `67.47`（Tier-1），再冲超当前公开榜首（Tier-2）。
+  - **DanceTrack（重要勘误）**：已发表最高 HOTA **不是 66.5**，而是 **SAM2MOT `75.8`（AAAI 2026，arXiv `2504.04519`，DOI `10.1609/aaai.v40i7.37455`）** 与 **MOTIP `73.7`（CVPR 2025）**。66.5 只是 TrackTrack README 自家对比子集表里的数。**SAM2MOT 官方 Table 1 显示其 DetA（79.7）比 MOTIP（82.6）低 2.9，但 AssA 达 `72.2`**（MOTIP 65.9、TrackTrack 52.9）——核心杠杆是 **SAM2 分割掩码传播记忆**。而 CodaBench 公开榜首 **`90.50` HOTA（AssA `90.0`）属异常高水位，严禁作为对标目标**，严禁为追它用服务器试参或任何非公开信息。
+
+---
+
+## 3. 绝对红线与用户授权边界（逐条锁定，下一棒必须无条件遵守）
+
+### 3.1 `blind_reserved` 20 序列：**连图像也 100% 封存（用户 Q3 明确批准）**
+
+- 20 条 `blind_reserved` 序列名单见下文第七次交接 §4.1。用户在 Track B 路线确认时明确同意最保守方案：**不仅禁止跟踪/TrackEval/读 GT，连 `train_blind_input` 的图像都严禁用于检测器或 ReID 训练**，把它们留作未来终极纯在线算法的干净盲测。
+- 交接前实测复核（原生 PowerShell）：
+  - `G:\基准测试\DanceTrack\train_blind_input` 下 `gt.txt` 数 = **0**、`gt` 目录数 = **0**，目录 `LastWriteTime` 仍为 **`2026-12-24 21:35:38`**（本会话从未写入或训练用过它）；
+  - 密封盲测 GT zip `G:\基准测试\_sealed_blind_gt\dancetrack_train_blind_gt.zip` SHA-256 = **`A214D172AC724BD54F65EAE8539EE9C8F5AFE0E229206E389B665A5CAC7DD96A`**（未变；严禁解压/读取其内容）；
+  - 盲测缓存封存清单 `dancetrack_train_blind_cache_seal.json` SHA-256 = **`12DBC12A565FBBA0BCD4ADA7E04EAD725F6CFDB9AC251A648F9EB90266050A14`**（未变；41 个缓存文件逐一哈希匹配、目录文件数恰 41，严禁 `--overwrite` 重建或修改）。
+- 未来若用户主动要求启用 `blind_reserved` 做一次性盲测，也必须：① 候选在允许 dev 按预注册过门并冻结；② 全新 `open('x')` 独立盲测预注册 pin 全部哈希/参数/判据；③ 用户明确同意这一次运行。跑完即标记已暴露，绝不回头重刷。
+
+### 3.2 训练、checkpoint 与本地 dev 调参分权（用户 Q2 批准 + Track B 协议细化）
+
+- **已暴露 train GT（MOT17 train、MOT20 train 4 序列）**：
+  - **只允许**在**固定超参、固定训练轮次**的 SGD 训练循环里做网络权重学习（超参、epoch、数据过滤规则事先写进 `open('x')` 的 manifest）。
+  - **只准使用固定最后一轮 `last.pt`（或预注册事先指定的固定 epoch 快照），严禁使用 `best.pt`！** 严禁在这些序列上跑跟踪/TrackEval 指标来选 epoch、选 checkpoint、调学习率/阈值或早停（历史 `G:\基准测试\_finetune` 里的 `best.pt` 属于旧验证指标挑出的权重，**禁止使用**）。
+  - DanceTrack 上用于 SGD 训练 ReID/检测器 GT 的只能用 **`train_dev` 20 序列**（`G:\基准测试\DanceTrack\train_dev`），**严禁碰 `train_blind_input`**。
+- **允许本地跟踪/关联/后处理调参与选模型的 dev 池（仅这两个本地池）**：
+  1. DanceTrack **`train_dev`**（20 序列明文 GT 允许 dev 评测；TrackEval 用 `benchmark="DanceTrack", split="val"` + 显式 20 条 `SEQMAP_FILE` + `SKIP_SPLIT_FOL=True` + `DO_PREPROC=True`，`run_trackeval_for_tags` 已内置；缓存 `G:\基准测试\_mot_v2_cache\dancetrack\train_dev\yolo26s_i1280_c03`；固定 5 折 CV 名单在专项协议 1.4.0 §3.2，勿改）；
+  2. MOT17 **`half_dev`** 五条件（7 条 `-FRCNN` 序列，预裁半长缓存 `G:\基准测试\_mot_v2_runs\score_calib_half_dev_exp\cache_A2\{orig,pow18,lin06,pow06}` 与 `cache_A1\orig`，GT `...\score_calib_half_dev_exp\gt_half_dev`；内部 tracker 连续跑完 H 帧与全序列后裁前 H 帧因果等价，已多次验证）。
+  - 若新增**外部公开多帧验证集**用于调参，必须先在 `mot-trackb-system-sota-protocol.md` 补登其名称、来源、许可与哈希。
+- **严禁用于调参、选模型、早停或“试跑看看”的集合**：MOT17 `half_val`（后半段）、MOT20 train 全部 4 序列（`full`/`half_dev` 均禁评测调参）、旧 DanceTrack `val` 25 序列（`G:\基准测试\DanceTrack\val`）。
+
+### 3.3 官方服务器反调参与逐次明确授权上传
+
+- **官方 Participation 原文**（`10049`/`10050` 一致）：`The evaluation server is not to be used for training. To discourage this, you will have to wait 24 hours before you can re-submit your results. If you want to present results of your method with various settings (e.g. different features, inference method, etc.), please use the training set for this purpose and submit only one result to the test server!`
+- **执行铁律**：
+  1. **任何官方服务器上传每次都必须单独获得用户明确同意**，代理绝不自行 `POST` 提交接口、不代登录、不绕过验证码/审核。
+  2. 每次上传前写独立 `open('x')` 上传预注册（`G:\基准测试\_mot_v2_runs\specs\track_b_submission_<name>.json`），pin 代码 commit 与 SHA-256、全部权重 SHA-256 与训练 manifest、完整超参、训练数据来源与许可声明、zip 文件 SHA-256 与根目录成员名清单、本地 dev 冻结证据 SHA-256。
+  3. **只允许上传在本地 dev 已冻结的单一里程碑**，严禁把多个候选都传上去按 test 分数挑冠军。分数返回后只读落盘作为最终验收记录（附 submission id），**绝不据此回头调参或换权重重刷**。未达预期也只能回本地允许 dev 重新设计实验，下一次上传仍需满足冷却间隔并重新获用户同意。
+  4. **平台队列提示（来自用户 2026-12-25 截图顶部黄条）**：CodaBench 默认队列负载过重，提交可能显示在“已提交”状态等待处理——**若上传后长时间处于“已提交”排队，不要取消或重传**（官方横幅明确提示“请不要取消您的投稿”）。
+
+### 3.4 许可证、外部代码隔离与环境契约
+
+- **数据集许可（已从 CodaBench API `terms` 字段核实原文）**：
+  - MOT17 / MOT20：**CC BY-NC-SA 3.0**（`Creative Commons Attribution-NonCommercial-ShareAlike 3.0 License`，署名、非商业、相同方式共享，链接 `https://creativecommons.org/licenses/by-nc-sa/3.0/deed.en`；组织者联系 `codabench@motchallenge.net`）。
+  - DanceTrack：**非商业研究专用**，代码 MIT，结果须由自己的方法生成、禁用 test GT，每天最多 3 次；联系 Jinkun Cao（`jinkuncao@gmail.com`，邮件标题需含 `[DanceTrack]`）。论文中务必按要求引用 MOT17/MOT20 与 DanceTrack 并声明非商业研究用途与全部训练数据/预训练权重。
+- **权重许可（已实测）**：SAM2.1 权重 **Apache-2.0**；`torchvision` ResNet50 权重 **BSD-3-Clause**；Ultralytics `yolo26*.pt` 权重为 **AGPL-3.0**（非商业学术研究可用，权重文件放 G: 盘、绝不入 git）；外部 TrackTrack 源码本身 MIT（但依赖的外部 AFLink 等需单独看许可）。仓库代码保持 **MIT clean-room 自写**，不把外部仓库源码复制进 git（外部基线继续在 G: 仓库外沙箱子进程跑）。
+- 若再调用外部 TrackTrack runner `G:\基准测试\_external_trackers\runner\run_external_more.py`：`--params-json` 里**传 `"dataset"`（`"MOT17"`/`"MOT20"`/`"DanceTrack"`）**，绝不传 legacy `"data_path"` 表达预设来源（legacy 仅用于复现历史误配）。注意 TrackTrack 官方 `set_parameters` 在 `mode="test"` 下含按序列名特调的 `det/init` 阈值分支（如 MOT17 `01/03/12` 用 `0.65/0.75` 等），论文里若用自己的方法**不要照搬测试序列名硬编码特调**，用全局统一参数并在本地 dev 选参。
+
+---
+
+## 4. CodaBench 页面与打包规则（已把用户“找不到 starting kit”的疑问彻底查清）
+
+- **真相：这三个竞赛的 API `starting_kit` 字段全部等于 `None`！**（`10049`、`10050`、`14885` 均实测 `starting_kit=None`，且各只有 1 个 phase。）所以 CodaBench 页面上**本来就没有 starting kit 下载按钮**，用户找不到是完全正常的——**下一棒不要再花时间寻找不存在的 starting kit**。
+- **官方规范在哪里**：就在用户截图所在的 **`开始使用` → `参与`（Submission Policy / File Format / Archive structure / FAQ）和 `术语`（Terms and Conditions）两个标签页**，外加 **`阶段`** 标签页（phase 详情）。规范全文（英文原文）已经由 API 抓取保存在 `G:\基准测试\_mot_v2_runs\reference_papers_sota_tables\codabench_pages_text.json`（`terms` 原文另存在 `evaluated_seqnames_from_public_submissions.json`）。
+- **用户三张截图（2026-12-25 13:53–13:55）带来的新关键事实**：
+  1. **MOT17 `10049`**：页头绿字显示“当前阶段结束：永远不会”（phase `16382` `Current`、`end=None`），参与者 1458、投稿 10696。`参与` 页 `Archive structure` 示例列出了 **42 个 `.txt` 文件**（`MOT17-01`～`MOT17-14` 共 14 个编号 × `-DPM`/`-FRCNN`/`-SDP` 三种后缀），**但真正是测试序列的只有 7 个编号 `01, 03, 06, 07, 08, 12, 14`**（`02,04,05,09,10,11,13` 是 train 序列编号）。
+  2. **MOT20 `10050`（重要警示）**：截图页头绿字写的是 **`当前活跃阶段：无`**（中文 UI 原文如此，与 API phase `16383` `status="Current"`、`end=None` 看似矛盾；但实时公开榜上 **2026-12-22 仍有新提交入榜 HOTA 70.51**，说明近期确有提交在评测，可能是中文本地化对 `end=None`/current_phase 的显示问题）。**因此：在制定依赖 MOT20 `10050` 的上传计划前，必须先让用户（或用户在浏览器配合）点开 `我的投稿` 标签页确认上传按钮可用、且指向正确阶段**；若实际不可提交，查看 `论坛` 或邮件联系 `codabench@motchallenge.net`，不要把宝全押在未确认入口上。`Archive structure` 示例列出 **8 个根目录文件 `MOT20-01.txt`～`MOT20-08.txt`**（其中测试序列是 `04, 06, 07, 08`，`01,02,03,05` 是 train 编号）。
+  3. **DanceTrack `14885`**：页头显示结束日期 `2039年12月31日`，phase `24635` `Current`；提交格式页上方示意图画了 `tracker/dancetrackXXXX.txt`，但底部 **`Important` 文字明确写“zip 文件应直接包含根级 `.txt` 文件（而非子文件夹内）”**——**按 zip 根目录平铺 `dancetrackXXXX.txt` 打包**（35 个 test 序列的精确文件名清单已列在 Track B 协议 §6.1）。
+- **通用行格式（三竞赛一致）**：单 `.zip`、`.txt` 全部在 **zip 根目录**（不带 `./` 或子文件夹前缀）、文件名与序列名大小写完全一致；每行 **10 个逗号分隔值** `<frame>,<id>,<bb_left>,<bb_top>,<bb_width>,<bb_height>,<conf>,-1,-1,-1`，帧号/ID/坐标均为 **1-based**（框为像素 xywh 浮点），尾三列 `-1,-1,-1`。官方明确写 `For submitted results, all lines in the .txt file are considered`——所以 `min_box_area`、宽高比过滤等由我们在输出阶段控制并在本地 dev 预注册确定，不要指望服务器替你过滤。
+- **文件清单与 dummy 文件怎么确定（给下一棒的可执行路线）**：
+  - **匿名限制已实测**：匿名访问 CodaBench `public_data` 数据集详情返回 `403`、`/api/submissions/{数字id}/` 返回 `404`、`detailed_result` 的 MinIO 直链匿名下载返回 `AccessDenied`（XML `AccessDenied`，需登录会话 cookie）。**不要绕过鉴权、不要反复重试匿名直链**。
+  - **首选核验方法（官方 FAQ 自己推荐的）**：让用户在**已登录的浏览器**里打开竞赛 `结果`（Results）标签页，按 FAQ“下载现有提交并对比存档”，下载一条已发表公开方法（如 TrackTrack）的提交 zip 到 G: 盘新目录（若该条目不开放下载就换排行榜上开放下载的公开条目；也可在 `我的投稿` 看自己提交记录里的详细结果 CSV 里的 `seq` 列名）。只查看 zip 成员文件名与行列格式（预测 txt，无 GT），据此把打包器成员集合精确 pin 死。
+  - **本地已有的官方行为参照（TrackTrack 自己提交到官方榜的包结构脚本）**：`G:\基准测试\_external_trackers\TrackTrack_official\tt_src\gen_test_file.py`。它对 MOT17 生成 7 个测试序列的 `MOT17-XX-FRCNN.txt`，然后 `shutil.copy` 成 `-SDP` 和 `-DPM` 文件，再补 `utils/mot17_dummy/` 里的 dummy 文件；对 MOT20 补 `mot20_dummy/` 文件（`tt_src` 里未包含 `utils/*_dummy` 文件夹，但逻辑很清楚：**补齐 Participation 页示例列出的全集文件数，测试序列写真实跟踪结果，非测试编号写空 `.txt` dummy 文件**——TrackEval 只评测 seqmap 和 test reference GT 里存在的测试序列，train 编号的空文件不会被评分）。
+  - **MOT17 本地推理只跑 7 个 `-FRCNN` 目录即可**：已核实 `MOT17-01/03/06/07/08/12/14` 各自的 `-FRCNN`、`-DPM`、`-SDP` 三个目录 `img1` 图像完全相同、帧数分别为 `450 / 1500 / 1194 / 500 / 625 / 900 / 750`（合计 5,919 帧），把 `-FRCNN` 结果复制成三后缀文件名即可满足包内多后缀要求。
+
+---
+
+## 5. 已完成工作与资产清单（全部已提交/落盘，可复核）
+
+### 5.1 赛道 A 五轮 dev 预注册全负（历史背景，已封存归档）
+
+- 详细数据表与契约见 `docs/dancetrack-train-dev-blind-protocol.md` **1.4.0**：
+  - 首轮固定 6 方面板：`cm_qfix_z1` 对 `cm_r2frozen` COMBINED HOTA 仅 +0.060 且 5 折只赢 2 折，`blind_candidate=null`；正确 `dataset="DanceTrack"` 的 `tt_mot_fixed` HOTA `48.792` 最强。
+  - 第二轮 2⁴（`tai_active_only`/`tai_thr`/低分线性外观/`w_angle`）：0/15 过门，`selected_tag=null`。
+  - 第三轮低分非对称/门控外观融合 × `l3` × `w_angle`（双 dev）：0/15 过门；证伪混池内降代价救援（翻转互最近邻列 `argmin` 使两域 IDSW 暴涨），`min_only`/`gated_min` 只留对照。
+  - 第四轮（选项 A，既有 `low_conf_mode × min_track_len × strict_new_removal` 8 格，模型代码零改动）：0/7 过门（commit `3412448` 归档）。`two_stage` 降 Frag/IDSW 但毁 AssA/IDF1/HOTA；`strict_new_removal=False` 因 legacy 未成熟分支不查 `track_buffer` 导致鬼影跨帧苏醒抢配、双域 IDSW 反升。
+  - 第五轮（B-算法：Active/Lost 分池 × 有界窗口确认 × 新生低分补配，commit `906b8f0`）：12 个候选对真实 `cm_qfix_z1` 锚点 **0/12 过门**。最好 `p2_c1_t0`（Lost 池低分开外观）D 等权 +0.368、IDF1 47.906，但 IDSW/Frag 涨、M 掉。新增 6 个默认关闭沙箱字段保留在 `consensus_tracker.py`（默认全 `inherit`/`False` 逐位等价）。
+- **严禁**拿 `lin_l3_w05`、`l1_w00_n0_m3`、`p2_c1_t0` 等任何 dev 未过门配置去跑 `blind_reserved` 或已暴露集“试跑”。
+
+### 5.2 Track B 已落地工程与数据资产（本会话核心产出）
+
+1. **B0 证据快照与协议**：
+   - 快照 JSON：`G:\基准测试\_mot_v2_runs\specs\track_b_b0_channels_sota_assets_snapshot.json`，SHA-256 **`A945D4DC5896238838F8C08D0E23721EDE11C3D46421427EE2B0FBF6E2A4E1E4`**（内含 6 个原始 CodaBench API JSON、官方存档 CSV 等参考文件逐个 SHA-256）。
+   - 协议文档：`docs/mot-trackb-system-sota-protocol.md`（本交接同步升 **1.1.1**，含 §6 首轮工程记录与 §7 交接前界面/许可补遗）。
+2. **本地 test 图像（已就绪 2/3，零下载零 GT）**：
+   - **MOT17 test**：本地 `G:\基准测试\MOTChallenge\MOT17\test` 已有全部图像（私有推理只用 7 个 `-FRCNN` 目录 `img1`，合计 **5,919 帧**）；原始整包 `G:\基准测试\_downloads\MOT17.zip`（5.59 GB）也在。
+   - **DanceTrack test**：已从本地 `DanceTrack.tar.gz` 白名单物化到 **`G:\基准测试\DanceTrack\test_input`**（35 序列 38,551 帧，逐序列 `seqLength` 匹配，**0 `gt.txt`、0 `gt` 目录**；清单 `test_input\materialization_manifest.json` SHA-256 `B586F1CD919F3B4F100824F1C72D3C74442FFDB1D0EA79CC262F08013091DD15`；35 个序列名清单见协议 §6.1）。
+   - **MOT20 test**：本地图像**缺失**（需 D1 审批下载）。本地 `MOT20\train` 4 序列为 `01,02,03,05`，对应 4 个 test 序列 ID 为 **`04,06,07,08`**（但 zip 清单页面列 8 个文件，见 §4 dummy 说明）。
+3. **三个 clean-room 代码模块（均在仓库内，已提交 `2c47073`，全部单测通过，`ai/`/`rust/` 零改动）**：
+   - **`benchmark/mot_v2_proto/system_tracker.py`**（SHA-256 `66FB95B5E3B26FE7CF65C6647543CA318DBFCFBCD12E54C4494D8E43827A6C65`）：
+     - 类 `SystemMotConfig` / `SystemMotTracker`（纯 numpy/scipy 顶层 import，`reset()` + `update(dets, *, gmc=None, dt=1.0, extra_dets=None)`，与 `run_tracker_sequence` 直接兼容）。
+     - 慢 EMA 外观 `beta = ema_alpha + (1-ema_alpha)*(1-score)`（默认 `ema_alpha=0.95`），纯余弦**无年龄衰减**，出生即用出生检测外观初始化；`no_app_on_low=False` 默认全列开外观；`normalize_cost_weights=False` 默认固定权重；支持 `w_angle`（`angle_conf_scale=True` 乘 `det_conf`）与 `assoc_mode`（`consensus_peel`/`hungarian`）。
+     - `extra_dets`（`dets_95` 差集候选池）接口已内置：不进 `high_ids`、不出生、不进 score_calib、不更新外观 EMA、带 `penalty_extra=0.4`（低分主列 `penalty_low=0.2`）。
+     - 支持 `buffer_seconds` 秒级 buffer（`>0` 覆盖 `track_buffer`）与 `max_output_misses` 未匹配预测框输出门（默认 0 首 miss 即 `lost`）；`tai_active_only=True` 默认；`_birth` 在生命周期 miss 递增**之前**执行（与旧沙箱一致）。
+     - 测试 `tests/test_mot_v2_system_tracker.py`（12 项，含公式精确对拍、生命周期、TAI 池排除 Lost 等）。
+   - **`benchmark/mot_v2_proto/offline_link.py`**（SHA-256 `2B124DCBE8CCC0A9E62A340E2E1F249AC3E9B7147703CEFBB3FA69937AC7A8B9`）：
+     - `link_tracklets(rows, track_reid=None, *, max_gap=20, max_cost=0.55, w_iou=0.6, w_app=0.4, min_iou_mid=0.05, min_frames=1)` 与 `interpolate_gaps(rows, *, max_gap=20, enabled=True)`、`rows_to_mot_tuples(rows)`；输入/输出 `(N,7)` `[frame,id,x,y,w,h,score]`。
+     - 只允许前向时间边（`start_b > end_a` 保证图无环），二分图全局一对一匹配保证入/出度 ≤1，中点最小二乘线性外推求 IoU + ReID 余弦亲和；断档线性插值不改观测帧。
+     - **参数尚未在 dev 调过**：未来调参必须写新 `open('x')` 预注册、只在允许 dev（`train_dev` / `half_dev`）上做。
+     - 测试 `tests/test_mot_v2_offline_link.py`（6 项全过）。
+   - **`benchmark/mot_v2_reid.py`**（SHA-256 `CC2CEDC6F94921B5FE4B0D46466172C00D264B8582DF7F2FE2425C13AD6B66B4`）：
+     - 顶层纯 stdlib+numpy（`torch`/`torchvision`/`cv2` 函数内延迟 import，`assert_import_clean` 锁定）。函数：`parse_gt_person_boxes`（严格 `class==1` 且 `conf>0` 剔除 `conf=0` 忽略行、`min_visibility` 默认 `0.2`）、`collect_tracklet_samples`（身份键强制 `f"{seq_name}#{gt_id}"` 命名空间防跨序列冲突、`min_track_frames` 默认 4）、`build_pk_batches`、`batch_hard_triplet_loss`、`train_reid_sgd`、`extract_reid_into_new_cache`。
+     - `train_reid_sgd`：**只用固定 `epochs` 跑完并只写 `last.pt`**（原子替换写入，代码级断言无 `best.pt`），**绝不运行验证跟踪指标选模**；`pretrained_weights_path` 必须是本地存在文件（**绝不自动联网下载**；`allow_random_init_for_smoke=True` 仅供单测）；图像 BGR→RGB 转换；`last.pt` 内嵌 manifest SHA-256。使用 `torchvision.models.resnet50` 去掉 `fc` 取 2048 维特征 + `nn.Linear(2048, num_classes)` 分类头联合训练（加载 ImageNet `.pth` 时已自动跳过旧 `fc.weight/fc.bias`）。
+     - `extract_reid_into_new_cache(src_cache_dir, out_cache_dir, image_root, checkpoint_path, seq_names, batch_size=128, device="cuda")`：要求 `image_root/<seq>/img1/<frame:06d>.jpg` 存在（**序列名必须与图像子目录名完全一致**，例如 `MOT17-02-FRCNN`），输出新目录排他创建（拒绝已存在目录与 `train_blind`/`_sealed` 路径），只替换 `feat_reid` 为 L2 归一化 2048 维特征，写后断言 `xyxy/conf/frame_offsets/feat_p3` 与源缓存 `np.array_equal`、`gmc` 全等、范数为 1。
+     - 测试 `tests/test_mot_v2_reid.py`（4 项，含 CPU 1-epoch 随机初始化 → `last.pt` → 重嵌入端到端 smoke，全过）。
+4. **重要机制根因发现（已写入协议 §6.2，可作论文动机/机制分析素材）**：
+   - 旧 `consensus_tracker.py` 的 `_ProtoBank.similarity_vec` 计算 `w = max(age_decay**age, 0.05)` 并返回 `clip((w * sims).max(...), 0, 1)`：**外观相似度在匹配代价里被乘上了 `0.995^age` 时间衰减**！丢失 60 帧后 `w≈0.7397`，真实余弦 `0.90` 的距离从 `0.10` 膨胀到 `0.334`（+0.234 纯年龄惩罚）；Active 轨每帧匹配刷新 `age≈0` 不受罚。**旧原型越该靠外观找回的 Lost 轨越被外观重罚**。`SystemMotTracker` 已通过慢 EMA 纯余弦去掉了这一衰减。
+5. **B2 `SystemMotTracker` 双 dev 初筛结果（`selected_tag=null`）**：
+   - 预注册 `G:\基准测试\_mot_v2_runs\specs\track_b_b2_sys_core_dev_prereg.json`（SHA-256 `E6014462A00957C19BBB55FF2777B56DF7B395D21CB4EE429ECA9B49DFAD339A`）；产物目录 `G:\基准测试\_mot_v2_runs\track_b_b2_sys_core_dev\`（退出码 `0`，223.7s，锚点 110 对 txt 与两组独立历史参照逐字节一致、指标差 `0.0`）。`selection.json` SHA-256 `B19E45E371F733334129FE3E5B42832917D092512D13DEE2889AC64C03D5AE19`（`"selected_tag": null`，0/16）。
+   - 最有信息量的配置 `l1_w00_n0_m3`（`no_app_on_low=False, w_angle=0, normalize_cost_weights=False, min_track_len=3`）：D HOTA `47.097`、D 等权 HOTA `44.575`（比锚点 +0.438，过 `d1`）、**D 折胜 4/5（过 `d2`）**、D IDF1 **`48.829`**（距 `tt_mot_fixed` `48.993` 仅 **−0.164**）、D Frag `3057`（<3142）、M 总 IDSW `764`（<805）；但挂在 `d3`（D IDSW `1579 > 1520`）与 `m1/m3`（M mean HOTA `52.753` 比锚点低 `0.357`、M minA2 `51.085` 低 `0.669`）。
+   - 因子主效应（描述性）：全列低分外观 `no_app_on_low=False` 在慢 EMA 下去掉年龄惩罚后主效应在 D 等权（+0.514）/D IDF1（+0.55）/M mean HOTA（+0.385）向好；`normalize_cost_weights=True` 显著降双域 IDSW（M 总 IDSW 均值 967.4→790.2）。整体结论：旧 OSNet-x0.25 + YOLO26s 特征已限制在线上限，必须靠 L1 自训强 ReID/检测器与 SAM2 掩码记忆突破。
+6. **外部参考文件目录（全在 G:，可复核）**：`G:\基准测试\_mot_v2_runs\reference_papers_sota_tables\`：官方 `MOT17_results.csv` / `MOT20_results.csv`（官方存档全部已发表条目 `OVERALL` 与逐序列指标）、TrackTrack README 三张结果表 PNG（已核实数值写入协议）、`sam2mot_arxiv_tables.txt`（SAM2MOT arXiv 2504.04519 HTML Table 1–3 原文表格）、`codabench_pages_text.json`、原始 API JSON、`CVPR2026_index.html` / `ICCV2025_index.html`（CVF 论文标题索引，HTML 页本身不含表格正文）。
+
+---
+
+## 6. 下一步任务路线与待用户确认事项（下一棒按顺序执行）
+
+### 6.1 开局先问用户确认的两件事（在用户未回复前**禁止擅自下载或上传**）
+
+1. **Q4 下载审批状态（当前明确未批准）**：上一棒向用户给出了两个打包方案，但用户本次只回复了“找不到 starting kit”并要求交接，**没有批准下载**。下一棒请用户明确批准以下方案之一（或勾选子集）：
+   - **方案甲（全包，约 5.9 GB，推荐一次批全）**：D1 `MOT20.zip`（精确 `5,028,926,248` B = 5.03 GB，`https://motchallenge.net/data/MOT20.zip`，已实测 HTTP 200 + `Accept-Ranges: bytes`，用 `curl -C -` 断点续传下到 `G:\基准测试\_downloads\MOT20_full_5gb.zip` 新文件名，CRC 校验后**只抽 `MOT20/test/**/img1` 与 `seqinfo.ini`** 到 `G:\基准测试\MOTChallenge\MOT20\test\`，不碰原 `train`）+ D2 SAM2 Small（184.4 MB，Apache-2.0）+ D3 SAM2 Base+（323.6 MB，可选，Apache-2.0）+ D4 G 盘独立 SAM2 环境包（估 50–250 MB）+ D5 YOLO26 m/l/x（44.3/53.2/118.7 MB，AGPL-3.0 研究用）+ D6 torchvision ResNet50 ImageNet 权重（`https://download.pytorch.org/models/resnet50-11ad3fa6.pth`，约 97.8 MB，BSD-3）。完整精确字节与 URL 见 Track B 协议 §5.2。
+   - **方案乙（小包，约 0.9–1.1 GB，先不批 D1 的 5.03 GB）**：只批 `D2 + D4 + D5 + D6`（可选加 D3），先用本地已有的 MOT17 test 与 DanceTrack test 图像推进。
+   - 每批准一项就记录用户原话、精确文件大小与 SHA-256（下载后实测）到 G: 盘 manifest。
+2. **CodaBench 账号与打包核验状态（用户浏览器操作）**：
+   - 询问用户是否已在自己的 CodaBench 账号注册 `10049`（MOT17）、`10050`（MOT20）（需组织者人工审核，`registration_auto_approve=False`）与 `14885`（DanceTrack，即时过）。
+   - 请用户在已登录浏览器做两件轻量只读动作（**不涉及任何上传**）：
+     a) 打开 MOT20 `10050` 的 **`我的投稿`** 标签页截图看上传按钮是否可用（因截图页头显示“当前活跃阶段：无”，见 §4）；
+     b) 若方便，在三个竞赛 `结果` 标签页里找一条开放下载的公开提交按 FAQ 下载其 zip 到 G: 盘（用于直接核对真实 zip 文件名列表与 dummy 规则，彻底消除 42/8 文件清单歧义）。
+
+### 6.2 获批下载后按依赖顺序推进的工程任务（全部先写预注册/manifest，严守 §3 红线）
+
+按此优先级推进，每一步完成后都跑相关单测 + 全套件全绿、更新 Track B 协议（版本递增、实测 passed 数写入状态头）、同步 `PROJECT_BIBLE.md`（§11.2/§16.1/§11.3）并在 `docs/mot-v2-tracker-handoff.md` 顶部加新进度块，然后**显式路径 `git add`** 提交（不 push，除非用户明确要求）：
+
+- **S1：G 盘独立 SAM2 沙箱环境与权重（若批 D2/D3/D4）**
+  - 建独立 venv（用系统 `C:\Users\asus\AppData\Local\Programs\Python311\python.exe -m venv G:\基准测试\_venvs\sam2`），**只往该 G 盘 venv 安装** `transformers`/`safetensors`/`einops`/`huggingface-hub` 等；若用 `.pth` 或 `sys.path.append` 复用 `E:\Vision Bata\venv\Lib\site-packages` 中的 `torch`/`cv2`/`numpy`，**追加到 `sys.path` 末尾**且写新包装在 G 盘 venv 自身目录，验证子进程里 `torch.__version__ == "2.11.0+cu128"` 且 E: 的 `venv` 目录没有任何新写入（记录前后 `pip freeze` diff 证明 E: `venv` 零变化）。
+  - **SAM2 checkpoint 格式避坑（重要）**：HuggingFace 仓 `facebook/sam2.1-hiera-small` 里**同时存在两种格式**：`sam2.1_hiera_small.pt`（Meta 官方原生 SAM2 代码格式，配 `sam2.1_hiera_s.yaml`）与 `model.safetensors` + `config.json`（HuggingFace `transformers` 的 `Sam2VideoModel` 格式）！**若走 `transformers` 路线，下载的是 `model.safetensors` 和 `config.json`（先用 HF API / HTTP HEAD 实测 `model.safetensors` 精确字节并报用户确认，或直接用 `safetensors` 下载大小核验）**；若用 Meta 原生 `sam2` 代码包则下 `.pt`+yaml。两者不要混着加载。先用一段合成/单序列视频在 CPU/GPU smoke 跑通逐帧因果传播（验证 `Sam2VideoPredictor` 或 HF 等价接口用法）再写正式模块。
+- **S2：目标域强 ReID 训练（`last.pt`）与新 ReID 特征缓存（若批 D6）**
+  - 先写 `open('x')` 固定超参训练 manifest（固定 `epochs` 如 30～50、固定 `lr`、固定 PK batch 如 32×4、固定 `batches_per_epoch`、`seed`、`img_hw=(256,128)`，写死**只读 `last.pt`、不做验证指标选模**条款）到 `G:\基准测试\_mot_v2_runs\specs\track_b_reid_train_<domain>_manifest.json`。
+  - **MOT17 ReID**：训练 GT 用 `G:\基准测试\MOTChallenge\MOT17\train\MOT17-XX-FRCNN\gt\gt.txt`（**只用 7 个 `-FRCNN` 序列，别把 `-DPM`/`-SDP` 三份 GT 重复采样三遍！** 只从 `-FRCNN` 目录取 GT 和图像，`seq_image_roots` 把 `seq_name` 映射到对应 `-FRCNN` 目录）。用 `mot_v2_reid.train_reid_sgd` 训 `last.pt`（存到 `G:\基准测试\_models_trackb\reid_mot17_e<fixed>\` 排他新目录）。
+  - 重嵌入缓存用 `extract_reid_into_new_cache` 到 **G: 全新缓存目录**（例如 `G:\基准测试\_mot_v2_cache_trackb\mot17\half_dev\<reid_name>\...`），源缓存是 `half_dev` 五条件缓存（保留其 `xyxy/conf/gmc` 逐元素不变！注意五条件缓存 `cache_A2/pow18` 等修改的是分数缩放后的 `conf`，重嵌入只换 `feat_reid` 会正确保留各条件 `conf` 差异）。图像根映射：`half_dev` 序列名是 `MOT17-02-FRCNN` 等，因此 `image_root` 直接传 `G:\基准测试\MOTChallenge\MOT17\train` 即可匹配 `<seq>/img1` 子目录！
+  - **DanceTrack ReID**：训练只用 `train_dev` 20 序列 GT（**绝不碰 `blind_reserved` 图像**），图像根 `G:\基准测试\DanceTrack\train_dev`，重嵌入 `train_dev` 缓存到新 G: 目录。
+  - **MOT20 ReID**：可用 `MOT20\train` 4 序列 GT 做固定轮次 SGD 训练 `last.pt`（Q2 已批），**不在 MOT20 train 上评测选模**；本地验证用 `half_dev`（跨域）或预注册的外部公开验证集。
+  - 用新 `open('x')` dev 预注册在 `train_dev` + `half_dev` 验证新 ReID 特征对在线关联的提升（可选搭配 `SystemMotTracker` 和 `cm_qfix_z1` 基线同跑锚点核验）。
+- **S3：强检测器微调与双 NMS 候选池缓存（若批 D5）**
+  - 用 `venv` 自带 `ultralytics==8.4.148`（不升级）做检测器微调，先写 `open('x')` 训练 manifest 固定权重基座（如 `yolo26l.pt`/`yolo26x.pt`）、固定 `epochs`、固定 `imgsz`（建议 `1280`）、固定 `batch`（16GB 显存 AMP 自适应或固定如 `batch=4/8`）、固定种子与增强超参；训练标签严格按 `class==1` 且 `conf>0`（排除 `conf=0` 忽略行，参考 `mot_v2_reid.parse_gt_person_boxes` 规则）转换 YOLO 标签文件到 G: 新目录（图像用硬链接/软链接指回原图，节省磁盘）。
+  - **训练结束后只把固定最后一轮 `weights/last.pt` 作为有效权重**（记录其 SHA-256 到 manifest）；Ultralytics 即便自动写出 `best.pt` 也**绝不读取/使用 `best.pt`**，严禁用 `results.csv` 的验证 mAP 挑轮次。
+  - 推理生成**两套缓存**：主池 `dets`（如 NMS 0.80）与 `dets_95`（NMS 0.95），差集 `extra_dets = dets_95 \ dets` 已能被 `SystemMotTracker.update(..., extra_dets=...)` 直接消费（`extra_dets` 对应 ReID 特征同样用我们的强 ReID 模型提取）。官方 test 推理缓存（MOT17 test 7 个 `-FRCNN` 目录、DanceTrack test 35 序列 `test_input`、获批后的 MOT20 test）只用**冻结的 `last.pt`** 推理一次落盘复用。
+- **S4：因果 SAM2 掩码传播记忆融入 L2 在线核心（核心论文创新点候选）**
+  - **因果性铁律**：若报告 `online_only` 模式，SAM2 视频记忆必须**严格按帧序 1→L 逐帧因果推进**（第 `t` 帧的传播状态只能用第 `1..t-1` 帧的历史观测与掩码，**严禁把整段 test/dev 视频一次性非因果双向传播后取第 `t` 帧掩码**！论文若混入非因果 mask propagation 会被审稿人判为离线方法——若做非因果掩码记忆则归入离线后处理 `full_system` 口径单独报告）。
+  - 建议工程形态：在 G: 沙箱子进程里按帧顺序跑 SAM2 因果跟踪器记忆，预计算每帧每条活跃轨的 **SAM2 传播掩码框 / 掩码像素与候选框的 IoA 或 mask IoU / 掩码质量分数** 存为 G: 盘逐帧缓存（`.npz`），仓库内 `SystemMotTracker` 新增**默认关闭**的开关（如 `mask_mem_mode="off"` 默认与当前 `SystemMotTracker` 输出逐位一致，用 `np.array_equal` 单测锁定）消费该缓存作为额外关联代价项与有界遮挡找回线索。
+  - 在强 L1 特征缓存上写新 `open('x')` 双 dev 预注册（池 D = `train_dev`、池 M = `half_dev`）验证 `online_only` 的 AssA/IDF1/HOTA/IDSW/Frag 增益，与 `tt_mot_fixed`（只读复用或正确 `dataset` 子进程新跑）同输入对比。
+- **S5：离线后处理 dev 消融、提交 zip 生成器与系统冻结**
+  - 用 `offline_link.py` + `interpolate_gaps` 写独立 dev 预注册（只用允许 dev）选 `max_gap/max_cost/w_app` 等少量先验参数；明确区分 `online_only` 与 `full_system`（在线 + 离线）两套配置与结果表。
+  - 写 `track_b_submission_pack.py`（clean-room zip 打包器）：按竞赛参数化输出精确根目录 `.txt` 文件集（成员集合由预注册/已下载真实提交包核验后写死）、每行严格 10 列、frame 从 1 起、id ≥1 整数、坐标有限且宽高>0、`arcname` 为纯文件名无路径前缀；打包器自检 100% 通过后才允许进入上传审批。
+
+---
+
+## 7. 预注册 SOP 与工程踩坑速查（都是本会话真实踩过的坑，务必照做）
+
+- **预注册与一次性执行 SOP**：
+  1. 改代码后新开关默认关闭并用 `np.array_equal` 写逐位等价单测；跑 `venv\Scripts\python.exe -m pytest tests/` 全绿；计算被 pin 文件的 SHA-256（`Get-FileHash -Algorithm SHA256 -LiteralPath` 或 Python `hashlib`）。
+  2. 写 `.py` 运行器到**运行目录之外的独立脚本目录**（如 `G:\基准测试\_mot_v2_runs\<run_name>_scripts\run_xxx.py`），这样运行目录非空守卫可以直接要求 `run_dir` **事先完全不存在**，由脚本 `run_dir.mkdir(parents=True, exist_ok=False)` 排他创建（且必须在预注册 JSON 已用 `open('x')` 写到 `G:\基准测试\_mot_v2_runs\specs\` 之后才创建）。
+  3. 顶层产物（`spec_lock.json`、`metrics*.json`、`integrity_report.json`、`ranking.json`、`selection.json`、报告 `.md`）全部用 **`open('x')`** 写入（写个 `write_json_x` 辅助函数），绝不覆盖。
+  4. `import numpy` 之前设置 `OMP_NUM_THREADS`/`OPENBLAS_NUM_THREADS`/`MKL_NUM_THREADS`/`NUMEXPR_NUM_THREADS` = `"1"`；16 进程任务级并行跟踪（每任务新建 tracker 实例）；TrackEval 用 `run_trackeval_for_tags` 分组并行合并（D 组 `benchmark="DanceTrack", split="val"`，M 组 `benchmark="MOT17", split="train"`）。
+  5. **排名与 selection 之前先做硬完整性断言**：锚点 txt 与两组历史参照逐字节 SHA-256 相同 + 指标 `max_abs_diff == 0` + 代码/参考文件 pin SHA-256 前后不变 + 盲测 41 文件/封存清单/密封 GT zip 容器哈希前后不变（脚本**只哈希密封 GT zip 容器文件字节、绝不打开 zip、绝不读 `blind_gt_seal_manifest.json` 里的 GT 条目哈希**，并断言 `train_blind_input` 无 `gt.txt`/`gt` 目录）。任何一项失败则不写 `selection.json` 并以非零码退出。
+  6. `selection.json` 无过门时 `selected_tag` 写 Python `None`（序列化即 JSON `null`）；脚本 stdout 最后一行用 `print("\n".join(md), flush=True)`（**不要用 `list.index("子串")` 匹配带后缀的元素**）；**写完 builder/runner 脚本一定记得末尾有 `if __name__ == "__main__": ...` 入口调用**（本会话有个 builder 漏写入口导致退出码 0 但没生成预注册，排查浪费了时间）。
+  7. 提交前先在最终未改动树上跑完整 `venv\Scripts\python.exe -m pytest tests/`，提交后不再改文件；`git add` 只用显式路径并核对 `git diff --cached --name-only`。
+- **CodaBench 网络访问实测坑**：
+  - 用 Python `urllib.request.urlopen("https://www.codabench.org/api/...")` 时**绝对不要加自定义 `User-Agent` 或 `Accept` 头**——加了会被服务器 302 重定向导致 `urllib.error.HTTPError: HTTP Error 302: Found`！不带自定义头直接 `urlopen(url)` 正常，或 `curl.exe -sL --max-time 60` 正常。
+  - 偶发 TLS 握手重置（`curl rc=35`）或超时（`rc=28`）：写 3 次指数退避重试，并且**已落盘的合法 JSON 直接复用**（幂等续写），不要每次从头重下。
+  - 下载 `motchallenge.net` 的 Range 小分段请求实测容易超时，下载大文件直接用完整文件 `curl -C -` 断点续传更稳。
+- **Windows / PowerShell / 补丁编码与长度坑（极重要）**：
+  - **单条 PowerShell 命令超过约 32,000 字符会被 Windows 拒绝执行**：报 `CreateProcess ... (os error 206) 文件名或扩展名太长`，整条命令完全不执行。大文件用 **`apply_patch`**（不受 32K 限制，且直接写 UTF-8 中文）或者拆成多段 <20K 写到 G: 再用 Python 拼接；`apply_patch` 的 Add 块**每一行（包括空行）都必须带 `+`**。
+  - **PowerShell 管道给 Python 传中文会乱码**：`@'...'@ | python -X utf8 -` 会把 GBK 字节交给 UTF-8 解码导致 `G:\基准测试` 变成乱码！**永远写 UTF-8 `.py` 文件到磁盘再执行 `python -X utf8 file.py`**（哈希核验优先用原生 PowerShell `Get-FileHash`）。
+  - 写 UTF-8 无 BOM 文件用 `[System.IO.File]::WriteAllText($p, $txt, [System.Text.UTF8Encoding]::new($false))`；**PowerShell 单引号字符串不支持 `\'` 转义**（会直接截断字符串报语法错）；单引号字符串也不解析 `` `n ``。
+- **文档与测试纪律**：
+  - Markdown GFM 表格：单元格 inline code 里也不能放未转义 `|`（会被拆列）。提交前跑 `venv\Scripts\python.exe tools\check_markdown_fences.py <改动md>` + 表格列数一致性检查 + `git diff --check`（留意 EOF 不要多出空白行）。
+  - 内容向改动必须更新对应 `docs/*.md`（版本/范围/状态头：`开发中（分支 codex/mot-v2-tracker，未合入 main；全套件实测 N passed, 2 skipped）` + 目标背景 + 架构 + 契约表 + 维护指南），同步 `PROJECT_BIBLE.md`（§11.2 加行、§16.1 索引、§11.3 新债），更新本 handoff 顶部交接块。**状态头回改义务**：将来若通过 PR 合入 main，必须把状态头改为 `已合入 main（PR #N → 短 sha）`。
+  - import 副作用守护一律用 `tests/_runtime_checks.py` 的 `assert_import_clean` 在子进程断言（不要在进程内断言 `sys.modules` 无 torch/cv2）。
+- **子代理委派经验（供参考）**：用户级 AGENTS.md 允许并要求合理委派（模型统一 `kimi-for-coding`、high/max，禁 low）。本会话中 TrackTrack 调研型 `explorer` 成功返回了有用线索（但其对 `associate` 阈值循环和 TAI 细节的部分描述经主会话读源码核实有出入，**子代理结论必须抽查源码**）；实现型 `worker` 曾长时间（>14 分钟）推理空转不写盘，主会话关闭后直接自己实现很快完成。建议若委派 `worker`，任务边界切小并要求先落盘代码再跑测试，超过 ~8 分钟无磁盘产出就由主会话接管，不要死等。
+- **产品 P3 与双实现现状**：`ai/tracker.py`、`ai/tracker_backend.py`、`rust/omintrack`、产品 golden 在本会话**零改动**，P3 从未触发。注意沙箱 `ScaleDampedKalman` 默认 `scale_q_unit_fix=False` 的 legacy `Q[2:4]` 量纲 bug **严禁带进产品**；未来若官方盲测成绩与预注册确立胜出门并经用户确认要做产品双实现落地，必须另读 `docs/rust-tracker-core.md` §3 契约并重新明确 Track B 系统级与产品 P3 的衔接标准（因为 Track B 含离线后处理和 SAM2/训练权重，不能直接把“离线后处理系统”直接塞进纯在线 `DetectionTracker` 默认路径！）。
+
+---
+
+# 第七次交接（2026-12-24 历史记录：赛道 A 末段总快照与本会话内 A/B-算法续作过程；最新总交接见上方第八次交接）
 
 > **交接时间与定位**：2026-12-24 深夜（分支 `codex/mot-v2-tracker`）。用户要求停下当前执行、整理任务级最终目标与全部已完成成果交给下一个 Agent 继续。**当前没有任何后台实验在跑**（已核实实验 Python 进程为 0），也没有正在等待收割的后台任务。
 > **使用方式**：下一 Agent 先读本节（自包含），再按顺序读 `AGENTS.md`、`PROJECT_BIBLE.md` §16/§17、以及 DanceTrack 专项契约 `docs/dancetrack-train-dev-blind-protocol.md`（1.2.0）。下文第六、五、四次交接及更早快照仅作历史细节参考，冲突一律以本节和专项文档 1.2.0 为准。
-
-## TOP-最新：赛道 B 系统级冲榜进行中（2026-12-25 二更：B0 已提交、B2 初筛与 L1/L3 模块完成，等用户 Q4 下载审批与 CodaBench 审核）
-
-> **最新定位**：用户已明确最终目标是**官方主流测试集刷榜与撰写 SOTA 论文**，并批准转向**赛道 B（系统级路线）**。赛道 A tracker-only 的 5 轮 dev 预注册全负已归档，不再追加赛道 A 局部开关网格。本块覆盖下文所有“待选 A/B”或旧 Track B 进度描述。
-
-- **分支与提交**（`codex/mot-v2-tracker`，未 push）：
-  - `3412448`（Option A 记录）、`906b8f0`（B-算法开关与双 dev 消融）。
-  - `28f29f0` `docs(benchmark): 建立赛道 B 系统级冲榜协议并核实官方渠道`（协议 1.0.0、`tracking-quality-benchmark.md` 0.2.7、BIBLE、handoff）。
-  - 随后的 Track B 模块与 B2 结果提交（`system_tracker.py`、`offline_link.py`、`mot_v2_reid.py`、对应 3 个测试文件、协议 **1.1.0**、BIBLE 与 handoff；短 sha 由本次会话回复告知用户）。
-- **全套件最新实测**：**`2281 passed, 2 skipped`**（`venv\Scripts\python.exe -m pytest tests/`）。`ai/`、`rust/`、`consensus_tracker.py` 默认行为零改动，P3 产品落地未触发。
-- **必读契约文档**：`docs/mot-trackb-system-sota-protocol.md`（**1.1.0**，§6 记录本轮全部实现契约、机制发现、B2 完整数据表与哈希）。B0 证据快照 SHA-256 `A945D4DC5896238838F8C08D0E23721EDE11C3D46421427EE2B0FBF6E2A4E1E4`。
-
-### 已完成的本轮成果（零外部下载、零官方上传）
-
-1. **两个官方 test 集图像已在本地零下载就绪**：
-   - MOT17 test：7 个测试序列（`01,03,06,07,08,12,14`）共 **5,919 帧**图像在 `G:\基准测试\MOTChallenge\MOT17\test`（私有推理只跑 7 个 `-FRCNN` 目录即可）。
-   - DanceTrack test：从本地 `DanceTrack.tar.gz` 白名单物化到 `G:\基准测试\DanceTrack\test_input`（35 序列 38,551 帧，逐序列核对 `seqLength` 全等，**0 `gt.txt`、0 `gt` 目录**，manifest SHA-256 `B586F1CD919F3B4F100824F1C72D3C74442FFDB1D0EA79CC262F08013091DD15`）；35 个 test 序列名清单已写入协议 §6.1。
-   - MOT20 test：图像本地缺失（需批准下载 D1 官方整包 5.03 GB）。
-2. **三个 clean-room 模块已入库并全测通过**：
-   - L2 在线核心 `benchmark/mot_v2_proto/system_tracker.py`（`SystemMotTracker`：慢 EMA 无年龄衰减外观、`no_app_on_low=False` 默认、`extra_dets` 差集候选池接口、秒级 `buffer_seconds`、`max_output_misses` 预测框可见性门；12 项单测）。
-   - L3 离线后处理 `benchmark/mot_v2_proto/offline_link.py`（`link_tracklets` 全局时间有向无环二分图匹配 + `interpolate_gaps` 线性插值；6 项单测；**参数尚未调过**，未来调参只在允许 dev 写新预注册）。
-   - L1 ReID 训练与重嵌入 `benchmark/mot_v2_reid.py`（纯 `venv` 现有 `torch`/`torchvision`；固定轮次只写 `last.pt` 严禁 `best.pt`、绝不自动下载预训练权重；重嵌入到新目录保持 `xyxy/conf/p3/gmc` 逐元素不变；4 项单测含 CPU 端到端 smoke）。
-3. **重要机制根因发现（可作论文动机/分析素材）**：旧 `_ProtoBank.similarity_vec` 把匹配相似度乘 `age_decay^age`（`0.995^60≈0.7397`），导致丢失 60 帧的 Lost 轨即使余弦相似度 0.90，其外观距离也从 0.10 膨胀到 0.334（凭空 +0.234 代价），而 Active 轨不受此罚——旧原型 Lost 找回被外观年龄惩罚系统性拖累。
-4. **B2 自研在线核心双 dev 预注册初筛结果（0/16，`selected_tag=null`）**：
-   - 预注册 `specs/track_b_b2_sys_core_dev_prereg.json`（SHA-256 `E6014462A00957C19BBB55FF2777B56DF7B395D21CB4EE429ECA9B49DFAD339A`）；运行目录 `G:\基准测试\_mot_v2_runs\track_b_b2_sys_core_dev\`（退出码 0，223.7s；真实 `cm_qfix_z1` 锚点 110 对 txt 与两组历史参照逐字节一致、指标差 0.0）。
-   - 最好格 `l1_w00_n0_m3`（全列慢 EMA + 固定权重 + `l3`）取得 D 折胜 4/5、D 等权 HOTA +0.438、D IDF1 **48.829**（距 `tt_mot_fixed` 仅 **−0.164**）、Frag 3057（<3142），但因 D IDSW 1579（>1520）与 M mean HOTA −0.357 / minA2 −0.669 未过 8 硬门，故 `selection.json` 为 `"selected_tag": null`（SHA-256 `B19E45E371F733334129FE3E5B42832917D092512D13DEE2889AC64C03D5AE19`）。严禁拿它跑盲测或已暴露集。
-   - 结论：在旧 `yolo26s` + `OSNet-x0.25` 特征下纯在线关联已到瓶颈；下一步必须推进 **L1 自训强 ReID/检测器 + SAM2 掩码传播记忆**。
-
-### 红线复核（最近一次原生 PowerShell 复核）
-
-- `blind_reserved` 20 序列连图像也 100% 未动：`train_blind_input` 目录 `LastWriteTime` 仍为 `2026-12-24 21:35:38`，`gt.txt` 数为 0；密封 GT zip 哈希 `A214D172...96A`、盲测缓存封存清单哈希 `12DBC12A...50A14` 均未变。
-- 未下载任何外部数据集或模型权重；`venv` 未安装/升级任何包（`ultralytics 8.4.148` 未变）；未向 CodaBench 做任何上传。
-
-### 当前等待用户的两项外部输入（本地代码准备可继续并行）
-
-1. **Q4 下载审批（协议 §5.2 完整清单）**：
-   - **建议最小高价值起步包**（合计约 0.5～0.8 GB）：`D2` SAM2.1 Hiera Small（精确 `184,416,285` B = 184.4 MB，Apache-2.0）+ `D4` G 盘独立 SAM2 环境 PyPI 包（估 50～250 MB，**不动 E: `venv`**）+ `D6` `torchvision` ResNet50 ImageNet 预训练权重（约 97.8 MB，BSD-3-Clause，供本地 train GT 训练 ReID）。
-   - **推荐一并批准加强检测器底座**：`D5` 更大 YOLO26 预训练权重（Ultralytics AGPL-3.0 研究用：`yolo26m.pt` 44.3 MB、`yolo26l.pt` 53.2 MB、`yolo26x.pt` 118.7 MB 任选/组合）和 **`D1` MOT20 官方整包 `MOT20.zip`**（精确 `5,028,926,248` B = 5.03 GB，`https://motchallenge.net/data/MOT20.zip` 已实测 HTTP 200，支持断点续传；下完只抽 `MOT20/test/**` 图像到独立 test 目录，不覆盖原有 `MOT20\train`）。D3 SAM2 Base+（323.6 MB，Apache-2.0）可选。
-2. **CodaBench 账号注册（用户本人在浏览器操作，不要给代理密码）**：
-   - 登录 `https://www.codabench.org` 后分别注册竞赛 **`10049`（MOT17）**、**`10050`（MOT20）**（两者 `registration_auto_approve=False`，需组织者人工审核，越早申请越好）和 **`14885`（DanceTrack）**（即时自动通过）。
-   - 审核通过后，把各竞赛的 starting kit / 规则文件下载到本地 G: 盘并把路径告知代理（代理只读核对 zip 文件名清单、seqmap 与评测设置，不读任何 test GT）。
-
----
-
-
-## 0. 本会话最终交接快照（2026-12-25：用户授权链 A → B-算法已完整跑完，均未过门；盲测 100% 零暴露，停住等用户拍板下一步）
-
-> **使用优先级**：本 `## 0` 是 2026-12-25 新会话的最终状态快照，**覆盖下方第七次交接 §5“用户尚未在 A/B 之间做选择”的旧状态**。下文其余资产路径、盲测哈希、TrackEval 口径、TrackTrack `dataset` 规则依然有效。
-
-### 0.1 用户指令执行闭环与 Git 状态
-
-- **用户开局拍板**：`先 A，若 0 过门自动转 B-算法`。该授权链已**完整执行并到达终点**：A 为 0/7 过门 → 自动进入 B-算法 → B-算法也为 **0/12 过门**，按预注册 `STOP_NO_AUTO_MORE_DEV_GRID_REPORT_TO_USER` **已停止自动追加任何 dev 网格**。当前没有任何后台实验或下载进程在跑。
-- **分支**：`codex/mot-v2-tracker`（未 push）。本会话内提交：
-  - `3412448` `docs(benchmark): 记录选项 A 双 dev 结构消融 0/7 负结果`（协议 1.3.0、BIBLE、handoff，当时模型代码零改动）。
-  - 随后的 B-算法提交（含 `consensus_tracker.py` 结构开关、`tests/test_mot_v2_struct_isolation.py`、协议 1.4.0、设计 0.6.0、BIBLE 与 handoff；短 sha 由本次会话最终回复告知用户，不在提交内容内自引用自身哈希）。
-- **全套件最终实测**：`venv\Scripts\python.exe -m pytest tests/` 为 **`2259 passed, 2 skipped`**（提交前在最终树上再次跑通验证）。
-- **用户未跟踪文件**：`.mavis/`、各 `.pt` 权重、`benchmark/results/cutover/20261208_visioncore_perf_repeat*.json` 全部原样未动、未 `git add`。
-
-### 0.2 盲测封存与红线复核（最终独立 PowerShell 复核全部通过）
-
-- `blind_reserved` 20 序列（名单见 §4.1）**至今 100% 零跟踪、零 TrackEval、零 GT 读取、零明文 GT 落盘**。
-- 密封盲测 GT zip SHA-256 仍为 `A214D172AC724BD54F65EAE8539EE9C8F5AFE0E229206E389B665A5CAC7DD96A`；盲测缓存封存清单 SHA-256 仍为 `12DBC12A565FBBA0BCD4ADA7E04EAD725F6CFDB9AC251A648F9EB90266050A14`；41 个盲测缓存文件逐一 SHA-256 核验 **0 不一致**、目录文件数恰为 41；`train_blind_input` 下 `gt.txt` 数 = **0**。
-- 已暴露集合（MOT17 `half_val`、MOT20 train、旧 DanceTrack `val`）全程**未被触碰**。TrackTrack 外部基线全程**只读复用历史落盘指标**未重跑。
-
-### 0.3 选项 A 结果（已提交 `3412448`，详情见专项协议 1.3.0 §8）
-
-- 模型代码零改动，底参 `cm_qfix_z1` 固定、`second_iou_min=0.5` 写死，8 格 `low_conf_mode × min_track_len × strict_new_removal` 双 dev 网格。
-- 预注册 `specs/dual_dev_struct_twostage_newlife_prereg.json`（SHA-256 `99C22F49663B1A4BBA8EF0BA62076DC8B080A7588C8ECE06079376874B01F501`）；运行目录 `dual_dev_struct_twostage_newlife`（退出码 0，141.9s；双锚点 110 txt 逐字节一致、指标差 0.0；`selection.json` SHA-256 `DA348B5BF4B40E3B3AFBB28151DF4CC5D5269489E9E422DBDBF88A035616A146`，`selected_tag=null`，0/7 过门）。
-- 结论：`two_stage` 降 Frag/IDSW 但大伤 AssA/IDF1/HOTA（Pass A 仍 Lost 混池抢高分、Pass B 排除 `misses>0`）；`strict_new_removal=False` 因未成熟轨不受 `track_buffer` 过期约束，跨帧苏醒抢配使双域 IDSW 反升（M 805→906、701→825）。
-
-### 0.4 B-算法实现与结果（详情见设计 0.6.0 §14、协议 1.4.0 §9）
-
-- **沙箱改动（全部默认关闭逐位等价，`ai/`、`rust/`、golden 零改动）**：`consensus_tracker.py` 新增 `mature_pool_mode`（`"inherit"`/`"active_first"`/`"active_first_low_app"`）、`confirm_mode`（`"inherit"`/`"windowed"`，`tentative_max_misses`/`tentative_window`）、`tentative_low_match`（`False`/`True`），`_build_cost`/`_match_pool` 新增默认 `None` 的 `no_app_on_low_override`。新增 `tests/test_mot_v2_struct_isolation.py` 10 项；默认路径在 200 组随机 legacy 配置 **12,000 帧**跨模块对拍 `np.array_equal` 零位差；12 格非退化单测证明无空操作重复配置。
-- **pin 哈希**：`consensus_tracker.py` = `CB41625500843AE327A47670A4B1E58B0637C6C0573CF03433348CC031F498BC`；`tests/test_mot_v2_struct_isolation.py` = `1DC7CA5AA464B766F0DE1CCD7AF8983E21DC41B674E8B4F4B2A901DF75C4CB1C`。
-- **预注册与产物**：预注册 `specs/dual_dev_b_algo_struct_prereg.json`（UTC `2026-12-25T04:03:27Z`，SHA-256 `9C1F3851CB204E327AD75F2D8CF6A7AEF8A19A86D0347BC4111DA4F71C9D42FF`）；运行目录 `G:\基准测试\_mot_v2_runs\dual_dev_b_algo_struct\`（退出码 0，222.9s；四束历史参照 **220 次 txt SHA-256** 全同、指标差 0.0）。产物 SHA-256：`selection.json` `F5C447E93D79CA196839CDBE52243206E35B1F3A657132759A7BB5FB91A74850`、`ranking.json` `138E09BC1B3A9758620EC5D89441D44B2CAC7A8E38CE23D5DC042B0E35C116A1`、`metrics_d.json` `8D39ED6299AAACB83CA751E765CE95918EE0BA2B01590C03B9BA6AAD08752AA9`、`integrity_report.json` `25779F37299308D98005F8F5C98F188737EF1876B0DCAF8DA7D12C55FB755D43`、`b_algo_report.md` `8B45D096D81A49C4FAB51C1547F40540B43C176DD315C0AD8AE1363865E74682`。
-- **结果**：锚点 `cm_qfix_z1`（`l2`）D HOTA 47.018 / 等权 44.1375 / IDF1 47.376 / IDSW 1520 / Frag 3142，M mean 53.1102 / minA2 51.754 / IDSW 805。12 个候选（均 `min_track_len=3`）对锚点跨域 8 硬门 **0/12 通过，`selected_tag=null`**。最好的 `p2_c1_t0` D 等权 +0.368、IDF1 47.906（对 `tt_mot_fixed` IDF1 差距缩到 −1.087），但 D IDSW 1556、Frag 3369、折胜 2/5、M mean 52.729（−0.381）未过 5 门。
-- **跨轮机制大结论**：
-  1. 纯 Active/Lost 分池（`active_first`）在 `no_app_on_low=True`（低分纯几何）下让 Active 先按几何抢走部分 Lost 找回框，M mean HOTA 均值掉 0.30——**问题根子不是“Lost 与 Active 同池”，而是“低分列没有身份外观”**。这与 TrackTrack 源码保持 `Tracked ∪ Lost` 单池且高低分全列保留 `0.5*cos_dist`（慢 EMA `alpha=0.95`）的结构事实一致。
-  2. 在现有 `_ProtoBank` 快 EMA（学习率 ~0.18/帧）与 `age_decay` 下单独给 Lost 低分开外观（`active_first_low_app`）提高了“敢配率”（IDF1 升），但身份纯度不够，IDSW 与 Frag 大涨。
-  3. 新生确认从宽（无界 `strict_new_removal=False`、有界 `windowed` 或 `tentative_low_match`）全部不能净救 HOTA 且多推高 IDSW——TrackTrack 式严格 `New` 确认（只配高分、首 miss 即删、`min_len` 在线确认）被反复验证是优势。
-
-### 0.5 当前停住的人工决策点（用户尚未选择，下一 Agent 不得擅自开跑任何新实验）
-
-用户指令链已执行完并停在预注册停止线上。请向用户汇报本轮结果并请用户从以下方向中明确选择（或给出用户自己的新方向），**未经用户明确拍板不得启动任何新实验、盲测或官方上传**：
-
-- **方向 1：继续赛道 A（纯在线同输入算法研究），但换底层机制假设而非继续局部开关网格**——五轮预注册在 `cm_qfix_z1`（`no_app_on_low=True` + 现有 `_ProtoBank`）上均未过门。若继续算法攻关，值得另立全新机制契约（例如统一高低分身份外观代价 + 慢 EMA 外观记忆/相似度重构、单池多线索代价结构 clean-room 重构等），同样默认关闭逐位等价、写新单测、全套件全绿后写新 `open('x')` 双 dev 预注册，硬门不放宽。需提醒用户：继续在同一 `train_dev` + `half_dev` 上迭代会累积选参偏差，盲测 20 条的稀缺性更需珍惜。
-- **方向 2：转向赛道 B（系统级完全体冲榜）**——另立“系统完全体”预注册与独立报告口径（检测器权重/训练、`imgsz`/`conf` 与 TrackTrack 所需 `dets_95` 候选池来源、ReID 训练来源、离线 AFLink / `gb_interpolation` 后处理），目标 CodaBench `14885`（DanceTrack，公开榜首 90.50 HOTA）/ `10050`（MOT20，24h 间隔），与 tracker-only 赛道 A 分开报告；官方上传仍需用户届时明确授权，严禁拿服务器返回分数调参。在跑官方 test 前，本地算法验证仍只能使用允许的 dev 池。
-- **方向 3：暂停算法调参、整理工程与沙箱收敛**——例如整理当前分支文档与 PR（合 main 前把各文档状态头回改为“已合入 main（PR #N → 短 sha）”列入 PR 检查清单）、由用户在资源管理器删除 G 盘那 6 个共约 22.6 GiB 冗余垃圾目录等。
-- **绝对不变红线**：无论用户选哪个方向，**在未满足“候选 dev 过门冻结 + 全新独立一次性盲测预注册 `open('x')` + 用户明确同意”三条件前，任何人都不得触碰 `blind_reserved` 20 条的跟踪/TrackEval/GT**。严禁拿本轮 `p2_c1_t0`、`lin_l3_w05` 等未过门配置去盲测池或已暴露集“试跑”。
-
----
 
 ## 1. 五分钟环境快照（已核实）
 

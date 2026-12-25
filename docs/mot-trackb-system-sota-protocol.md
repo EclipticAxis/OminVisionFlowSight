@@ -1,8 +1,8 @@
 # 赛道 B 系统级 SOTA 冲榜协议与官方渠道契约（MOT17 / MOT20 / DanceTrack）
 
-> **版本**：1.1.0（2026-12-25）
+> **版本**：1.1.1（2026-12-25）
 > **范围**：赛道 B（系统级完全体冲榜）的目标与口径分离契约、官方 test 渠道与两档目标水位、训练与下载/上传纪律，以及首轮工程实现记录（§6）：DanceTrack test 图像本地零下载物化、自研在线核心 `benchmark/mot_v2_proto/system_tracker.py` 与 B2 双 dev 预注册初筛（0/16，`selected_tag=null`）、离线后处理 `benchmark/mot_v2_proto/offline_link.py`、clean-room ReID 训练与重嵌入模块 `benchmark/mot_v2_reid.py`（全部 clean-room，`ai/`、`rust/`、golden 零改动）。
-> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2281 passed, 2 skipped**；P3 产品落地**仍未触发**，20 条 `blind_reserved` 连图像也 100% 封存未动。B0 协议已提交 `28f29f0`；B2 在线核心初筛 `selected_tag=null`（0/16）如实归档，后续强 L1 ReID/检测训练与 SAM2 掩码记忆验证需按 §5.2 获得用户 Q4 下载审批与 CodaBench 账号审核后推进；本轮未下载任何外部数据集/权重、未上传官方服务器）。
+> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2281 passed, 2 skipped**；P3 产品落地**仍未触发**，20 条 `blind_reserved` 连图像也 100% 封存未动。B0 协议已提交 `28f29f0`，在线/离线/ReID 模块与 B2 初筛已提交 `2c47073`；B2 在线核心初筛 `selected_tag=null`（0/16）如实归档。**截至本交接落盘，用户尚未批准任何外部下载（D1–D6 均未批）**，下一棒开局须先取得 Q4 下载审批再下载；三个 CodaBench 竞赛 `starting_kit=None`（页面本无 starting kit 下载按钮，见 §7），未做任何官方上传）。
 
 ---
 
@@ -346,3 +346,17 @@ CodaBench 公开页混合了在线/离线、不同检测器、不同训练数据
   - `tests/test_mot_v2_system_tracker.py`：`2014FDAF37B2B05F56E02BE53AC4FE37BBAEAEB7A84C3123E1C8DA3D94A10957`
   - `tests/test_mot_v2_offline_link.py`：`F7E1960827AFE6FDBA3ADE6F5BADF8237BA76412A9B2F5D059F619CCD8F8E2EA`
   - `tests/test_mot_v2_reid.py`：`1220F1C9FBACCFA3E2C4048BA38CB2AF55426B198E5F2D70AD47F5FCB2F50BD4`
+
+---
+
+## 7. 交接前补遗（1.1.1，2026-12-25：用户截图与 CodaBench `terms`/`starting_kit` 核验）
+
+1. **没有 starting kit 下载按钮是正常的（不要再找）**：实测三个竞赛 phase API 中 `starting_kit` 字段**全部为 `None`**（`10049`、`10050`、`14885` 均只有一个 phase）。官方格式与许可规范就在网页 **`开始使用 → 参与`** 和 **`开始使用 → 术语`** 两个子标签页（以及 `阶段` 标签页），英文原文已保存在 `G:\基准测试\_mot_v2_runs\reference_papers_sota_tables\codabench_pages_text.json` 和 `evaluated_seqnames_from_public_submissions.json`。
+2. **许可条款原文（API `terms` 字段核实）**：MOT17 `10049` 与 MOT20 `10050` 均为 **CC BY-NC-SA 3.0**（署名-非商业性使用-相同方式共享 3.0，`https://creativecommons.org/licenses/by-nc-sa/3.0/deed.en`，组织者 `codabench@motchallenge.net`）；DanceTrack `14885` 为非商业研究专用、代码 MIT、每日最多 3 次、结果须为自有方法且禁用 test GT、联系人 Jinkun Cao（`jinkuncao@gmail.com`，标题含 `[DanceTrack]`）。
+3. **用户三张页面截图（2026-12-25 13:53–13:55）核验出的界面细节**：
+   - MOT17 `10049` 页头显示“当前阶段结束：永远不会”；`参与` 页示例列出 42 个 `.txt` 文件（`MOT17-01..14` 各三种后缀，但 test 只有 `01,03,06,07,08,12,14` 七个编号）。
+   - **MOT20 `10050` 截图页头绿字显示“当前活跃阶段：无”**（中文 UI 与 API phase `16383` `status="Current"` 表面不一致；但公开榜在 2026-12-22 仍有新提交入榜，可能为本地化显示问题）。**下一棒在计划 MOT20 上传前必须先让用户在已登录浏览器 `我的投稿` 标签页确认上传入口可用**。
+   - 截图顶部平台横幅提示“默认队列负载过重，意味着提交会显示在‘已提交’状态等待处理，**请不要取消您的投稿**”——排队期间严禁取消重传。
+4. **核验真实 zip 文件清单的路径**：匿名访问 `public_data` 详情（403）、`/api/submissions/{id}/`（404）和 `detailed_result` MinIO 直链（`AccessDenied`）均已实测受限——**不要绕过鉴权或反复重试匿名直链**。按官方 FAQ“下载现有提交并对比存档”，请用户在其**已登录浏览器**的 `结果` 标签页下载一条开放下载的公开提交 zip 到 G: 盘供只读核对文件名列表；TrackTrack 官方打包脚本 `tt_src/gen_test_file.py`（7 个 FRCNN 复制三后缀 + 非测试编号 dummy 文件）是本地已核实的官方提交参照。
+5. **Q4 下载审批状态**：本交接落盘时**用户尚未批准 §5.2 中 D1–D6 任何下载**（用户最后一条消息仅指出找不到 starting kit 并要求交接）。下一棒**未经用户明确回复批准不得下载任何数据集或模型权重**。
+6. **SAM2 权重格式区分（防下一棒踩坑）**：HuggingFace `facebook/sam2.1-hiera-small` 同时提供 `sam2.1_hiera_small.pt`（Meta 原生代码格式，配 `.yaml`）和 `model.safetensors`+`config.json`（HuggingFace `transformers` 的 `Sam2VideoModel` 格式）。用哪套代码就下哪种格式；若用 `transformers` 路线，下载前先用 HEAD/HF API 实测 `model.safetensors` 精确字节并纳入 Q4 用户确认。
