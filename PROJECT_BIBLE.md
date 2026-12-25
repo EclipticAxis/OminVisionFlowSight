@@ -1150,8 +1150,8 @@ if _is_mynew_model(path):
 | `ai/tracker_backend.py` | ✅ | **核心**：Rust/Python 双后端适配层 |
 | `rust/omintrack/src/tracker.rs` | ✅ | **核心**：Rust 跟踪核心（等价契约见 [rust-tracker-core](docs/rust-tracker-core.md)） |
 | `docs/mot-v2-tracker-design.md` | 推荐 | MotCore-V2 重构计划、缓存/评测/原型字段契约与官方强基线实测审计（开发中） |
-| `docs/dancetrack-train-dev-blind-protocol.md` | **必读（涉及新 dev/盲测前）** | DanceTrack `train` 20 dev / 20 `blind_reserved` 隔离切分、盲测 GT 密封与缓存预封存哈希证据链、dev 首轮面板与提名门、CodaBench `14885` 官方渠道与榜单口径契约（1.0.0） |
-| `docs/mot-v2-tracker-handoff.md` | 按需 | MotCore-V2 会话交接快照（已完成工作、外部沙箱/缓存路径、官方基线分数、待办命令与踩坑记录） |
+| `docs/dancetrack-train-dev-blind-protocol.md` | **必读（涉及新 dev/盲测前）** | DanceTrack `train` 20 dev / 20 `blind_reserved` 隔离切分、盲测 GT 密封与缓存预封存哈希证据链、首轮 dev 面板、`train_dev` 2⁴ 因子、双 dev 低分融合×确认严格度三轮结果及 CodaBench `14885` 官方渠道口径契约（**1.2.0**） |
+| `docs/mot-v2-tracker-handoff.md` | **必读（新会话接手先读顶部）** | MotCore-V2 会话交接快照；**顶部第七次交接**为交给下一个 Agent 的自包含总快照（最终目标与赛道定义、已完成工作、盲测/ dev 资产地图与哈希、当前停住的人工决策点 A/B、预注册 SOP 与踩坑速查） |
 | `benchmark/mot_v2_types.py` | 按需 | MotCore-V2 共享类型契约（纯 stdlib+numpy：DetFrame/SeqMeta/SequenceInput 与 GMC 方向） |
 | `benchmark/mot_v2_cache.py` | 按需 | 检测/OSNet/P3/GMC 缓存原子写入与校验加载（顶层无 torch/cv2，供外部隔离环境复用） |
 | `benchmark/mot_v2_eval.py` | 按需 | 连续因果序列评测、half-split GT 物化、TrackEval COMBINED 汇总（不修改原始 GT） |

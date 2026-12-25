@@ -1,4 +1,145 @@
-# 最新有效交接（2026-12-24 第六次交接：DanceTrack `train` 隔离 dev / 盲测阵地与首轮 dev 读出，最高优先级，先读这一节）
+# 最新有效交接（第七次交接：交给下一个 Agent 的总交接快照，最高优先级，先读这一节）
+
+> **交接时间与定位**：2026-12-24 深夜（分支 `codex/mot-v2-tracker`）。用户要求停下当前执行、整理任务级最终目标与全部已完成成果交给下一个 Agent 继续。**当前没有任何后台实验在跑**（已核实实验 Python 进程为 0），也没有正在等待收割的后台任务。
+> **使用方式**：下一 Agent 先读本节（自包含），再按顺序读 `AGENTS.md`、`PROJECT_BIBLE.md` §16/§17、以及 DanceTrack 专项契约 `docs/dancetrack-train-dev-blind-protocol.md`（1.2.0）。下文第六、五、四次交接及更早快照仅作历史细节参考，冲突一律以本节和专项文档 1.2.0 为准。
+
+## 1. 五分钟环境快照（已核实）
+
+- **仓库与工作目录**：`E:\Vision Bata`（Windows，PowerShell 7）。Python 环境固定用 `venv\Scripts\python.exe`（Python 3.11.16），不要升级 `ultralytics`（保持 `8.4.148`，外部新 tracker 只在仓库外沙箱跑）。硬件：RTX 5080 Laptop（16GB VRAM，torch `2.11.0+cu128` 可用）、Ryzen AI 9 HX 370（12 核 24 线程）、内存 33.4 GB。
+- **Git 状态**：分支 `codex/mot-v2-tracker`（`main` 停在 `e8cb5a1`）。交接提交前的最近 5 个本地提交（**均未 push**）：
+  - `82717b3` `feat(benchmark): 增加低分非对称外观开关并完成双 dev 联合消融`
+  - `3dce585` `test(benchmark): 补充关联开关测试并记录 train_dev 全因子消融结果`
+  - `3ba8492` `docs(benchmark): 落地 DanceTrack train 隔离 dev 与盲测阵地契约`
+  - `ef9647d` `feat(benchmark): 增加尺度动力学开关并完成 half_dev 预注册消融`
+  - `2a9be35` `fix(benchmark): 勘误 TrackTrack 数据集分支解耦与 DanceTrack 基线误配`
+  - 交接文档本身还有一次 `docs` 提交（交接提交短 sha 在本次会话最终回复中告知用户，不在提交内容内自引用自身哈希）。
+- **测试基线**：标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2249 passed, 2 skipped**（约 50 秒，离线/无需数据集即可跑通）。
+- **用户未跟踪文件（严禁 `git add`、严禁删除、不要动）**：`.mavis/`、`models/yolov8m.pt`、`models/yolov8s.pt`、根目录 `yolo11n-obb.pt` / `yolo26n-cls.pt` / `yolo26n-depth.pt` / `yolo26n-obb.pt` / `yolo26n-pose.pt` / `yolo26n-seg.pt` / `yolo26n.pt` / `yolov8n.pt`、`benchmark/results/cutover/20261208_visioncore_perf_repeat*.json`。提交一律**显式路径 `git add`**。
+- **G 盘清理用户最新指示（覆盖下文旧“可删临时目录”字样）**：用户明确说**“不用清理 G 盘”**。因此 G: 盘上约 24 GB 下载临时冗余（`_downloads\ms_tar_segments` 等）**保持原样，下一 Agent 不要删除它们，也不要把它们当正式数据引用**；正式数据/缓存/密封资产见第 4 节。
+
+## 2. 任务级最终目标（长期目标与口径定义）
+
+总目标：**让 VisionBata 的追踪器在主流 MOT 测试集上达到全球第一（SOTA）**。为了避免“用错榜、混淆口径”，已在 `tracking-quality-benchmark.md`（0.2.6）和专项协议 §3.5 把目标拆成两条赛道与产品落地门：
+
+1. **赛道 A（当前算法攻关主线）：纯在线、同输入的 tracker-only SOTA**
+   - 定义：所有参与对比的 tracker 使用**完全相同的检测框、OSNet ReID、GMC** 输入；`dets_95=dets`；**不使用**离线 AFLink、高斯插值 `gb_interpolation` 等后处理；用 TrackEval `COMBINED` 报告 `HOTA`（主）与 `AssA / DetA / IDF1 / MOTA / IDSW / Frag`。
+   - 当前最强在线对标对象：**TrackTrack（CVPR 2025，官方开源代码在仓库外沙箱运行）**，且必须让它在正确数据集语义下运行（传 `dataset` 参数，见 §3）。在 DanceTrack 域，**主标尺是 `tt_mot_fixed`**（TrackTrack MOT 全局固定参数 `det_thr=0.6, init_thr=0.7, match_thr=0.7` 配合官方 `dataset="DanceTrack"` Dance 分支），`tt_dance` 官方 Dance 预设反而弱于它，只能作附加参照。
+2. **赛道 B：官方 test 榜第一（后续里程碑，须用户明确授权才可上传）**
+   - 已实测核实的官方在线渠道（2026-12-24 API 复核）：
+     - **MOT20**：CodaBench 竞赛 `10050`（`Testing Phase` 为 `Current`、`end=null`）。zip 根目录 `MOT20-01.txt`～`MOT20-08.txt` 八文件、每行 10 列；两次提交至少间隔 24 小时，禁止用服务器调参。
+     - **DanceTrack**：已迁至 CodaBench 竞赛 **`14885`**（官方 GitHub README `(03/2026)` 与 API 实测确认；`Test Phase` `status="Current"`、`end="2039-12-31"`）。规则：**每天最多 3 次提交、每人累计最多 100 次**；主榜按 **HOTA** 排序（列 `HOTA / DetA / AssA / MOTA / IDF1`）；非商业研究许可；禁用 test GT。**公开榜首当前为 `90.50` HOTA**（第 2 名 `89.40`），公开榜混合了大量离线/系统级方案（GitHub 手工 `LEADERBOARD.csv` 仅列 OC-SORT `55.7`）——**要冲这个公开总榜第一，必须走“检测器/ReID 训练 + 离线关联/后处理”的系统级路线，不能拿 tracker-only 数字去比**。提交 zip 内 `.txt` 平铺根目录还是放子文件夹，官方页面示意图与 Important 文字有冲突，正式打包前须再核对 starting kit。
+     - **MOT17**：**现行官方 test 提交渠道尚未独立核验**（旧 MOTChallenge 网站 2026-04-16 已转静态存档；不能由 MOT20/DanceTrack 外推）。
+   - 铁律：**任何官方服务器上传都必须先获得用户明确授权**；返回分数只能作最终验收记录，**严禁据此回头调参重刷**。
+3. **P3 产品落地门（进入产品双实现的前提，目前从未触发）**
+   - 研究原型只有满足项目在预注册里写死的盲测硬门（历史定义为在留出盲测集上 `HOTA / AssA / IDF1` 同时胜出强基线且 `IDSW` 更低，具体对手与数值以每次新预注册写死为准）才允许进入产品落地。
+   - 落地时必须把胜出机制 **clean-room 同步实现到 Python `ai/` 与 Rust `rust/omintrack`**，遵守 `docs/rust-tracker-core.md` §3 契约：不破坏既有默认 `DetectionTracker` 路径与既有 golden（新增专属开关/路径），改 Rust 后必须执行 `venv\Scripts\python.exe -m maturin develop --manifest-path rust\omintrack\Cargo.toml --release` 重建扩展、跑双端等价对拍与对应 golden 流程、全套件全绿并同步文档。
+   - **特别注意产品量纲**：产品 `ai/`、`rust/`、`visioncore/` 目前**完全不使用**沙箱的 `ScaleDampedKalman`（沙箱 `ScaleDampedKalman` 的 legacy 默认 `Q[2:4]` 有像素尺度赋给 log 尺寸的量纲 bug，仅为复现历史而保留默认关闭修复）。未来产品落地 clean-room 新实现**严禁把该 legacy 量纲 bug 带进产品**。
+
+## 3. 已完成工作与核心结论（全部已落盘、已提交、可复核）
+
+| 阶段 / 提交 | 完成内容 | 关键结果与沉淀结论 |
+|---|---|---|
+| 历史产品基线（main 基线） | 产品级 `ai/tracker.py` + `rust/omintrack`（UKF/MCUKF/Manifold UKF、AUTO、匈牙利、NSA-KF/OCM/HMIoU/ORU/OCR/TCM 等），双端等价 | 旧 UKF 默认参数在 MOT 公开检测下 HOTA ~39.6，显著落后现代在线跟踪器；关联层与生命周期是主瓶颈 |
+| V2 基建与外部沙箱（前序提交 `f38988c`/`d62bcb2` 等） | `benchmark/mot_v2_types.py`、`mot_v2_cache.py`、`mot_v2_eval.py`、`mot_v2_features.py`、`build_mot_v2_caches.py`、`run_mot_v2_ablation.py`、`run_mot_v2_official_grid.py`；外部官方开源仓库隔离在 `G:\基准测试\_external_trackers\` | 支持原子缓存（含 OSNet/P3/GMC）、`half_dev`/`half_val`/`full` TrackEval、外部子进程 runner 隔离与 `reuse` 只读复用。AGPL/Ultralytics 与外部官方仓库只在仓库外运行，仓库内全部 clean-room |
+| 共识关联方向早期发现（P1，见设计 §8.5） | `consensus_peel`（互为 `argmin` 共识剥离）vs 匈牙利对照 | 共识剥离在 MOT17 `half_dev` 相对同代价匈牙利有 `+1.85～+3.57` HOTA 与 IDSW 降 40%～70% 的正增量（但后续尚未整体超越正确配置的 TrackTrack）；TAI 外观豁免、盲目 `K=4` 多原型无增量 |
+| R2 选参与旧盲测（提交 `baa993f` 及之前） | MOT17 `half_dev` 1152 配置自标定五条件选参冻结 `h0.50_b0.65_l0.30_t0.38_m2_w0.35_a0.12`；旧盲测跑过 MOT17 `half_val`、MOT20 私有 `full`、DanceTrack `val` | 这三份本地旧 GT 及 MOT20 train **均已暴露一次**（见 §4 禁调参规则）。MOT20 test 官方渠道勘误为 CodaBench `10050`；MOT20 官方公开 `det.txt` 的 0/1 列经 `MOT20Labels.zip` SHA-256 证实为官方原生二值格式 |
+| TrackTrack runner 勘误（`2a9be35`） | 仓库外 `run_external_more.py` 解耦 `dataset` 与 legacy `data_path`，补 `dataset` 冲突防呆与审计字段；按独立预注册只重跑外部 `tt_mot_fixed`、我方只读复用 | **原 DanceTrack `+0.019` 险胜结论作废**：原 `tt_mot_fixed` 误传 `data_path="MOT17"` 关了官方 `track.py:92` 分支。修正后 `tt_mot_fixed` 在 DanceTrack val tracker-only 达 HOTA `48.718`（我方 `48.375` 七项全落后）。**今后跑 TrackTrack 一律传 `dataset`，不要用 `data_path` 传预设来源** |
+| 尺度动力学消融（`ef9647d`） | 沙箱 `ScaleDampedKalman` 4 个默认全关开关；查明 legacy `Q[2:4]` 量纲 bug；MOT17 `half_dev` 五条件 16 配置预注册消融 | 量纲修复使尺寸 `K` 从 `0.99988` 恢复到 `~0.54`、尺度速度能正常学习；修 Q 后与 `nonactive_scale_vel_zero` 有协同。但相对 `cm_qfix_z1`（=`cm_r2frozen`+量纲修复+非活跃清零）在 MOT17 五条件最高仅 +0.176 均值 HOTA，**0/15 过 `+0.20` 门，`selected_tag=null`** |
+| 隔离阵地（`3ba8492`） | DanceTrack `train` 40 序列切成 20 `dev` + 20 `blind_reserved`；GT 物理隔离与盲测缓存预封存；DanceTrack 官方 `14885` 渠道与榜首核验 | 预注册在未知完整序列 ID、未解析 GT 前写入。dev 20 条明文 GT 可调参（固定 5 折各 4 条）；盲测 20 条零明文 GT、GT 密封 zip、41 个缓存文件 SHA-256 预封存。详见专项文档 §3 |
+| `train_dev` 首轮固定面板（`3ba8492`） | 20 条 dev 跑固定 6 方（我方 2 个冻结配置 + 2 个正确 `dataset` 的 TrackTrack + BoT-SORT + ByteTrack） | `tt_mot_fixed` HOTA `48.792` 全场最强；唯一候选 `cm_qfix_z1` 对 `cm_r2frozen` COMBINED HOTA 仅 +0.060 且 **5 折只赢 2 折（9 胜 11 负，等权逐序列均值 −0.236）**，提名门未过 `blind_candidate=null`。**教训：COMBINED 微涨可由少数长序列拉动，必须卡折一致性** |
+| `train_dev` 2⁴ 全因子（`3dce585`） | `tai_active_only` × `tai_iou_thresh{0.38,0.55}` × 低分线性外观 × `w_angle{0,0.05}`（16 格） | **0/15 过门，`selected_tag=null`**。证伪：`tai_active_only`≈0（+0.001）、放宽 TAI 到 0.55（IDSW +57）。`w_angle=0.05` 主效应强正，与低分外观有正交互；最好 `ta0_t38_la1_w05` 等权 HOTA +0.521 但 IDSW +36 且折胜 3/5，未过门（细节与脚本退出码说明见专项文档 §6） |
+| 方向 1 双 dev 联合消融（`82717b3`） | `consensus_tracker.py` 新增默认 `"inherit"` 的 `low_app_fusion_mode`（`min_only` 低分 `min(c_base, d_app+penalty_low)`、`gated_min` 加 `d_angle<=0.5` 门）；同一 16 配置同时跑 `train_dev` 与 MOT17 `half_dev` 五条件 | **跨域晋升门 0/15 通过，`selected_tag=null`**，退出码 `0`，75 个锚点/次锚点 txt 逐字节复现。结论：① `min`/`gmin` 全部 8 门全挂（D 池 IDSW 均值翻倍到 2611/2242、M 池 IDSW 同涨）——**在 `consensus_peel` 互最近邻混池里下调部分边代价会翻转列 `argmin` 引起抢配连锁错位**；② `min_track_len=3` **跨域一致降低 IDSW**（M 总 IDSW 降 9~13%、D 也降）；③ 最佳 `lin_l3_w05`（`min_track_len=3, no_app_on_low=False, w_angle=0.05`）把 D 池对 `tt_mot_fixed` 的 HOTA 差距从 −1.774 缩到 **−1.046**、IDF1 差距从 −1.62 缩到 **−0.41**，但因 D 折胜仅 3/5、M mean HOTA −0.084、M minA2 −0.28 未过跨域门（完整数据见专项文档 §7） |
+
+补充一条已核实的代码机制（解释 `min_track_len=3` 为什么损失早期 HOTA）：`history_count` 是累计匹配次数，但默认 `strict_new_removal=True` 会在 `history_count < min_track_len` 且当帧未匹配时**立即删除轨迹**（`consensus_tracker.py` 生命周期收尾段，约 542–546 行）——所以 `min_track_len=3` 配合 `strict_new_removal=True` 实际等价于**要求连续 3 帧无漏检才能活过确认期**，遮挡一下就前功尽弃；而未成熟轨（`state="new"`）本来就不进入输出列表（第 8 步只输出 `state=="tracked"`）。
+
+## 4. 盲测、dev 与数据资产地图（含精确哈希与红线）
+
+### 4.1 绝对禁止触碰的盲测资产（当前 100% 零暴露，已于交接前全部复核）
+
+- **20 条盲测序列名单**（哈希排序 rank 20..39）：
+  `dancetrack0002, dancetrack0020, dancetrack0023, dancetrack0024, dancetrack0029, dancetrack0033, dancetrack0037, dancetrack0039, dancetrack0045, dancetrack0053, dancetrack0055, dancetrack0057, dancetrack0061, dancetrack0062, dancetrack0069, dancetrack0075, dancetrack0082, dancetrack0083, dancetrack0086, dancetrack0087`。
+- **盲测图像输入目录（零明文 GT）**：`G:\基准测试\DanceTrack\train_blind_input`（只含 `img1` 与 `seqinfo.ini`；已复核 `gt.txt` 文件数为 `0`，任何脚本严禁往里写 GT）。
+- **密封盲测 GT（严禁在盲测预注册前解压/读取/哈希比对内容）**：`G:\基准测试\_sealed_blind_gt\dancetrack_train_blind_gt.zip`
+  - SHA-256：`A214D172AC724BD54F65EAE8539EE9C8F5AFE0E229206E389B665A5CAC7DD96A`（与其 manifest 一致）。
+- **盲测特征缓存（已提前建好并封存，严禁重建或 `--overwrite`）**：`G:\基准测试\_mot_v2_cache\dancetrack\train_blind\yolo26s_i1280_c03`
+  - 封存清单：`G:\基准测试\_sealed_blind_gt\dancetrack_train_blind_cache_seal.json`（清单 SHA-256 `12DBC12A565FBBA0BCD4ADA7E04EAD725F6CFDB9AC251A648F9EB90266050A14`）。
+  - 已复核 41 个文件（20 `detections.npz` + 20 `gmc.npz` + `meta.json`）SHA-256 与封存清单全部一致。
+- **红线**：只有在 ① 候选配置在允许的 dev 上按预注册硬门通过并冻结；② 另写一份全新的**一次性盲测预注册**（pin 住候选完整参数、固定对手参数及 TrackTrack `dataset` 参数、盲测缓存封存清单与密封 GT 哈希、TrackEval 口径与判定规则）；③ **用户明确同意跑这次盲测**之后，才允许由专门盲测脚本对这 20 条运行跟踪与 TrackEval。评分后把该集合标记为已暴露，**绝不回头调参重刷**。目前三轮 dev 都没过门，**严禁拿任何已测 dev 配置去“试跑一下”这 20 条**。
+
+### 4.2 允许调参的 dev 池（本地可用于开发，但须遵守预注册纪律）
+
+- **DanceTrack `train_dev`（20 条，明文 GT 允许用于 dev）**：
+  - GT 根：`G:\基准测试\DanceTrack\train_dev`（含 `<seq>/gt/gt.txt`、`img1`、`seqinfo.ini`；TrackEval 传 `benchmark="DanceTrack", split="val"` 预设标签 + 显式 `SEQMAP_FILE` + `SKIP_SPLIT_FOL=True`，已多次验证）。
+  - 特征缓存：`G:\基准测试\_mot_v2_cache\dancetrack\train_dev\yolo26s_i1280_c03`（其 41 文件哈希记录于 `dancetrack_train_dev_cache_manifest.json`）。
+  - 5 折 CV（固定，勿改；详细名单见专项文档 §3.2）：
+    - `fold_0`: `dancetrack0016, dancetrack0051, dancetrack0068, dancetrack0074`
+    - `fold_1`: `dancetrack0001, dancetrack0008, dancetrack0012, dancetrack0096`
+    - `fold_2`: `dancetrack0049, dancetrack0066, dancetrack0072, dancetrack0080`
+    - `fold_3`: `dancetrack0006, dancetrack0015, dancetrack0098, dancetrack0099`
+    - `fold_4`: `dancetrack0027, dancetrack0032, dancetrack0044, dancetrack0052`
+  - 当前已被 dev 查看过指标的固定参照：`cm_r2frozen`、`cm_qfix_z1`（= 锚点 `ta0_t38_la0_w00` = `off_l2_w00`）、`ta0_t38_la1_w05`（=`lin_l2_w05`）、`lin_l3_w05`（未过门候选）等。
+- **MOT17 `half_dev`（前 50% 帧，允许调参）**：
+  - 五条件缓存（预裁半长 `H` 帧）：`G:\基准测试\_mot_v2_runs\score_calib_half_dev_exp\cache_A2\{orig,pow18,lin06,pow06}` 与 `cache_A1\orig`；对应已物化 GT：`...\score_calib_half_dev_exp\gt_half_dev`（7 条 `MOT17-{02,04,05,09,10,11,13}-FRCNN`）。跑半长缓存直接连续跑完 H 帧与全序列跑完再裁 `half_dev` 因果等价（已多次 SHA-256 验证）。
+- **禁止用于调参/试跑的已暴露集合（只能作历史确认证据，且没必要再跑）**：MOT17 `half_val`（后半段）、MOT20 train 全部 4 序列（`full` 与 `half_dev` 都禁调）、旧 DanceTrack `val` 25 序列（`G:\基准测试\DanceTrack\val`）。
+- **角色分配与切分证据**：`dancetrack_train_role_assignment.json`（SHA-256 `1D7F030A…51D12`）、角色预注册 `dancetrack_train_split_and_protocol_prereg.json`（SHA-256 `FC6AFB66…75AC6`）均在 `G:\基准测试\_mot_v2_runs\specs\`，交接前已用原生 `Get-FileHash` 复核未变。
+
+### 4.3 仓库外关键工具与许可证注意
+
+- **外部 TrackTrack runner（不进 git，换机要单独带上）**：`G:\基准测试\_external_trackers\runner\run_external_more.py`。
+  - 调用方式：`venv\Scripts\python.exe -X utf8 <runner> --adapter tracktrack_official --cache-dir <缓存目录> --seqs <逗号序列> --out-dir <新输出目录> --params-json '<JSON>' --app-source reid`。
+  - `--params-json` 里**传 `"dataset": "DanceTrack"`（或 `"MOT17"`/`"MOT20"`）**；不要传 `data_path`（除非要复现历史误配）。`dataset="DanceTrack"` 时不传 `post_max_aspect` 即默认关闭宽高比过滤（`None`），`data_path` 自动解析为 `"DanceTrack/val"`、`dance_scale_vel_zero=True`（`run_meta.json` 可审计）。
+  - 当前仓库测试 `tests/test_mot_v2_external_runner_semantics.py`（15 项）直接测试它的纯函数解析（无 G: 盘机器自动 skip runner 文件用例）。
+- 外部开源官方 tracker 仓库位于 `G:\基准测试\_external_trackers\`（ByteTrack / BoT-SORT / TrackTrack / OC-SORT），仅通过子进程运行；仓库代码为 MIT 自写 clean-room，严禁把外部 GPL/AGPL 代码或大型第三方代码复制进仓库。
+
+## 5. 当前停在的人工决策点（下一 Agent 先确认用户意图，不要擅自开跑）
+
+用户最后一条任务指令是“准备交接，交给下一个 Agent 继续完成”。在上一条助手回复中，助手给了两个后续方向供用户选择，**用户尚未在 A / B 之间做选择**（而是要求交接）。因此下一 Agent 开局应先向用户确认走哪条路（若用户已经在新会话明确指定，则按用户指令执行）：
+
+### 选项 A：最后一次结构型双 dev 实验（用户尚未拍板，若用户选 A 才执行）
+
+思路：不再调代价权重，改**高低分匹配阶段结构**与**未确认轨存活规则**。现有字段即可测（一般**无需改模型代码**，但跑前必读代码确认行为）：
+
+- 读代码再定 spec（重要，别凭聊天转述）：
+  - `consensus_tracker.py` 匹配主流程（约 488–530 行）：`low_conf_mode="mixed_penalty"`（当前默认/历史所有冻结配置都用它）把 `high_ids + low_ids` 放进一个池子；`low_conf_mode="two_stage"` 的 **Pass A** 用全部 `mature`（`history_count >= min_track_len`，**注意含 `lost` 轨**）匹配 `high_ids`（不加低分罚），**Pass B** 只在 `mature` 里挑**尚未匹配且 `tr.misses == 0`（上一帧未丢失）**的轨匹配 `low_ids`（无低分罚、`extra_iou_floor=second_iou_min`，`second_iou_min` 默认 `0.5`）——所以 `two_stage` 的 Pass B **不会覆盖 `misses > 0` 的 Long-Lost 轨**，不要把它当成全 Lost 二段匹配去宣传；若新设计 Lost 专池需要新代码，那要先写机制契约和单测再预注册。
+  - `strict_new_removal`（默认 `True`）：未成熟轨未匹配时 `True` 立即删除；`False` 则 `misses += 1` 保留在轨列表（`state` 仍非 `tracked`，**未成熟不输出**），有机会在后续帧累计命中达到 `min_track_len`。
+- 若只做无代码改动的组合：可预注册 `low_conf_mode ∈ {mixed_penalty, two_stage}` × `min_track_len ∈ {2,3}` × `strict_new_removal ∈ {True,False}` 的 8 格结构网格（底参唯一固定在预注册里写死，例如 `cm_qfix_z1` 或 `cm_qfix_z1 + w_angle=0.05`——**选定唯一底参写死，禁止跑完后再换底参挑好看的**；`second_iou_min` 若要测也只写死 1 个先验值进预注册，不做事后扫描）。
+- 运行范围：**仅限** `train_dev`（20 dev）与 MOT17 `half_dev` 五条件（预裁缓存 + `gt_half_dev`），跨域硬门可沿用“D 等权 HOTA ≥+0.30、≥4/5 折胜、D IDSW 严格更低、D Frag/HOTA/AssA/IDF1 不降；M mean HOTA 不降、总 IDSW 不增、min A2 不降”的严格标准（或新的更强合理标准，但必须**在跑前写死，跑后绝不放宽**）。若再次 `0/N` 通过，必须立即停止追加 dev 网格（防对 dev 过拟合），向用户汇报并转入选项 B。
+
+### 选项 B：停止在 `consensus_peel` 单池上调参，转向关联架构重构或系统级赛道
+
+- 若用户选择停止局部网格（或在选项 A 失败后触发）：
+  - 纯在线算法方向：重构关联生命周期结构——**隔离 `Active` 与 `Lost` 的竞争关系**（让 Lost 轨不与当帧正常可见的 Active 轨在同一张互最近邻矩阵里抢低分框）、重构确认机制（消除 `strict_new_removal=True` 对 `min_track_len=3` 的“连续 3 帧零漏检”副作用）。这类改动属于新机制，必须先写清数学/行为契约与单测（默认保持 `"inherit"` 旧行为逐位不变），再写预注册在双 dev 上验证。
+  - 系统级冲榜方向（赛道 B，冲 CodaBench 高分榜）：另立“系统完全体”协议——明确检测器权重/训练、`imgsz`/`conf` 候选池（含 TrackTrack 需要的 `NMS 0.95` 候选池 `dets_95` 来源）、ReID 来源与离线后处理（AFLink / `gb_interpolation`）口径，与 tracker-only 口径分开报告；MOT20 `10050` / DanceTrack `14885` 提交包生成器单独做，上传必须用户明确授权且接受 24h（MOT20）或 3 次/天（DanceTrack）额度约束。
+
+## 6. 预注册实验与提交 SOP（照此做不返工）
+
+1. **先做输入/哈希只读核验**：确认 blind 缓存封存清单与密封 GT 哈希不变、目标 dev 缓存与 GT 路径存在、`tuning` 范围确属 dev。
+2. **代码改完先全绿再 pin**：沙箱新开关默认必须保持旧行为（`inherit`/关闭），用 `np.array_equal` 写逐位等价单测；跑 `venv\Scripts\python.exe -m pytest tests/`，把最终实测 `passed` 数写进文档状态头；记录被 pin 文件的 SHA-256。
+3. **预注册必须先写后跑且不可覆盖**：用 `Path.open('x')` 写到 `G:\基准测试\_mot_v2_runs\specs\<新名字>.json`（名字先确认不存在）；写入 `preregistration_utc`（UTC ISO）、完整参数、参考基线文件及锚点 txt 的 SHA-256、盲测封存清单路径、硬门公式、机选排序规则和 `no_escape` 条款。预注册写完后**运行目录才创建**（若把运行脚本放进运行目录，守卫要允许 `run_xxx.py` 自身存在且其余文件为空——前面踩过一次“脚本把自己判为非空”的坑）。
+4. **产物全部落盘，运行器拒绝覆盖**：优先用多进程任务级并行（每个 `(config, seq)` 新建 `ConsensusMotTracker` 实例，BLAS 线程环境变量在 `import numpy` 前设为 `1`；16 workers 在本机跑 880 任务仅 ~141s）；TrackEval 可分组并行 `run_trackeval_for_tags` 后合并（已实测与单组指标零差异，但仍必须用锚点指标与历史 `metrics.json` 做 `max_abs_diff == 0` 断言证明本次合并口径一致）。
+5. **锚点与盲测双重硬校验**：先写 `integrity_report.json`（`passed: true`），通过后才算排名/生成 `selection.json`（`open('x')`）；`selection.json` 里 `selected_tag` 若无人过门必须写 `null`（JSON `null`）。跑完把 `selection.json`、`ranking.json`、`metrics*.json` 的 SHA-256 记下来写进文档。**脚本的 stdout 打印放最后且不要用 `list.index("子串")` 匹配带后缀的字符串**（用前缀 `next(...)` 或直接 `print("\n".join(md))`）。
+6. **文档同步（AGENTS.md 与 §17 硬条件）**：
+   - 更新对应 `docs/<topic>.md`（版本/范围/状态头 + 目标背景 + 架构 + 契约表 + 维护指南）；当前状态头在分支未合 main 时写“开发中（分支 `codex/mot-v2-tracker`，未合入 main）”；若以后通过 PR 合入 main，**必须回改状态头为“已合入 main（PR #N → 短 sha）”**。
+   - 同步 `PROJECT_BIBLE.md`（§11.2 加行；改文件索引同步 §16.1；新已知问题/技术债同步 §11.3）与 `docs/mot-v2-tracker-handoff.md`（新会话快照放最顶部，旧的降级标注历史）。
+7. **测试与提交**：
+   - 跑完整 `venv\Scripts\python.exe -m pytest tests/`（交接实测为 `2249 passed, 2 skipped`）。
+   - 提交格式 `<type>(<scope>): <summary>`，body 列契约要点；**只 `git add -- <显式文件列表>`**，用 `git diff --cached --name-only` 核对集合，确认不含用户未跟踪权重与 `.mavis/`；未经用户要求**不 push**。没有用户要求不要自动跑官方上传。
+
+## 7. 工程踩坑速查（都是本会话真实踩过的坑）
+
+- **PowerShell 管道给 Python 传中文路径编码坑（刚在交接核验时踩过）**：`@'...'@ | python -X utf8 -` 会把 PowerShell 默认 GBK 编码的 stdin 字节交给 UTF-8 模式 Python 解码，导致脚本里的 `G:\基准测试\...` 变成乱码并误报 `exists=False`（差点误判密封文件丢失）。**最稳做法**：哈希核验直接用原生 PowerShell `Get-FileHash -Algorithm SHA256 -LiteralPath <path>`；或设置 `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)` 再管道（不加 `-X utf8` 时默认编码匹配也可）；或把脚本写成 UTF-8 `.py` 文件后用 `python -X utf8 script.py` 执行。
+- **`apply_patch` 格式**：`*** Add File:` 下每一行（包括空行）都必须以 `+` 开头，否则整次补丁验证失败不落地。
+- **PowerShell 单引号字符串不解析 `` `n ``**：用单引号 here-string 写 Python 后再 `.Replace('...`n...')` 不会替换换行，极易留下重复段落或缩进错位；多行替换优先用 Python `read_text/write_text` 按真实 `\n` 处理，写中文文件统一 `Path.write_text(..., encoding='utf-8')` 或 `[System.IO.File]::WriteAllText(path, text, [System.Text.UTF8Encoding]::new($false))`（UTF-8 无 BOM）。
+- **import 副作用守护**：必须用 `tests/_runtime_checks.py` 的 `assert_import_clean` 在子进程检查，不要在进程内断言全局 `sys.modules` 无 torch/cv2（全套件别的测试早 import 过了，必挂）。`tests/test_mot_v2_external_runner_semantics.py` 就是子进程写法范例。
+- **Markdown GFM 表格**：表格单元格的 inline code 里也不能放未转义的 `|`（例如 `` `|vlogw|` ``），GitHub 会拆错列；写成文字“绝对值”或转义。提交前可跑一遍列数一致性检查（每个 `|` 表格块列数一致 + ``` 围栏成对）。
+- **外部 runner 在仓库外**：`G:\基准测试\_external_trackers\runner\run_external_more.py` 的 `dataset` 解耦修改**不在 git 提交里**（`git log` 看不到它的 diff），它只在 G: 盘原位生效；做代码归档或备份时要记得它。
+- **Shell 安全策略**：沙箱策略会拦截命令里带 `Remove-Item -Recurse` 的文本和部分 `Start-Process` 组合。不要尝试绕策略；G: 盘用户已明确说**不用清理**，临时目录原样保留即可。
+
+**交接状态核对**：全套件在本文档提交前已在最终树上实测通过（**2249 passed, 2 skipped**）；交接文档的 commit 短 sha 由本次会话最终回复告知用户（不在 commit 内容内自引用自身哈希）。交接前已用原生 PowerShell `Get-FileHash` 复核全部盲测封存（7 个核心预注册/密封哈希、41 个盲测缓存文件、密封 GT zip）完全一致，明文盲测目录 `gt.txt` 为 0，后台实验进程为 0。
+
+---
+
+# 第六次交接（2026-12-24，历史记录：隔离阵地建立、首轮与方向 1 等 dev 记录；最新总交接见顶部第七次交接）
 
 ## 0. 一句话状态
 
