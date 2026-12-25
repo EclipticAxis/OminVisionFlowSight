@@ -1,8 +1,8 @@
 # 赛道 B 系统级 SOTA 冲榜协议与官方渠道契约（MOT17 / MOT20 / DanceTrack）
 
-> **版本**：1.1.8（2026-12-25）
+> **版本**：1.1.9（2026-12-25）
 > **范围**：赛道 B（系统级完全体冲榜）的目标与口径分离契约、官方 test 渠道与两档目标水位、训练与下载/上传纪律；§6 首轮模块与 B2 初筛、§8 方案甲下载物化与 S1 SAM2 沙箱、§9 S2 `io_workers` 与训练前契约，以及 §10 工程推进记录（S2 MOT17 `last.pt` 完成与 DanceTrack 启动前 `str==Path` 事故及不可变 manifest v2 替代；S3 零验证 `last.pt` 检测训练模块、三域 YOLO 训练数据集与资源预算链式预注册；S4 `SystemMotTracker` 默认关闭 `mask_mix` 接入与改前快照 1,200 次逐位对拍、SAM2 动态移除/重生因果 smoke、当前 PyTorch 未编 FlashAttention 导致必须开 BF16 autocast 的实测结论、YOLO26 `end2end` 与 NMS 原地改写坑）；全部 clean-room，`ai/`、`rust/`、golden 零改动。
-> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2303 passed, 2 skipped**；P3 产品落地**仍未触发**，20 条 `blind_reserved` 连图像也 100% 封存未动，未做任何官方上传。三个域（MOT17、DanceTrack、MOT20）的 ReID `last.pt` 均已完成固定 30 轮训练，**18 份 2048 维重嵌入缓存**全部生成并校验（S2 12 份 + S2b MOT20 6 份，§10.9）；S3 三域 `yolo26l` 检测器微调已按链 v2 预注册（`batch=4`、各域固定 `epochs` 预算规则与 `warmup_epochs=1.0`）进入训练队列，完成后自动唤醒已守候的 Post-S3 总队列。）
+> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2303 passed, 2 skipped**；P3 产品落地**仍未触发**，20 条 `blind_reserved` 连图像也 100% 封存未动，未做任何官方上传。三个域（MOT17、DanceTrack、MOT20）的 ReID `last.pt` 均已完成固定 30 轮训练，**18 份 2048 维重嵌入缓存**全部生成并校验（S2 12 份 + S2b MOT20 6 份，§10.9）；S3 三域 `yolo26l` 检测器微调链 v2 首次运行（17:32:52 启动）于 2026-12-25 17:36:58 被外部 Windows 开始菜单正常关机（事件 1074，非崩溃）中断，仅跑至第 1/7 轮约 4 分钟、**0 checkpoint、0 验证指标**；21:55 已按 §10.10 将残留目录隔离归档、逐字节复用原链 v2 预注册与原 MOT17 manifest 从初始 `yolo26l.pt` 重新固定轮次训练三域，并原样重启 Post-S3 总队列守候自动接力。）
 
 ---
 
@@ -663,6 +663,26 @@ CodaBench 公开页混合了在线/离线、不同检测器、不同训练数据
   - `mot_v2_det_train.py` 增加显式 keyword-only `warmup_epochs: float = 1.0`（新 SHA `93E60DCF83D9A02F355BE120F45CB4265286B70B98413A7B602D311F33DEA4D3`），`run_s3_one_det_train.py` 的 `EXPECTED_PARAM_KEYS` 同步包含 `"warmup_epochs"`；模块 4 项单测与全套件 **`2303 passed, 2 skipped`**（72.41s）全过。
   - 固定 `batch=4`（由 `≤12,500 MiB` 规则选定）；固定 `epochs` 按**图像浏览预算公式**（替代原先秒数公式在 `EPOCH_MIN=8` 夹取下对大数据集失控跑数小时的问题）：`epochs = min(12, max(3, round(36000 / N_images)))`——在任何训练前预先写死，结果 **`MOT17` = 7 轮**（`N=5316`）、**`MOT20` = 4 轮**（`N=8931`）、**`DanceTrack` = 3 轮**（`N=21597`）；固定 `imgsz=1280, lr0=0.002, warmup_epochs=1.0, close_mosaic=3, seed=20261225, workers=6, amp=True`。
   - 每域仍先写独立 `open('x')` manifest `track_b_det_train_<domain>_manifest.json` 再启独立训练子进程（只用 `last.pt`、`best.pt` 仅哈希字节证明相等、`FixedLastEpochDetectionTrainer` 零验证），三域顺序 `mot17_train → mot20_train → dancetrack_train_dev`；完成后写出规范 `track_b_s3_det_chain_completion.json`，自动唤醒一直守候的 Post-S3 总队列（`track_b_post_s3_gpu_queue_completion.json` 前会依次做 S3 允许 dev 双 NMS 缓存、S4 冒烟与 S4 全量 D/M 掩码线索）。
+### 10.10 外部系统关机中断 S3 的事故取证、隔离与不可变预注册恢复（1.1.9）
+
+- **事故时间线与根因（Windows 事件日志只读取证，非训练代码故障）**：
+  - S3 链 v2 于 `2026-12-25 17:32:52` 启动，写出链预注册 v2（SHA-256 `F655EC83F2F791362EF303880719E97DF93635C6C7BD5314700FBE776BA80A05`）与 MOT17 训练 manifest（SHA-256 `C4212A7FE6BDB476957EA84A4D2A1920AF6C6C5120DF1804926990A122B6BFAC`），进入第 1/7 轮训练（1329 步/轮，观测速度约 2.6 it/s）。
+  - **17:36:58** 系统日志事件 **1074**：`C:\Windows\SystemApps\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\StartMenuExperienceHost.exe` 代表用户 `LAPTOP-HSUTIPJ5\YiLei` 发起**关闭电源**（原因代码 `0x0`，开始菜单正常关机）；**17:37:13** 事件 6006 日志服务正常停止；**17:38:24** 系统重新启动（`LastBootUpTime`）。期间**无事件 41（异常断电/蓝屏）**，GPU 换页或训练报错均非原因。
+  - 原 S3 链 v2（会话 6581）与原 Post-S3 守候队列（会话 94442，`run_post_s3_gpu_queue.py`）均被此次系统关机终止，此后至 21:51 机器空闲约 4 小时 13 分。
+- **零 checkpoint、零验证指标、零选模污染证明**：
+  - 中断发生在第 1 轮约第 4 分钟，Ultralytics `save_period=-1` 只在每轮结束写 checkpoint；残留目录 `yolo26l_mot17_train_i1280_b4_e7_s20261225` 内**仅有 `args.yaml`（2,021 B）与空目录 `weights/`**，无 `last.pt`、无 `best.pt`、无 `results.csv`，`track_b_det_train_result_mot17_train.json` 不存在，任何验证指标从未计算。
+  - MOT20 与 DanceTrack manifest 尚未写出；Post-S3 队列的 `track_b_post_s3_gpu_queue_prereg.json`、Stage A 输出根目录 `G:\基准测试\_mot_v2_det_cache_trackb`、S4 smoke/full 输出目录与摘要 JSON **全部不存在**，`open('x')` 前置条件完好。
+  - 封存复核全过：41 个盲测缓存文件 SHA-256、封存清单自身 SHA-256（`12DBC12A…0A14`）、密封 GT zip 容器 SHA-256（`A214D172…96A`）逐字节未变，`train_blind_input` 明文目录 0 个 `gt`/`gt.txt`；Python `3.11.16`、ultralytics `8.4.148` 未变；`E:\Vision Bata\venv` 未装任何新包。
+- **隔离归档（不删不改证据）与恢复预检**：
+  - 隔离脚本 `G:\基准测试\_mot_v2_runs\s3_det_scripts\quarantine_interrupted_s3_mot17_after_os_shutdown.py`（SHA-256 `E23E5FD74302C6125FAEE328A4993041A6B9E4068C9DFC3ECDF0A2597738020A`）：断言残留目录只有 `args.yaml`（SHA 记录入档）与空 `weights/` 后，用 `shutil.move` 移至 `G:\基准测试\_models_trackb\_quarantine_interrupted_runs\yolo26l_mot17_train_i1280_b4_e7_s20261225_os_shutdown_20261225_173658`，使原 `expected_run_dir` 路径重新不存在（满足 `train_detector_fixed_last_epoch` 拒绝覆盖已有 run_dir 的契约）。
+  - 事故与隔离记录 JSON（`open('x')`）：`G:\基准测试\_mot_v2_runs\specs\track_b_s3_os_shutdown_incident_20261225.json`（SHA-256 **`3C66CBF28DBEFEFCD05B981DE535853455ECB2668CBCF462905D486692ECA8BB`**）。
+- **不可变恢复链 `run_s3_det_chain_v2_resume_after_shutdown.py`（SHA-256 `423F4328A1DB01BC5E553D317FD466EAFE61B407C89FE6DE1D1B4C7191AE60CB`）契约**：
+  1. **绝不改写/删除**原 `track_b_s3_det_chain_prereg_v2.json` 与 `track_b_det_train_mot17_train_manifest.json`，硬断言二者 SHA-256 分别等于 `F655EC83…0A05` 与 `C4212A7F…6BFAC`；MOT17 直接复用原 manifest 文件，MOT20/DanceTrack 严格按链 v2 原公式与字段构造（MOT17 复用前逐字段断言与原 manifest 除 `created_at_utc` 外完全相等），并在各自训练启动前 `open('x')` 写出。
+  2. **不从任何残留 checkpoint 续训**：三域全部从本地初始 `yolo26l.pt`（SHA `9FE3C544…26`）按原固定超参（`batch=4`、`epochs` 7/4/3、`imgsz=1280`、`lr0=0.002`、`warmup_epochs=1.0`、`seed=20261225`、`close_mosaic=3`）重新跑固定轮次 SGD，仍调用 **SHA 未变（`9D0840BE…5C`）的原 runner `run_s3_one_det_train.py`** 与 4 个 pin 代码文件（SHA 全部校验不变）。
+  3. 全部通过后 `open('x')` 写出规范路径 `track_b_s3_det_chain_completion.json`（含标准 `detectors` 字段供 Stage A 读取，并附 `recovery_provenance` 指向事故 JSON 与恢复脚本哈希）。
+  4. **Post-S3 总队列原样重启**：`run_post_s3_gpu_queue.py`（SHA-256 `AAAE15249788C51C234B671414AE609F7A7A7EEB60E728337888AB45238CB105`）**代码零改动**重新守候，仍按原顺序执行 Stage A（S3 允许 dev 双 NMS 缓存）→ S4 smoke → S4 full D/M 因果掩码线索。
+  5. **多域链期间工作树纪律（维护要点）**：`run_s3_one_det_train.py` 在**每个域训练启动前**都断言 `git status --porcelain --untracked-files=no` 为 `""`（不 pin HEAD commit 号，只 pin 4 个代码文件 SHA）。因此 S3 数小时训练期间若更新文档，必须立即本地提交保持 `dirty == ""`，严禁留未提交的受控文件改动；也严禁改动 4 个 pin 代码文件、`system_tracker.py`（S4 pin）及 S4 脚本 pin 文件。运维侧须避免在 GPU 长链运行期间通过开始菜单关机/重启系统。本次恢复前全套件实测 3 passed, 2 skipped\（91.13s，仓库代码零改动）。
+
 ---
 
 ## 9. S2 ReID 训练契约与预检记录（1.1.3，训练前锁定）

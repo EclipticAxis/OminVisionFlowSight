@@ -1,4 +1,9 @@
-# 当前最新执行进展块（2026-12-25，协议 1.1.8：三域 ReID 与 18 份缓存全就绪、S3 链 v2 训练推进中；先读此块再读下方历史块）
+# 当前最新执行进展块（2026-12-25，协议 1.1.9：17:36 外部系统关机中断 S3 已完成零 checkpoint 隔离恢复并重启 S3 链 + Post-S3 队列；先读此块再读下方历史块）
+
+> **1.1.9 最新时点（约 21:55，优先于下方所有时点块；协议 §10.10）**：
+> - **S3 链 v2 首次运行被外部系统关机打断（非代码/显存故障）**：17:32:52 启动的 S3 链 v2（会话 `6581`）与 Post-S3 守候队列（会话 `94442`）在 **17:36:58 被 Windows 开始菜单正常关机终止**（事件 1074，`StartMenuExperienceHost.exe` 代表用户 `YiLei` 关机；17:37:13 事件 6006；17:38:24 重开机），此后机器空闲至 21:51。中断时 MOT17 仅跑至第 1/7 轮约 4 分钟，**0 checkpoint、0 `results.csv`、0 验证指标**（残留目录只有 `args.yaml` 与空 `weights/`）。
+> - **已完成只读核验与隔离恢复**：① 盲测 41 缓存哈希、封存清单哈希、密封 GT zip 容器哈希与明文 0 GT 全过；Python 3.11.16 / ultralytics 8.4.148 未变；② 残留目录已用 `shutil.move` **隔离归档（未删除）**到 `G:\基准测试\_models_trackb\_quarantine_interrupted_runs\..._os_shutdown_20261225_173658` 并写事故 JSON（SHA `3C66CBF2…2ECA8BB`）；③ 恢复链脚本 `run_s3_det_chain_v2_resume_after_shutdown.py`（SHA `423F4328…60CB`）**逐字节复用原链 v2 预注册（`F655EC83…`）与原 MOT17 manifest（`C4212A7F…`）**，三域全部从初始 `yolo26l.pt` 重新固定轮次训练（batch=4，epochs=7/4/3），调用原 pin runner（SHA 未变）；`--dry-check` 已全过；④ **Post-S3 总队列 `run_post_s3_gpu_queue.py` 原代码零改动重新守候**（所有 `open('x')` 前置文件/目录均不存在）。
+> - **运行期硬纪律**：① **切勿在 GPU 训练/后处理长链运行期间关机或重启电脑**（本次中断即开始菜单关机所致）；② `run_s3_one_det_train.py` 在**每个域启动前**断言受控树 `dirty == ""`（不 pin HEAD，但 pin `mot_v2_det_train.py`/`mot_v2_reid.py`/`mot_v2_cache.py`/`mot_v2_types.py` 四个代码 SHA 与 runner SHA；S4 另 pin `system_tracker.py` 与 S4 脚本），故训练期间改文档必须**立即本地提交**，改代码文件则会触发 pin 失败；③ 解冻账号状态不变：MOT17/MOT20 仍待审核，DanceTrack 可提交但**未经用户对单次上传明确同意绝不上传**，未做任何上传、未 push。恢复前全套件实测 3 passed, 2 skipped\（代码零改动）。
 
 > **1.1.8 最新时点（约 17:40，优先于下方所有时点块）**：
 > - **三域 ReID 与 18 份重嵌入已全部完成**：MOT20 ReID 训练早已完成 30 轮，原链仅在写摘要字典时因 `KeyError('git_commit')`（manifest 里叫 `git_commit_at_manifest_write`）退出；已通过 `run_s2b_mot20_reembed_recovery.py` **零重训**恢复：校验 `last.pt`（SHA `5F1A7F05391B7CD5E4064E87B7C5B9E32E96D1C66450012BE6D230BD1B35997E`）、补写结果 JSON、跑完 6 份重嵌入并写出 `track_b_s2b_mot20_reembed_completion.json`（SHA `ECEAFA07…46E5C`）。三域 ReID `last.pt` 与 18 份 2048 维重嵌入全部就绪（MOT17 `5449023C…`、DanceTrack `D6DA0935…`、MOT20 `5F1A7F05…`）。
