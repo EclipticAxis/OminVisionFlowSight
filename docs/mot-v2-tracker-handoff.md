@@ -15,7 +15,7 @@
   - 交接文档本身还有一次 `docs` 提交（交接提交短 sha 在本次会话最终回复中告知用户，不在提交内容内自引用自身哈希）。
 - **测试基线**：标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2249 passed, 2 skipped**（约 50 秒，离线/无需数据集即可跑通）。
 - **用户未跟踪文件（严禁 `git add`、严禁删除、不要动）**：`.mavis/`、`models/yolov8m.pt`、`models/yolov8s.pt`、根目录 `yolo11n-obb.pt` / `yolo26n-cls.pt` / `yolo26n-depth.pt` / `yolo26n-obb.pt` / `yolo26n-pose.pt` / `yolo26n-seg.pt` / `yolo26n.pt` / `yolov8n.pt`、`benchmark/results/cutover/20261208_visioncore_perf_repeat*.json`。提交一律**显式路径 `git add`**。
-- **G 盘清理用户最新指示（覆盖下文旧“可删临时目录”字样）**：用户明确说**“不用清理 G 盘”**。因此 G: 盘上约 24 GB 下载临时冗余（`_downloads\ms_tar_segments` 等）**保持原样，下一 Agent 不要删除它们，也不要把它们当正式数据引用**；正式数据/缓存/密封资产见第 4 节。
+- **G / H 盘使用与临时垃圾规则（用户最新澄清，覆盖此前“不用清理 G 盘”的误解）**：用户最初提问是误以为数据装到了 E 盘仓库目录，现已明确**“G 盘、H 盘可以随意使用”**（后续大数据集、缓存、临时产物可自由放 G: 或 H:，优先于 E: 仓库目录以保持 git 仓库干净；交接时 G: 空闲约 302.8 GB、H: 空闲约 282.5 GB）。`G:\基准测试\_downloads\ms_tar_segments` 等 6 个临时目录（合计约 22.6 GiB）经交叉核验**没有任何正式缓存 `meta.json`、角色分配或密封 manifest 引用，属于 100% 无用的下载分段/测速/早期预解压冗余，可以随时安全删除**（交接 Agent 的 shell 策略拦截非交互 `Remove-Item -Recurse` 故仍留在原位，见第 7 节清单）。它们也**绝不能被当作正式数据引用**。正式数据/缓存/密封资产见第 4 节。
 
 ## 2. 任务级最终目标（长期目标与口径定义）
 
@@ -133,7 +133,7 @@
 - **import 副作用守护**：必须用 `tests/_runtime_checks.py` 的 `assert_import_clean` 在子进程检查，不要在进程内断言全局 `sys.modules` 无 torch/cv2（全套件别的测试早 import 过了，必挂）。`tests/test_mot_v2_external_runner_semantics.py` 就是子进程写法范例。
 - **Markdown GFM 表格**：表格单元格的 inline code 里也不能放未转义的 `|`（例如 `` `|vlogw|` ``），GitHub 会拆错列；写成文字“绝对值”或转义。提交前可跑一遍列数一致性检查（每个 `|` 表格块列数一致 + ``` 围栏成对）。
 - **外部 runner 在仓库外**：`G:\基准测试\_external_trackers\runner\run_external_more.py` 的 `dataset` 解耦修改**不在 git 提交里**（`git log` 看不到它的 diff），它只在 G: 盘原位生效；做代码归档或备份时要记得它。
-- **Shell 安全策略**：沙箱策略会拦截命令里带 `Remove-Item -Recurse` 的文本和部分 `Start-Process` 组合。不要尝试绕策略；G: 盘用户已明确说**不用清理**，临时目录原样保留即可。
+- **Shell 安全策略**：沙箱策略会拦截命令里带 `Remove-Item -Recurse` 的文本和部分 `Start-Process` 组合，**不要尝试换脚本语言绕过策略过滤器**。上述 6 个纯冗余目录（共约 22.6 GiB：`G:\基准测试\_downloads\ms_tar_segments`、`train2_chunks`、`ms_speed_test`、`ms_direct_speed_test`、`ms_long_speed_test`，以及 `G:\基准测试\_dancetrack_train_staging`）属于**可安全删除的无用垃圾**（若 shell 策略允许则可删；否则留给用户在资源管理器删除即可，删不删都不影响任何实验）。注意区分：`G:\基准测试\_downloads\DanceTrack.tar.gz`（18.14 GiB）是原始整包归档备份——保留可避免重下（推荐保留），即便删除也不影响已物化并哈希核验的 `train_dev` / `train_blind_input` / 密封 GT zip / 正式缓存；用户原有的 `dancetrack_train1.zip` 与 `dancetrack_val.zip` 属用户原有资产不要删。
 
 **交接状态核对**：全套件在本文档提交前已在最终树上实测通过（**2249 passed, 2 skipped**）；交接文档的 commit 短 sha 由本次会话最终回复告知用户（不在 commit 内容内自引用自身哈希）。交接前已用原生 PowerShell `Get-FileHash` 复核全部盲测封存（7 个核心预注册/密封哈希、41 个盲测缓存文件、密封 GT zip）完全一致，明文盲测目录 `gt.txt` 为 0，后台实验进程为 0。
 
