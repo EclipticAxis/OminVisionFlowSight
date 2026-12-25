@@ -1,4 +1,15 @@
-# 当前最新执行进展块（2026-12-25，协议 1.1.6：S2 ReID 训练与跨域消融已归档、S2b→S3→Post-S3 自动队列推进中；先读此块再读下方历史块）
+# 当前最新执行进展块（2026-12-25，协议 1.1.7：S2 与 R3 均已 0 过门归档并锁定 R 系列停止线、只等 S3/S4 正交强机制；先读此块再读下方历史块）
+
+> **1.1.7 最新时点（约 16:42，优先于下方所有时点块）**：
+> - **R3 预注册已完成并提交文档（紧随 1.1.6 `ddb360d` 之后的 docs 提交，全套件 2303 passed, 2 skipped，代码零改动）**：在身份不相交 `cross` 特征上固定 2×2×2（`w_app {0.5,0.7}` × `normalize {F,T}` × `init_match_thr {0.70,0.80}`）对实时旧特征锚点的**未放宽 B2 原 8 门**——**0/8 过门、`selected_tag=null`、`blind_candidate=null`**（预注册 SHA `E5C80D47…4F0`，`selection.json` SHA `47BCA95F…B1A6`，55 锚点 txt 逐字节一致/指标 0 差/blind 哈希不变，运行目录 `G:\基准测试\_mot_v2_runs\track_b_r3_cross_reid_calib`）。亮点与边界：① `c_w07_n0_t070` **过了 7/8 门**（D HOTA 48.128、等权 +1.187、4/5 折胜、IDSW 1508<1520、Frag 3076<3142、M mean +0.161、M IDSW 805→664），**仅卡 `m3`（minA2 51.296 vs 51.754）**；② `c_w07_n1_t070` D HOTA 48.627、IDF1 50.354 超 tt IDF1 但 IDSW 1679 与折胜 3/5 未过；③ 非归一化 `n0` 比 `n1` 稳、放宽 `thr` 到 0.80 一致变差。
+> - **R 系列 `no_escape` 停止线（硬纪律）**：**禁止再开 R4/R5 扫 `w_app` 或 `init_match_thr` 去追 `m3`**（防对已多次使用的 dev 池过拟合）；R3/S2 所有未过门配置严禁拿去跑 `blind_reserved`、`half_val`、MOT20 train、旧 DanceTrack `val`。后续只等已布防的**正交强机制**结果。
+> - **当前后台 GPU 队列状态与后续纯 CPU 步骤**：
+  1. 当前 `18572`（S2b MOT20 ReID，16:22 开训 30 轮 2,178 类，预计 ~16:55 出 `last.pt` 后 6 份跨域重嵌入 → 写 `track_b_s2b_mot20_reembed_completion.json`）。
+  2. `76406`（S3 检测器链自动接力：等 S2b 标记+进程退出 → 合成微基准 → 按预注册公式定 `batch`/`epochs` → 顺序训三域 `yolo26l` `last.pt` → 写 `track_b_s3_det_chain_completion.json`）。
+  3. `94442`（Post-S3 队列：等 S3 完成 → 构建 S3 dev 双 NMS 缓存写 `track_b_s3_dev_dual_nms_caches_manifest.json` → S4 冒烟 → S4 全量 D/M 掩码线索写 `track_b_s4_cue_full_d_manifest.json` 和 `..._full_m_manifest.json`）。
+  4. **S3 缓存清单出来后（纯 CPU）**：运行 `unified_dev_scripts\build_s3_det_dev_prereg.py` 并用 `run_unified_dev_ablation.py` 先 `--validate-only` 再正式跑 S3 检测器/候选池预注册（13 tag，固定门已写好，与 S2 的 ReID 模型保持一致隔离检测框贡献）。
+  5. **S4 全量 D/M 清单出来后（纯 CPU）**：运行 `build_s4_mask_dev_prereg.py` 再 `--validate-only` 与正式跑 S4 掩码消融（7 tag，`mask_mix {0.25,0.40}` 对 `0` 配对）。
+  6. 跑所有统一运行器时从 prereg JSON 算 SHA-256 传给 `--prereg-sha`，且正式运行几分钟内**不要修改其 `code_pin_sha256` 中的仓库文件**；`selection.json` 无过门如实写 `null`。
 
 > **1.1.6 最新时点（约 16:35，覆盖下方 1.1.3/1.1.4/1.1.5 的时点描述；已提交至 `888eaad` 之后的文档提交，未 push）**：
 > - **S2 两个 ReID `last.pt` 与 12 份重嵌入全部完成**：MOT17 `last.pt` SHA `5449023C…59D`，DanceTrack `last.pt` SHA `D6DA093525B231483A7D0ACDA48AFB510F2536C9D1C1A06E0AFD874487AFE1B2`（v2 manifest SHA `2AFA3689…A1B0`，commit `d8d4eb7`），均固定 30 轮 2400 步、零 `best.pt`、训练期零评测。12 份重嵌入在 `G:\基准测试\_mot_v2_cache_trackb\reid_s2\`（`reid_mot17_rn50` 与 `reid_dt_traindev_rn50` 各 6 份），规范标记 `track_b_s2_reembed_completion.json` 已于 16:21:49 落盘。

@@ -1,8 +1,8 @@
 # 赛道 B 系统级 SOTA 冲榜协议与官方渠道契约（MOT17 / MOT20 / DanceTrack）
 
-> **版本**：1.1.6（2026-12-25）
+> **版本**：1.1.7（2026-12-25）
 > **范围**：赛道 B（系统级完全体冲榜）的目标与口径分离契约、官方 test 渠道与两档目标水位、训练与下载/上传纪律；§6 首轮模块与 B2 初筛、§8 方案甲下载物化与 S1 SAM2 沙箱、§9 S2 `io_workers` 与训练前契约，以及 §10 工程推进记录（S2 MOT17 `last.pt` 完成与 DanceTrack 启动前 `str==Path` 事故及不可变 manifest v2 替代；S3 零验证 `last.pt` 检测训练模块、三域 YOLO 训练数据集与资源预算链式预注册；S4 `SystemMotTracker` 默认关闭 `mask_mix` 接入与改前快照 1,200 次逐位对拍、SAM2 动态移除/重生因果 smoke、当前 PyTorch 未编 FlashAttention 导致必须开 BF16 autocast 的实测结论、YOLO26 `end2end` 与 NMS 原地改写坑）；全部 clean-room，`ai/`、`rust/`、golden 零改动。
-> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2303 passed, 2 skipped**；P3 产品落地**仍未触发**，20 条 `blind_reserved` 连图像也 100% 封存未动，未做任何官方上传。S2 MOT17 与 DanceTrack 两个 ReID `last.pt` 均已完成固定 30 轮训练与 12 份重嵌入；S2 跨域身份不相交 ReID 双 dev 预注册已执行完毕并全量通过 B2 锚点铁证，结果 **0/4 过门、`selected_tag=null`**（如实归档，机制与正向后沿信号见 §10.6），S2b MOT20 ReID 正在自动接力训练，后续 S3 三检测器与 Post-S3 双 NMS dev 缓存/S4 掩码线索链继续按队列自动推进。）
+> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2303 passed, 2 skipped**；P3 产品落地**仍未触发**，20 条 `blind_reserved` 连图像也 100% 封存未动，未做任何官方上传。S2 跨域 ReID 预注册 0/4 与 R3 关联校准预注册 0/8（其中 `c_w07_n0_t070` 过 7/8 仅卡 M `minA2`）均已全量通过 B2 锚点铁证并如实记 `selected_tag=null`（§10.6/§10.8）；已按 `no_escape` 停止线**停止继续追加纯关联权重校准网格**，后续只推进已布防的正交强机制队列（S2b MOT20 ReID 正在训练 → S3 三检测器 `last.pt` → Post-S3 强检测双 NMS dev 缓存与 S4 因果 SAM2 掩码线索及其已预注册消融）。）
 
 ---
 
@@ -619,6 +619,34 @@ CodaBench 公开页混合了在线/离线、不同检测器、不同训练数据
 - **S4 掩码线索消融（当 Post-S3 队列写出 `track_b_s4_cue_full_d_manifest.json` 与 `track_b_s4_cue_full_m_manifest.json` 后执行，全程纯 CPU）**：
   1. 运行 `build_s4_mask_dev_prereg.py`（固定输入为 S3 新检测框+目标 ReID，固定两个 B2 配置 `l1_w00_n0_m3`、`l1_w00_n1_m3`，固定 `mask_mix ∈ {0.25, 0.40}` 对各自 `mask_mix=0` 配对比较共 7 tag，pin 全部 45 个 `.npz` 线索文件与摘要哈希；预先固定门 `D meanSeqHOTA ≥ +0.15`、`折胜 ≥3/5`、`M meanHOTA5 ≥ +0.08`、`D IDSW 增幅 ≤2%`）。
   2. 同样先 `--validate-only` 再正式运行，如实记录 `selected_tag` 或 `null`。
+
+### 10.8 R3 身份干净跨域 ReID 关联代价校准预注册（8 格固定面板，0/8 `selected_tag=null` 与防过拟合停止线）
+
+- **动机与严格口径**：S2 显示跨域 ReID 的 AssA/IDF1/IDSW 方向普遍向好，但固定代价权重未适配新余弦相似度分布。R3 在**身份不相交 `cross` ReID 特征**（D 池用 MOT17 训练的 ReID、M 池用 DanceTrack 训练的 ReID，两个池的身份在 ReID 训练中均完全未见，调跟踪器权重不存在身份记忆泄漏）上测试单一小全因子网格 `w_app {0.5,0.7} × normalize_cost_weights {False,True} × init_match_thr {0.70,0.80}`（`l1_w00_n0_m3` 公共底参，`w_iou=0.5, w_conf=0.1, w_angle=0, min_track_len=3`），加 1 个真实 `anchor_cm_qfix_z1`（跑旧 `old_osnet512` 特征作基线锚点）共 **9 个 tag（495 个跟踪任务）**。
+- **预注册与运行证据**：
+  - 预注册 `G:\基准测试\_mot_v2_runs\specs\track_b_r3_cross_reid_calib_prereg.json`（`open('x')`，SHA-256 `E5C80D47FFE5C53FB252E11139D9A528AFE3D17159858757243D61F5BE6CF4F0`），正式运行前先跑 `--validate-only` 预检全过（2s）。
+  - 运行目录 `G:\基准测试\_mot_v2_runs\track_b_r3_cross_reid_calib`（排他创建，退出码 `0`，总耗时 `302.99s`）。**晋升门为完全未放宽的 B2 原 8 门（对实时运行的旧特征 `cm_qfix_z1` 锚点）**，并单独报告 D 池对 `tt_mot_fixed` 的 P3 式四指标压制标志（`tt_mot_fixed` 从 B2 pin 的 `dancetrack_train_dev_initial_reference/metrics.json` 读取 `HOTA 48.792 / AssA 33.698 / IDF1 48.993 / IDSW 1401 / Frag 2656`）。
+  - **完整性铁证全过**：55 个 B2 锚点 txt 逐字节一致、combined/per_sequence 指标最大差 `0.0`、代码/参考 pin 前后不变、盲测封存哈希前后不变（`integrity_report.json` SHA `66E4FFFAB654ABD9D5A723C0E92C0A68D707E8CA340C7AC66E2314A0241759A0`）。
+  - **产物 SHA-256**：`selection.json`（`"selected_tag": null`、`"blind_candidate": null`）**`47BCA95F6D33C5C6C1BA0EECE3B142A5A0B8AB678BB0508E64D40A36DCF3B1A6`**；`ranking.json` `0CDB4723B0C72FEC38FB7404D692A33713D266DC86C43FDEB53AF71CCFD531F3`；`r3_cross_reid_calib_report.md` `773BAF6CE3FCFFD451369EFDB01C1767F678BCEC71CF822CAD5EDB6844314EBA`。
+- **全部 8 个候选与锚点结果（按 D `mean_seq_HOTA` 降序；Δ 均相对同表旧特征锚点）**：
+
+| tag | D HOTA | D meanSeqHOTA (Δ) | D 折胜(/5) | D AssA (Δ) | D IDF1 | D IDSW | D Frag | D 压制 tt? | M meanHOTA5 (Δ) | M minA2 (Δ) | M 总 IDSW | 未过门 |
+|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---|
+| `c_w07_n1_t070` | **48.627** | 45.674 (+1.536) | 3 | +2.190 | **50.354** | 1679 | 3224 | False | 52.845 (−0.265) | 51.446 (−0.308) | 805 | d2, d3, d4, m1, m3 |
+| `c_w07_n0_t070` | **48.128** | 45.324 (+1.187) | **4** | +1.441 | **50.137** | **1508** | **3076** | False | **53.271 (+0.161)** | 51.296 (−0.458) | **664** | **仅 m3** |
+| `c_w05_n1_t070` | 47.528 | 45.156 (+1.018) | 4 | +0.713 | 49.147 | 1597 | 3122 | False | 53.072 (−0.038) | 51.288 (−0.466) | 759 | d3, m1, m3 |
+| `c_w07_n1_t080` | 47.661 | 45.144 (+1.006) | 3 | +1.202 | 50.011 | 1912 | 3336 | False | 52.473 (−0.637) | 50.549 (−1.205) | 915 | d2, d3, d4, m1, m2, m3 |
+| `c_w07_n0_t080` | 47.706 | 45.123 (+0.985) | 3 | +1.013 | 49.669 | 1664 | 3187 | False | 53.021 (−0.089) | 51.302 (−0.452) | 766 | d2, d3, d4, m1, m3 |
+| `c_w05_n0_t070` | 47.613 | 44.944 (+0.806) | 3 | +0.797 | 49.465 | 1542 | 3078 | False | 53.119 (+0.009) | 51.426 (−0.328) | 695 | d2, d3, m3 |
+| `c_w05_n0_t080` | 46.953 | 44.720 (+0.583) | 4 | +0.159 | 48.967 | 1810 | 3215 | False | 52.708 (−0.403) | 51.370 (−0.384) | 856 | d3, d4, d5, m1, m2, m3 |
+| `c_w05_n1_t080` | 47.183 | 44.488 (+0.351) | 3 | +0.440 | 49.125 | 1906 | 3309 | False | 52.291 (−0.820) | 50.652 (−1.102) | 931 | d2, d3, d4, m1, m2, m3 |
+| `anchor_cm_qfix_z1`（旧特征） | 47.018 | 44.137 (0) | — | — | 47.376 | 1520 | 3142 | — | 53.110 (0) | 51.754 (0) | 805 | 锚点 |
+
+- **机制结论（可写入论文消融/分析）**：
+  1. **最佳擦边格 `c_w07_n0_t070` 同时通过 7/8 严格 B2 硬门**：`d1`（等权 HOTA `+1.187` ≥ 0.30）、`d2`（4/5 折胜）、`d3`（D IDSW `1508<1520`）、`d4`（D Frag `3076<3142`）、`d5`（D COMBINED HOTA `48.128` / AssA `33.46` / IDF1 `50.137` 三项均高于锚点）、`m1`（M 均值 HOTA `+0.161`）、`m2`（M 总 IDSW `664<805` 降 141）；**唯一未过 `m3`（M `min_A2_HOTA` `51.296` vs 锚点 `51.754`，差 `−0.458`）**。它距离在 D 池压制 `tt_mot_fixed` 也仍有差距（HOTA `48.128` vs `48.792`，IDSW `1508` vs `1401`；IDF1 已超 `50.137` vs `48.993`）。未写 `selected_tag`（仍为 `null`）。
+  2. **权重尺度与阈值方向清晰**：同为 `w_app=0.7, t=0.70`，非归一化 `normalize_cost_weights=False`（`n0`）比归一化 `n1` 显著更稳（`n0` 7/8 过门且 D/M IDSW 双降；`n1` D IDSW 升到 1679、M 均值 HOTA 掉 0.265）——说明跨域新外观特征用固定全局权重尺度更能保持代价阈值一致性，而逐对按有效权重归一化会改变低 IoU 配对的相对代价门。`init_match_thr` 从 `0.70` 放宽到 `0.80` 在 8 格中一致恶化 IDSW 与 M 指标（放进错误候选）。
+  3. **R 系列防过拟合停止线（`no_escape` 锁定）**：连续两轮基于旧检测框+跨域 ReID 的关联权重面板（S2 0/4、R3 0/8 但出现 7/8 单门擦边）已充分说明：**在继续微调 `w_app`/`minA2` 相关参数去追最后一个 `m3` 门，会显著增加对已多次使用的 `half_dev`/`train_dev` 的选参过拟合风险**。因此本项目**明确停止**继续追加纯关联权重/阈值小修网格（禁止在没有新模态/新检测输入的前提下再开 R4/R5 去扫 `w_app∈{0.8,0.9}` 或单独扫 `m3` 灵敏度）。R3 中 `c_w07_n0_t070` 等未过门配置仅作对照分析记录，严禁拿去跑 `blind_reserved`、`half_val`、MOT20 train、旧 DanceTrack `val`。
+  4. **后续唯一推进路径（已预注册/已布防的正交强杠杆）**：等待正在自动排队的 ① S2b MOT20 ReID（在训）；② S3 三域微调检测器 `yolo26l` `last.pt`（提 DetA/框质量与松 NMS `extra_dets` 候选池，直接改变跟踪输入分布而非磨阈值）；③ Post-S3 队列生成的强检测双 NMS dev 缓存与因果 SAM2 掩码传播线索（新模态几何先验）；并在它们各自的**已预先写死门**（§10.7 S3 检测器消融与 S4 `mask_mix` 消融）上做一次性预注册验证。若这些正交杠杆在允许 dev 过门确立系统候选，再按 B3 协议在本地 dev 跑通完整流水线稳定性并生成冻结说明与上传候选包，逐次向用户申请官方上传授权。
 ---
 
 ## 9. S2 ReID 训练契约与预检记录（1.1.3，训练前锁定）
