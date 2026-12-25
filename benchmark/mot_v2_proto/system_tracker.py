@@ -43,6 +43,7 @@ from scipy.optimize import linear_sum_assignment
 
 from benchmark.mot_v2_types import DetFrame
 from .kalman import ScaleDampedKalman
+from .mask_cues import assign_mask_boxes, blend_geometry_cost
 from .score_calib import CausalScoreCalibrator
 
 _EPS_NORM = 1e-8
@@ -119,6 +120,16 @@ class SystemMotConfig:
     tai_iou_thresh: float = 0.55
     tai_app_exempt_sim: float = 0.0
     tai_active_only: bool = True
+
+    # Optional precomputed causal SAM2 mask-box geometry cue (S4; default OFF -> exact legacy output)
+    # `mask_mix == 0.0` disables all mask logic (bitwise identical whether `mask_cues` passed or not).
+    # When enabled, per-frame Hungarian assignment links internal track KF predicted boxes to
+    # precomputed causal SAM2 mask boxes (1-to-1, gated by `mask_assign_min_iou` and `mask_min_cue_score`),
+    # and blends `d_geo` row-wise: `(1-mask_mix)*d_kf + mask_mix*(1-IoU(mask_box, det))` for linked tracks only;
+    # unmatched track rows and the IoU gate (`gate = iou >= iou_min_gate`) remain unchanged.
+    mask_mix: float = 0.0
+    mask_assign_min_iou: float = 0.05
+    mask_min_cue_score: float = 0.0
 
 
 def _iou_matrix(a, b):
@@ -245,6 +256,7 @@ class SystemMotTracker:
         self._eff_track_buffer = max(1, int(cfg.track_buffer))
         self._feat_dim = 0
         self._last_dt = 1.0
+        self._track_mask_boxes: dict[int, np.ndarray] = {}
         self._score_calib = (
             CausalScoreCalibrator(
                 bins=cfg.score_calib_bins,
@@ -274,6 +286,12 @@ class SystemMotTracker:
             raise ValueError("track_buffer 必须 >= 1 且 buffer_seconds >= 0")
         if int(cfg.max_output_misses) < 0:
             raise ValueError("max_output_misses 必须 >= 0")
+        if not (0.0 <= float(cfg.mask_mix) <= 1.0):
+            raise ValueError("mask_mix 必须在 [0, 1] 区间内")
+        if not (0.0 <= float(cfg.mask_assign_min_iou) <= 1.0):
+            raise ValueError("mask_assign_min_iou 必须在 [0, 1] 区间内")
+        if float(cfg.mask_min_cue_score) < 0.0:
+            raise ValueError("mask_min_cue_score 必须 >= 0")
 
     def _new_kf(self):
         cfg = self.cfg
@@ -382,8 +400,14 @@ class SystemMotTracker:
             safe_main = (cf_main >= cfg.app_update_min_conf) & (max_ioa_higher <= cfg.app_update_max_ioa)
             self._safe_app[:n_main] = safe_main
 
-    def update(self, dets: DetFrame, *, gmc=None, dt: float = 1.0, extra_dets: DetFrame | None = None):
-        """Run one causal frame and return `[(track_id, xyxy float32, score), ...]`."""
+    def update(self, dets: DetFrame, *, gmc=None, dt: float = 1.0, extra_dets: DetFrame | None = None,
+               mask_cues: dict | None = None):
+        """Run one causal frame and return `[(track_id, xyxy float32, score), ...]`.
+
+        `mask_cues` (optional dict `{"xyxy": (K,4) pixel boxes, "score": (K,) optional}`) is
+        consumed ONLY when `cfg.mask_mix > 0`; at `mask_mix == 0.0` (default) it is ignored
+        and outputs are bitwise identical to the pre-S4 tracker.
+        """
         self._validate_config()
         self._last_dt = float(dt)
         self.frame_idx += 1
@@ -410,6 +434,24 @@ class SystemMotTracker:
             tr.kf.predict(dt, miss_count=tr.misses, nonactive=(tr.state != "tracked"))
             tr.predicted_box = tr.kf.current_xyxy()
             tr.box = tr.predicted_box.copy()
+
+        # 2.5 Optional causal SAM2 mask-box linking (computed ONCE over all prev_tracks so a
+        # single mask cue cannot be claimed by tracks in two different pools). Skipped completely
+        # when mask_mix == 0.0 to preserve exact legacy arithmetic and object paths.
+        self._track_mask_boxes = {}
+        if cfg.mask_mix > 0.0 and mask_cues is not None and prev_tracks:
+            cue_xy = np.asarray(mask_cues.get("xyxy", np.zeros((0, 4))), dtype=np.float64).reshape(-1, 4)
+            cue_sc = mask_cues.get("score", None)
+            if cue_xy.shape[0] > 0:
+                tb_all = np.stack([tr.predicted_box for tr in prev_tracks])
+                tids_all = [int(tr.track_id) for tr in prev_tracks]
+                linked = assign_mask_boxes(
+                    tb_all, tids_all, cue_xy, cue_sc,
+                    min_iou=float(cfg.mask_assign_min_iou),
+                    min_cue_score=float(cfg.mask_min_cue_score),
+                    quality_bonus=0.0,
+                )
+                self._track_mask_boxes = {tid: v[0] for tid, v in linked.items()}
 
         # 3. Association pools (register only)
         main_mask = self._main_mask
@@ -523,6 +565,9 @@ class SystemMotTracker:
         else:
             iou_eff = iou
         d_geo = 1.0 - iou_eff
+        if cfg.mask_mix > 0.0 and self._track_mask_boxes:
+            tids_here = [int(tr.track_id) for tr in tracks]
+            d_geo = blend_geometry_cost(d_geo, self._track_mask_boxes, tids_here, db, mask_mix=cfg.mask_mix)
 
         app_active = self._app_ok and cfg.w_app > 0.0 and cfg.appearance_source != "none"
         d_app = np.zeros((n_t, n_d), dtype=np.float64)
