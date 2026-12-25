@@ -3,6 +3,16 @@
 > **交接时间与定位**：2026-12-24 深夜（分支 `codex/mot-v2-tracker`）。用户要求停下当前执行、整理任务级最终目标与全部已完成成果交给下一个 Agent 继续。**当前没有任何后台实验在跑**（已核实实验 Python 进程为 0），也没有正在等待收割的后台任务。
 > **使用方式**：下一 Agent 先读本节（自包含），再按顺序读 `AGENTS.md`、`PROJECT_BIBLE.md` §16/§17、以及 DanceTrack 专项契约 `docs/dancetrack-train-dev-blind-protocol.md`（1.2.0）。下文第六、五、四次交接及更早快照仅作历史细节参考，冲突一律以本节和专项文档 1.2.0 为准。
 
+## 0. 本会话续作最新进展（2026-12-25，覆盖下文 §5“用户尚未选择 A/B”的旧状态）
+
+- **用户已拍板串联指令**：`先 A，若 0 过门自动转 B-算法`。下文第七次交接 §5 所写“用户尚未在 A/B 之间做选择”已成为历史记录，**不要再停下来询问 A/B**。
+- **环境锚点已复核**：分支 `codex/mot-v2-tracker`，起始 HEAD `ee8493c506fb0b599117bb0d32b9b5527d258472`；盲测密封 GT zip 哈希、盲测缓存封存清单哈希与 41 文件哈希、`train_blind_input` 零 `gt.txt`/零 `gt/` 目录均已复核未变；全套件起始基线 `2249 passed, 2 skipped`（56.21s）。
+- **选项 A（最后一次结构型双 dev 实验）已一次性跑完且 0 过门**：
+  - 模型代码零改动；主锚点 `mp_l2_s1`（=`cm_qfix_z1`）与次锚点 `mp_l3_s1`（=`off_l3_w00`）共 110 个 txt 逐字节一致、指标差 `0.0`；运行器退出码 `0`（141.9s）。
+  - 预注册 `G:\基准测试\_mot_v2_runs\specs\dual_dev_struct_twostage_newlife_prereg.json`（SHA-256 `99C22F49663B1A4BBA8EF0BA62076DC8B080A7588C8ECE06079376874B01F501`）；产物 `G:\基准测试\_mot_v2_runs\dual_dev_struct_twostage_newlife\`（`selection.json` SHA-256 `DA348B5BF4B40E3B3AFBB28151DF4CC5D5269489E9E422DBDBF88A035616A146`，`"selected_tag": null`）。完整契约与数据见 `docs/dancetrack-train-dev-blind-protocol.md` **1.3.0 §8**。
+  - 关键结论：`two_stage` 降 Frag/IDSW 但大幅伤 AssA/IDF1/HOTA（Pass A 混池抢高分、Pass B 排除 `misses>0`）；`strict_new_removal=False` 的未成熟轨不受 `track_buffer` 过期约束、跨帧苏醒抢配使双域 IDSW 反升。严禁拿 Option A 任何配置试跑盲测或已暴露集。
+- **当前正在执行**：按用户预授权自动进入 **B-算法**（隔离 Active/Lost 竞争池 + 有界窗口累计确认机制 + 新生轨独立低分补配），在沙箱 `consensus_tracker.py` 中实现默认关闭逐位等价开关与单测、全套件全绿后写新 `open('x')` 双 dev 预注册并一次性执行。B-算法若 0 过门**不再自动追加 dev 网格**，向用户汇报决定下一步；若过门也只冻结候选，盲测仍需另写独立预注册并获用户明确同意。
+
 ## 1. 五分钟环境快照（已核实）
 
 - **仓库与工作目录**：`E:\Vision Bata`（Windows，PowerShell 7）。Python 环境固定用 `venv\Scripts\python.exe`（Python 3.11.16），不要升级 `ultralytics`（保持 `8.4.148`，外部新 tracker 只在仓库外沙箱跑）。硬件：RTX 5080 Laptop（16GB VRAM，torch `2.11.0+cu128` 可用）、Ryzen AI 9 HX 370（12 核 24 线程）、内存 33.4 GB。
