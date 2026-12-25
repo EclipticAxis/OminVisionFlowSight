@@ -1,8 +1,8 @@
 # 赛道 B 系统级 SOTA 冲榜协议与官方渠道契约（MOT17 / MOT20 / DanceTrack）
 
-> **版本**：1.1.1（2026-12-25）
-> **范围**：赛道 B（系统级完全体冲榜）的目标与口径分离契约、官方 test 渠道与两档目标水位、训练与下载/上传纪律，以及首轮工程实现记录（§6）：DanceTrack test 图像本地零下载物化、自研在线核心 `benchmark/mot_v2_proto/system_tracker.py` 与 B2 双 dev 预注册初筛（0/16，`selected_tag=null`）、离线后处理 `benchmark/mot_v2_proto/offline_link.py`、clean-room ReID 训练与重嵌入模块 `benchmark/mot_v2_reid.py`（全部 clean-room，`ai/`、`rust/`、golden 零改动）。
-> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2281 passed, 2 skipped**；P3 产品落地**仍未触发**，20 条 `blind_reserved` 连图像也 100% 封存未动。B0 协议已提交 `28f29f0`，在线/离线/ReID 模块与 B2 初筛已提交 `2c47073`；B2 在线核心初筛 `selected_tag=null`（0/16）如实归档。**截至本交接落盘，用户尚未批准任何外部下载（D1–D6 均未批）**，下一棒开局须先取得 Q4 下载审批再下载；三个 CodaBench 竞赛 `starting_kit=None`（页面本无 starting kit 下载按钮，见 §7），未做任何官方上传）。
+> **版本**：1.1.2（2026-12-25）
+> **范围**：赛道 B（系统级完全体冲榜）的目标与口径分离契约、官方 test 渠道与两档目标水位、训练与下载/上传纪律；首轮工程实现记录（§6：DanceTrack test 物化、`system_tracker.py` 与 B2 初筛 `selected_tag=null`、`offline_link.py`、`mot_v2_reid.py`）与第二轮执行记录（§8：用户批准方案甲后 D1–D6 全部下载校验、MOT20 test 白名单物化 4,479 帧、S1 G: 盘独立 SAM2 沙箱与因果 smoke 三项逐位证明、`mot_v2_reid.py` 中文路径与 8 位帧名取图修复；全部 clean-room，`ai/`、`rust/`、golden 零改动）。
+> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2282 passed, 2 skipped**；P3 产品落地**仍未触发**，20 条 `blind_reserved` 连图像也 100% 封存未动。B0 协议已提交 `28f29f0`，首轮模块与 B2 初筛已提交 `2c47073`，第八次交接提交 `e78b550`；B2 初筛 `selected_tag=null`（0/16）如实归档。**1.1.2 进展**：用户已批准 Q4 **方案甲全包**（D1–D6 含 D3、D5 m/l/x 全项，SAM2 路线 A Meta 原生 `.pt`），全部下载校验与 MOT20 test 白名单物化完成（三大官方 test 图像现已 100% 本地就绪、零 GT），S1 G: 盘 SAM2 独立 venv 与因果 smoke 全绿，`mot_v2_reid.py` 中文路径/8 位帧名修复完成（详见 §8）。**下载批准不等于上传批准**：未做任何官方上传；MOT17 `10049` 与 MOT20 `10050` 账号均为“已申请待审核”，DanceTrack `14885` 已通过审核，但后续每次上传仍须单独预注册并取得用户对该次的明确同意。）
 
 ---
 
@@ -184,6 +184,8 @@ CodaBench 公开页混合了在线/离线、不同检测器、不同训练数据
 
 ### 4.3 本机已有资产与可复用现状（盘点已核实）
 
+> **1.1.2 更新**：本节 MOT20 test 图像“本地缺失”为 B0 时点记录；现已完成白名单物化（`G:\基准测试\MOTChallenge\MOT20\test`，4 序列 4,479 帧，0 GT），见 §8.2。
+
 - **GPU/软件**：RTX 5080 Laptop GPU（15.89 GiB 显存），PyTorch `2.11.0+cu128`（CUDA 可用），`ultralytics 8.4.148`，`torchvision 0.26.0+cu128`，`numpy 2.4.6`，`scipy 1.17.1`，`opencv 5.0.0.93`；`venv` 中无 `transformers`、无 `scikit-learn`（也不需要装进去）。
 - **本地权重**：`E:\Vision Bata\models\yolo26s.pt`（19.5 MB，COCO 预训练）；ReID `G:\基准测试\_models\osnet_x0_25_dynbatch.onnx`（0.82 MB，osnet-x0.25）。历史 `G:\基准测试\_finetune` 里的 2026-12-03 权重（`imgsz=640` 在 5 条序列上训的 yolo26s）**仅作历史存档，不用于正式候选**。
 - **MOT17 test 图像**：已在本地 `G:\基准测试\MOTChallenge\MOT17\test`，7 个测试序列 `01,03,06,07,08,12,14` 的 `-FRCNN` 图像全部完整（帧数分别 450/1500/1194/500/625/900/750，共 **5,919 帧**，分辨率含 1920×1080 与 640×480）；三个变体目录图像相同，私有推理只需跑 7 个 `-FRCNN` 目录。**MOT17 零下载即可推理！**
@@ -200,10 +202,14 @@ CodaBench 公开页混合了在线/离线、不同检测器、不同训练数据
 1. **用户在浏览器用自己的 CodaBench 账号注册三个竞赛**（不需要给代理密码）：
    - `10049`（MOT17）与 `10050`（MOT20）：`registration_auto_approve=False`，点击 Register 后需等组织者 `motchallenge` 审核——**越早提交注册申请越好**；
    - `14885`（DanceTrack）：`registration_auto_approve=True`，即时通过；
-   - 审核通过后，请把各竞赛页面提供的 **starting kit / 规则附件下载链接或下载好的 zip 路径**交给代理（仅作只读核对 seqmap、文件名与评测配置，绝不解压或读取任何 GT，starting kit 本身一般不含 test GT）。
+   - 审核通过后，请把各竞赛页面提供的 **starting kit / 规则附件下载链接或下载好的 zip 路径**交给代理（仅作只读核对 seqmap、文件名与评测配置，绝不解压或读取任何 GT，starting kit 本身一般不含 test GT）。**（1.1.2 更正：已实测三竞赛 `starting_kit=None`，页面本无 starting kit，无需再找或下载，见 §7 与 §8.5。）**
+   - **1.1.2 实际状态**：用户已回复 MOT17 `10049` 与 MOT20 `10050` 均为**已申请待审核**，DanceTrack `14885` **已通过审核可提交**（详见 §8.1）。
 2. **Q4 下载审批**：用户从 §5.2 清单里批准要下的项后，代理才执行下载（带断点续传与完整性校验，全部落 G: 盘新目录）。
+   - **1.1.2 实际状态**：用户已回复“批准方案甲”，D1–D6 全部下载并核验完成（见 §8.1）。
 
 ### 5.2 待审批下载清单（精确字节数 / 许可已用 HEAD 与 HF API 实测，未下载）
+
+> **1.1.2 更新**：标题“待审批/未下载”为 B0 时点状态；本表各项已按用户批准的方案甲全部下载完毕（SAM2 采用表中 `.pt` + yaml 的 Meta 原生路线，D4 因此未安装 `transformers`，只装 `hydra-core`/`iopath` 等纯 Python 小包，实际 PyPI 下载约 0.65 MB）。精确下载后字节与 SHA-256 见 §8.1。
 
 | 编号 | 下载项 | 来源 URL | 精确大小 / 估算 | 许可 | 用途 |
 |---|---|---|---|---|---|
@@ -351,6 +357,8 @@ CodaBench 公开页混合了在线/离线、不同检测器、不同训练数据
 
 ## 7. 交接前补遗（1.1.1，2026-12-25：用户截图与 CodaBench `terms`/`starting_kit` 核验）
 
+> **1.1.2 状态更新**：本节第 5 条“用户尚未批准下载”为 1.1.1 落盘时点状态，现已被用户“批准方案甲”取代（见 §8.1）；其余关于 `starting_kit=None`、许可、MOT20 入口确认与真实 zip 核验的结论继续有效。
+
 1. **没有 starting kit 下载按钮是正常的（不要再找）**：实测三个竞赛 phase API 中 `starting_kit` 字段**全部为 `None`**（`10049`、`10050`、`14885` 均只有一个 phase）。官方格式与许可规范就在网页 **`开始使用 → 参与`** 和 **`开始使用 → 术语`** 两个子标签页（以及 `阶段` 标签页），英文原文已保存在 `G:\基准测试\_mot_v2_runs\reference_papers_sota_tables\codabench_pages_text.json` 和 `evaluated_seqnames_from_public_submissions.json`。
 2. **许可条款原文（API `terms` 字段核实）**：MOT17 `10049` 与 MOT20 `10050` 均为 **CC BY-NC-SA 3.0**（署名-非商业性使用-相同方式共享 3.0，`https://creativecommons.org/licenses/by-nc-sa/3.0/deed.en`，组织者 `codabench@motchallenge.net`）；DanceTrack `14885` 为非商业研究专用、代码 MIT、每日最多 3 次、结果须为自有方法且禁用 test GT、联系人 Jinkun Cao（`jinkuncao@gmail.com`，标题含 `[DanceTrack]`）。
 3. **用户三张页面截图（2026-12-25 13:53–13:55）核验出的界面细节**：
@@ -360,3 +368,128 @@ CodaBench 公开页混合了在线/离线、不同检测器、不同训练数据
 4. **核验真实 zip 文件清单的路径**：匿名访问 `public_data` 详情（403）、`/api/submissions/{id}/`（404）和 `detailed_result` MinIO 直链（`AccessDenied`）均已实测受限——**不要绕过鉴权或反复重试匿名直链**。按官方 FAQ“下载现有提交并对比存档”，请用户在其**已登录浏览器**的 `结果` 标签页下载一条开放下载的公开提交 zip 到 G: 盘供只读核对文件名列表；TrackTrack 官方打包脚本 `tt_src/gen_test_file.py`（7 个 FRCNN 复制三后缀 + 非测试编号 dummy 文件）是本地已核实的官方提交参照。
 5. **Q4 下载审批状态**：本交接落盘时**用户尚未批准 §5.2 中 D1–D6 任何下载**（用户最后一条消息仅指出找不到 starting kit 并要求交接）。下一棒**未经用户明确回复批准不得下载任何数据集或模型权重**。
 6. **SAM2 权重格式区分（防下一棒踩坑）**：HuggingFace `facebook/sam2.1-hiera-small` 同时提供 `sam2.1_hiera_small.pt`（Meta 原生代码格式，配 `.yaml`）和 `model.safetensors`+`config.json`（HuggingFace `transformers` 的 `Sam2VideoModel` 格式）。用哪套代码就下哪种格式；若用 `transformers` 路线，下载前先用 HEAD/HF API 实测 `model.safetensors` 精确字节并纳入 Q4 用户确认。
+
+---
+
+## 8. 第二轮工程执行记录（1.1.2，2026-12-25：方案甲全量下载、MOT20 test 物化、S1 SAM2 沙箱与 ReID 取图修复）
+
+### 8.1 目标背景、用户批准原话与账号审核状态
+
+- 用户批准原话逐字存档于批准 manifest 的 `user_quote_exact` 字段，内容如下（块引用保留原始反引号字符）：
+
+> MOT17和MOT20测试集都是`已申请待审核`  ，DanceTrack已经可以提交，批准方案甲
+
+- **批准范围解释（已写入批准 manifest）**：
+  - 方案甲表格明确列出 `D1 + D2 + D3 + D4 + D5(m/l/x) + D6` 全项，D2/D3 为 `.pt`（`184,416,285` / `323,606,802` B）+ yaml；因此“批准方案甲”覆盖 D1、D2、D3、D4、D5（m/l/x 全要）、D6 全部六项，SAM2 走**路线 A（Meta 原生 `.pt` + Meta 官方 `sam2` 源码在 G: 盘隔离运行）**，不下载 HF `model.safetensors`、不安装 `transformers`。
+  - **上传边界不变**：批准 manifest 显式写死 `upload_authorized=False`。DanceTrack“已经可以提交”只是账号审核状态说明，**不是任何一次上传授权**；任何竞赛的任何一次上传仍须独立 `open('x')` 上传预注册 + 用户对该次单独明确同意。
+- **不可变下载批准 manifest（先于任何下载 `CreateNew`/`open('x')` 写入）**：`G:\基准测试\_mot_v2_runs\specs\track_b_q4_plan_a_download_approval_20261225T061719Z.json`，SHA-256 **`5CFD238BEE8BAF11A2A8D29EE17D991BB0D03A8C5ACEEDEA2F1616F413DE006E`**。
+- **下载完成 manifest（全部下载与物化核验后 `open('x')` 写入）**：`G:\基准测试\_mot_v2_runs\specs\track_b_q4_plan_a_download_completion_20261225T063152Z.json`，SHA-256 **`61CE0D6B5A58C42F5A096E0BA897BE8A12A03E91A6832DB80E13AD729E22E7E1`**。
+- **实际总下载量**：除 PyPI 外 10 个下载文件合计 **`5,911,584,258` B（约 5.912 GB）**（其中 SAM2 源码 zip `55,952,852` B，因仓库内自带演示媒体故大于纯代码体积，但仍在 D4 批准的 50–250 MB 预算内），加 D4 PyPI 包下载约 **0.65 MB**（`--dry-run` 实测轮子/源码包合计约 654 KB），总计约 **5.913 GB**，与方案甲预算一致。未下载任何未批准项。
+
+| 编号 | 本地路径 | 精确字节 | SHA-256 | 完整性与来源核验 | 许可 |
+|---|---|---:|---|---|---|
+| D1 | `G:\基准测试\_downloads\MOT20_full_5gb.zip` | `5,028,926,248` | `EBCF0E3D44E4F50B5357D24817E5DB485D777633D1B8CA9E8380D1C8437DBDD7` | `curl -C -` 断点续传（约 355s，均速 13.48 MB/s），字节精确匹配 HEAD | CC BY-NC-SA 3.0 |
+| D2 | `G:\基准测试\_models_trackb\sam2\sam2.1-hiera-small\sam2.1_hiera_small.pt` | `184,416,285` | `6D1AA6F30DE5C92224F8172114DE081D104BBD23DD9DC5C58996F0CAD5DC4D38` | 锁定 HF commit `ee5bba1d…`；SHA-256 与 HF LFS `X-Linked-ETag` 完全一致 | Apache-2.0 |
+| D2 yaml | `G:\基准测试\_models_trackb\sam2\sam2.1-hiera-small\sam2.1_hiera_s.yaml` | `3,761` | `632E5CD0104F5AB6CD4F9D2DFD80A8E7240E481AD7960A13CAD2AE3504B88DBD` | 精确字节匹配；运行时配 Meta 包内原生 config（见 §8.3） | Apache-2.0 |
+| D3 | `G:\基准测试\_models_trackb\sam2\sam2.1-hiera-base-plus\sam2.1_hiera_base_plus.pt` | `323,606,802` | `A2345AEDE8715AB1D5D31B4A509FB160C5A4AF1970F199D9054CCFB746C004C5` | 锁定 HF commit `b7320756…`；SHA-256 与 HF LFS `X-Linked-ETag` 完全一致 | Apache-2.0 |
+| D3 yaml | `G:\基准测试\_models_trackb\sam2\sam2.1-hiera-base-plus\sam2.1_hiera_b+.yaml` | `3,650` | `E73F9E9547B305040552EE943EBD3A34CEE5727A76FC2AB88B87F7B28B430754` | URL 中 `+` 编码为 `%2B`；精确字节匹配 | Apache-2.0 |
+| D4 src | `G:\基准测试\_downloads\sam2_src_2b90b9f5ceec907a1c18123530e92e794ad901a4.zip` | `55,952,852` | `FE93082A71A885A427894B1EAB76341768781B6B58A298A0717E03862097D137` | Meta commit `2b90b9f5ceec907a1c18123530e92e794ad901a4`；Zip Slip 检查后 656 成员解到 `G:\基准测试\_external_trackers\sam2-2b90b9f5ceec907a1c18123530e92e794ad901a4\` | Apache-2.0 |
+| D5 m | `G:\基准测试\_models_trackb\yolo26_pretrained\yolo26m.pt` | `44,255,705` | `401CEA9AB23AD19246FF7744859816BC599F350E93C9DD30367B6F0A0745D0B7` | 不可变 release tag `v8.4.0`（不用漂移 `latest`），字节与 GitHub API 一致 | AGPL-3.0（非商业学术研究） |
+| D5 l | `G:\基准测试\_models_trackb\yolo26_pretrained\yolo26l.pt` | `53,211,173` | `9FE3C544F2B19BEBAD7EA41E76D7AD3D88B7C2F10D11D24430C5311F6B32DB26` | 同上 `v8.4.0` | AGPL-3.0 |
+| D5 x | `G:\基准测试\_models_trackb\yolo26_pretrained\yolo26x.pt` | `118,667,365` | `9FDD44A31C504547FFB81D2C6D9E6DAC3493C8EAA8B0398D3F43BAE6C7003E92` | 同上 `v8.4.0` | AGPL-3.0 |
+| D6 | `G:\基准测试\_models_trackb\reid_pretrained\resnet50-11ad3fa6.pth` | `102,540,417` | `11AD3FA62CA79E40ADDFD354A8EC4B7C75143B3038B8D2A807FBC68DEAB379CA` | 实测精确 `102,540,417` B，SHA-256 前缀 `11ad3fa6` 与 PyTorch 官方文件名哈希前缀一致 | BSD-3-Clause |
+
+- 断掉的残卷 `G:\基准测试\_downloads\MOT20.zip`（`5,242,880` B）全程未读取、未覆盖；D1 使用新文件名 `MOT20_full_5gb.zip`。
+
+### 8.2 D1 MOT20 test 白名单物化（三大官方 test 图像至此 100% 本地就绪）
+
+- **物化脚本与清单**：脚本 `G:\基准测试\_mot_v2_runs\mot20_test_materialize_scripts\materialize_mot20_test.py`（SHA-256 `7A2E1AD0A9CAC1794007305AFDEC5E7D1A6247737D60BA8EF26E2F4D48767851`）；清单 `G:\基准测试\_mot_v2_runs\specs\mot20_test_materialization_manifest.json`（`open('x')`，SHA-256 **`A697443834C3693941FB7E3DD8397B6A684FE361A1B23581A69ECD074AACDEE5`**）。
+- **严格白名单**：只抽取 `MOT20/test/<seq>/img1/*.jpg` 与 `MOT20/test/<seq>/seqinfo.ini` 到事先不存在的新目录 `G:\基准测试\MOTChallenge\MOT20\test\`（`mkdir(exist_ok=False)`、文件 `open('xb')`、防路径穿越断言、`gt`/`det` 路径段显式拒绝）。
+- **零泄漏/零误触核验**：
+  - `zipfile` 每成员读取自动做 CRC-32 校验；每张图额外校验 JPEG SOI 魔数 `FF D8`；逐序列比对 `img1` 图像数精确等于 `seqinfo.ini` `seqLength`（帧号 `000001.jpg` 连续到 `seqLength`）。
+  - 跳过 `MOT20/train/` 成员 **8,960** 项与其他非白名单成员（`gt`/`det` 等）**18** 项——均未打开其字节；原 `G:\基准测试\MOTChallenge\MOT20\train` 完全未动。
+  - 目标目录内 `gt` 目录 = **0**、`gt.txt` = **0**、`det` 目录 = **0**。
+- **4 个 test 序列（恰好对应本地 train 之外的编号）**：`MOT20-04` = **2,080** 帧，`MOT20-06` = **1,008** 帧，`MOT20-07` = **585** 帧，`MOT20-08` = **806** 帧，合计 **4,479 帧**（文件总数 4,483 含 4 个 `seqinfo.ini`）。
+- **三大官方 test 图像现状总表（均 0 GT）**：
+
+| 数据集 | 本地图像根 | 测试序列数 | 总帧数 | 来源 | 状态 |
+|---|---|---:|---:|---|---|
+| MOT17 test | `G:\基准测试\MOTChallenge\MOT17\test`（私有推理只跑 7 个 `-FRCNN`） | 7 | **5,919** | 本地原有（零下载） | 已就绪 |
+| MOT20 test | `G:\基准测试\MOTChallenge\MOT20\test`（目录 `MOT20-04/06/07/08`） | 4 | **4,479** | 本次 D1 白名单物化 | 已就绪 |
+| DanceTrack test | `G:\基准测试\DanceTrack\test_input` | 35 | **38,551** | 本地 tar 白名单物化（协议 §6.1） | 已就绪 |
+
+### 8.3 S1 G: 盘独立 SAM2 环境与因果视频 smoke（三项逐位证明全过）
+
+- **G: 独立 venv**：`G:\基准测试\_venvs\sam2`（由 `C:\Users\asus\AppData\Local\Programs\Python311\python.exe -m venv` 创建，Python `3.11.16`）。
+  - 复用方式：G: venv 自身 `Lib\site-packages\zz_e_venv_readonly_append.pth`（仅一行 `E:\Vision Bata\venv\Lib\site-packages`）把 E: 的 `site-packages` 追加到 `sys.path` 末尾（实测 G: `site-packages` 在索引 6，E: 在索引 7）。子进程一律加 `-B` 或 `PYTHONDONTWRITEBYTECODE=1`，杜绝向 E: 写入 `.pyc`。
+  - 安装到 G: venv 的新包（`pip install --no-deps --no-build-isolation --no-cache-dir`，精确 pin）：`hydra-core==1.3.8`、`omegaconf==2.3.1`、`antlr4-python3-runtime==4.9.3`、`iopath==0.1.10`、`portalocker==4.5.0`、`tqdm==4.70.2`（E: 原本没有 `tqdm`），以及本地源码构建的 `SAM-2==1.0`（`SAM2_BUILD_CUDA=0`、`SAM2_BUILD_ALLOW_ERRORS=0` 关闭 CUDA C++ 扩展编译；`MANIFEST.in` 含 `recursive-include sam2 *.yaml`，已实测 G: `site-packages/sam2/configs` 完整存在）。
+  - **绝不使用 `pip` 默认构建隔离**：`pyproject.toml` 的 `build-system.requires` 含 `torch>=2.5.1`，若不加 `--no-build-isolation --no-deps` 会在隔离构建环境重新下载数 GB 的 torch——本流程已规避。运行工作目录必须在非 `sam2` 仓库父目录（如 `G:\基准测试\_mot_v2_runs`），避免 `build_sam.py` 的同名包遮蔽检查报错。
+  - **E: `venv` 零变化铁证**（记录于 completion manifest `e_venv_zero_change_proof`）：① 前后 `pip freeze --all` diff 行数 = **0**（基线 freeze SHA-256 `F7F64A61304FDD72E3561BE59F4E50BB9E49B84C4440961A76CAF290A94BD265`）；② `E:\Vision Bata\venv\Lib\site-packages` 文件总数前后均为 **47,294**，水位线 `2026-12-25T06:18:45Z` 之后新增/修改文件数 = **0**；③ `site-packages` 最大 `LastWriteTimeUtc` 前后均保持 **`2026-12-24T03:03:50.7073961Z`**（未变）。
+  - G: venv `pip freeze` 快照 `G:\基准测试\_venvs\_audit_snapshots\g_venv_pip_freeze_after_sam2.txt`（SHA-256 `4BA68C563D3C185F9A13EBE332A7962648191808CA87E25D1879ACEF396CED82`）；G: python 内实测 `torch 2.11.0+cu128`（`__file__` 指向 E: venv，CUDA 可用）、`cv2 5.0.0`、`numpy 2.4.6`。
+- **SAM2 模型实例化与配置口径**：
+  - 先 `import sam2`（自动执行 `initialize_config_module("sam2", version_base="1.2")`），再用 `from sam2.build_sam import build_sam2_video_predictor`；配置传 `config_name="configs/sam2.1/sam2.1_hiera_s.yaml"`（解析到 G: 包内 Meta 原生 yaml）+ 本地 `ckpt_path=<D2 .pt>`，`vos_optimized=False`（避免 `torch.compile` 慢编译），`device="cuda"`。Base+ 对应 `configs/sam2.1/sam2.1_hiera_b+.yaml` + D3 `.pt`。
+  - HF 下载的 yaml 与 Meta 源码内 `sam2/configs/sam2.1/` 同名 yaml 存在少量行差异（同字节数但内容非逐字节同），**Meta `.pt` 权重配 Meta 包内原生 config**（`build_sam.py` 中 `HF_MODEL_ID_TO_FILENAMES` 即如此映射）。
+  - 未编译 CUDA `_C` 扩展时，`fill_hole_area=8` 调用的 `fill_holes_in_mask_scores` 会打一次 `UserWarning` 并跳过孔洞填充（所有对比 run 同一代码路径，确定性一致；若后续 S4 需要孔洞填充后处理再单独评估编译，非当前必需）。
+  - 输出 `video_res_masks` 为 logits（前景阈值 `> 0.0`），`non_overlap_masks=False`（各目标掩码独立不互相抑制，适合逐轨与候选框计算 IoU）。
+- **Windows 中文路径与官方加载器踩坑（重要）**：
+  - `cv2.imwrite` / `cv2.imread` 在 Windows 遇到 `G:\基准测试\...` 非 ASCII 路径会静默失败（返回 `False` / `None`）；SAM2 官方 `load_video_frames` 用 PIL `Image.open` 读 JPEG，支持 Unicode 路径。合成图像落盘必须用 PIL 或 `cv2.imencode` 后写 bytes。
+  - 官方 `load_video_frames` 只支持 MP4（需 `decord`）或 JPEG 目录（按 `int(文件名主干)` 排序，因此 `000001.jpg` 可直接把 `img1` 目录传给 `video_path`）。但**严禁对长序列直接用官方 `async_loading_frames=True`**：`AsyncVideoFrameLoader` 后台线程会把所有帧永久存入 `self.images` 列表，1500 帧 1024² float32 约 **18.9 GB RAM**，同样会爆内存/显存。
+  - **Clean-room 解决方案 `LazyFrameList`**：只实现 `__len__` 与 `__getitem__(idx)`，每次按官方完全相同管线（PIL `convert("RGB").resize((1024,1024))` → `/255` → float32 `(3,H,W)` → ImageNet mean/std）即时读取 `images[idx]`，零 Python 堆缓存；配合 `offload_state_to_cpu=True`（SAM2 内部会把 `maskmem_features` 转 bfloat16 与 `pred_masks` 卸载到 CPU）与有界记忆剪枝 `prune_state`。
+- **有界剪枝数学依据与逐位验证**：本模型实测 `num_maskmem=7`、`memory_temporal_stride_for_eval=1`、`max_obj_ptrs_in_encoder=16`、`only_obj_ptrs_in_the_past_for_eval=True`、`max_cond_frames_in_attn=-1`、`clear_non_cond_mem_around_input=False`、`add_all_frames_to_correct_as_cond=False`。
+  - `_prepare_memory_conditioned_features` 对非条件帧最多回看固定距离（`max((num_maskmem-1)*stride+2, max_obj_ptrs_in_encoder)` 以内），`obj_ptr` 只回看过去 `max_obj_ptrs_in_encoder-1` 帧；因此在当前帧 `t` 剪掉 `< t - keep`（`keep = max_read_dist + 8`，例如 26）的 `non_cond_frame_outputs` / 旧 `point_inputs` / 旧 `frames_tracked` 键在数学上不可能被后续读取。
+  - 每个目标仅在出生帧（尚未跟踪帧，`is_init_cond_frame=True`）调用一次 `add_new_points_or_box` → 进 `cond_frame_outputs`（每轨 cond 数恒为 **1**）；中途框校正只在已跟踪帧（`t in frames_tracked_per_obj` 之后）调用且 `add_all_frames_to_correct_as_cond=False` → 进 `non_cond_frame_outputs`（随窗口剪枝，cond 数不膨胀）。
+  - **在线流式调用铁律**：`propagate_in_video` 生成器在启动时固定 `batch_size` 与 `obj_ids`，因此中途新出生目标不能塞进旧的长生成器；必须每帧（或每个小段）以 `start_frame_idx=t, max_frame_num_to_track=1` 新建生成器拉取单帧后关闭（births 先 `add_new_points_or_box` 再 `propagate`；re-prompt 放在该帧 `propagate` 之后以落入 non-cond）。
+- **GPU smoke 实测结果（纯合成 36 帧 `640x360` 移动方块 + 第 12 帧第 3 个目标出生，零真实数据触碰）**：
+  - 结果 JSON `G:\基准测试\_mot_v2_runs\sam2_s1_smoke_result_v2.json`（SHA-256 **`244C47BF1F55C30B1D6BF17B51F947F57F0138DBE9326CAEBF3487981CC086BC`**）；脚本 `G:\基准测试\_mot_v2_runs\sam2_smoke_scripts\sam2_s1_smoke_v2.py`（SHA-256 `079B73973333A36BB54E7A054B16CED7D91B0D3636936A9EBB1E3A8018E3760A`）。
+
+| 验证项 | 方法 | 实测结果 |
+|---|---|---|
+| 懒加载像素逐位等价 | `LazyFrameList[k]` 对官方 `init_state` 张量 `torch.equal`（抽样 k=0,1,7,12,35）与 state 键集合全等 | 全部 True |
+| B：出生 prompt + 有界剪枝无损 | `LazyFrameList` + `prune_state`（每轨 non-cond 峰值恒 25 条）对官方 `init_state` 无剪枝（non-cond 增长到 35）逐帧掩码 `torch.equal` | 36/36 帧逐位相等（True） |
+| C：每 4 帧中途框校正 + 有界剪枝无损 | 同上，加每 4 帧对已跟踪目标做框校正 re-prompt | 36/36 帧逐位相等（True） |
+| D：前缀因果一致性（无未来帧泄漏） | 同一全长 `num_frames=36` 懒加载列表，只跑前 24 帧停止，对比前 24 帧与跑满 36 帧的前 24 帧输出 | 24/24 帧逐位相等（True） |
+| 分割质量 sanity | 第 0 帧两个框 prompt 的掩码（logits>0）与合成真值框 IoU | 0.9325 / 0.9419 |
+| 资源与速度 | 模型加载 0.95 s；峰值 CUDA 显存 3.1977 GiB；每次单帧步进调用（2–3 目标）约 0.24–0.50 s/帧 | 通过 |
+
+- **对 S4 工程设计的直接指导（性能解耦）**：单帧 Python 循环逐对象 `track_step` 成本随活跃轨数线性增长，若在网格搜索的每个关联参数候选上都现场重跑 SAM2 将不可承受。**因此 S4 应采用“预计算因果 SAM2 线索缓存”**：按固定的、不随候选关联权重变化的 prompt 规则（例如仅由检测框或单一冻结参考轨迹出生/更新规则驱动）逐帧因果跑一遍 SAM2，预计算每帧“掩码轨迹框 + 与各候选检测框的 mask IoU / IoA / 掩码质量分”落盘为 G: 盘 `.npz` 线索缓存；仓库内 `SystemMotTracker` 用默认关闭的新开关消费该缓存（关闭时与当前 `SystemMotTracker` `np.array_equal` 逐位等价，单测锁定），关联网格搜索只在极快的 numpy 跟踪器上跑。若做“跟踪器输出实时反馈给 SAM2”的紧耦合版本，单列为独立昂贵实验并在预注册中写明只跑极少量冻结候选。
+
+### 8.4 `mot_v2_reid.py` 中文路径 / 8 位帧名 / 新缓存 meta 修复（1.1.2）
+
+- **根因（两个真实环境硬阻塞 + 一个元数据丢失）**：
+  1. DanceTrack `train_dev` 图像实际文件名为 8 位零填充（如 `00000001.jpg`，主会话已核实），而旧 `mot_v2_reid.py` 在 `_FrameCache.get_rgb` 与 `extract_reid_into_new_cache` 两处硬编码 `f"{frame:06d}.jpg"`（png 兜底也 6 位）——直接跑 DanceTrack 必然 `FileNotFoundError`。
+  2. 两处都用 `cv2.imread(str(img_path))` 解码——Windows 下 `G:\基准测试\...` 含中文 `基准测试`，`cv2.imread` 返回 `None` 直接抛 `RuntimeError`（与 smoke v1 中 `cv2.imwrite` 静默失败同源）。旧单测只在 ASCII 临时目录写 6 位文件名，未能覆盖这两个条件。
+  3. 重嵌入输出 `meta.json` 原先是全新小字典，丢掉了源缓存的 `dataset`/`split`/`det_key`/`det_description`/`has_p3`/`p3_dim`/`has_gmc`/`tf_name` 等键（`load_sequence` 虽不依赖它们，但下游分发工具可能需要）。
+- **修复契约（`ai/`、`rust/`、产品 golden 零改动，不涉及双实现等价 P3）**：
+  - 新增 `_resolve_seq_frame_paths(seq_dir)`：每个序列目录只扫描一次，按文件整数主干 `int(p.stem)` 建 `1-based 帧号 -> Path` 映射（兼容 6 位、8 位及任意一致零填充的 `.jpg/.jpeg/.png`）；若同一目录出现映射到同一整数的重复主干（如 `1.jpg` 与 `000001.jpg`）立即抛 `ValueError` 拒绝歧义；每帧查找 O(1) 不做逐框文件系统探测。
+  - 新增 `_read_bgr_unicode(img_path)`：用 `np.fromfile(str(p), dtype=np.uint8)` + `cv2.imdecode(..., cv2.IMREAD_COLOR)`（与仓库 `benchmark/mot_v2_features.py` 的 `read_frame_bgr` 同一原理），支持非 ASCII 路径且保持顶层无 `cv2` import（`assert_import_clean` 继续通过）。
+  - `_FrameCache` 按 `(image_root, seq_name)` 缓存帧映射表；`extract_reid_into_new_cache` 用 `t + 1`（1-based）查表与 Unicode 解码；`meta_out = dict(meta_src)` 后覆盖更新 `schema_version/sequences/seq_meta/source_fingerprints/has_reid/reid_dim/reid_reembed_contract`，保留源缓存元数据键，并在 `reid_reembed_contract` 记录 `frame_lookup` 与 `unicode_safe_decode` 契约字符串。写后原有严格校验（`xyxy/conf/frame_offsets/feat_p3` 与源 `np.array_equal`、`gmc` 全等、`feat_reid` 行数与 L2 范数）保持不变。
+  - 代码 SHA-256 变化：`benchmark/mot_v2_reid.py` 由 1.1.0 的 `CC2CEDC6F94921B5FE4B0D46466172C00D264B8582DF7F2FE2425C13AD6B66B4` 变为 `11416354487F132019C9A400F0B01275BE0DF352F98A4B09A824F5E191DD0774`（§6.5 历史段落里的旧哈希为修复前快照，正式训练以本节新哈希为准）。
+  - 新增第 5 项单测 `test_unicode_path_and_8digit_frames_reid_train_and_reembed`：在含中文的非 ASCII 目录树下、用 8 位文件名跑 1 epoch CPU ReID 训练（`last.pt` 存在、`best.pt` 不存在、CE/triplet 损失有限）→ 重嵌入新缓存（框/GMC 精确保留、特征 2048 维且 L2 归一、`meta.json` 源 `dataset/split/det_key/has_gmc` 保留）→ 重复数字主干冲突抛 `ValueError`；测试文件新 SHA-256 `B6AE9B64B5A30DC0A366E777F36DFBDC833545FBFDA4A96693CE03F4488D5CE2`。
+  - 全套件实测 **2282 passed, 2 skipped**（65.20s，新增 1 项测试、无回归）。
+- **S2 训练执行前必须注意的既有代码特性**：
+  - `train_reid_sgd` 只把 `manifest_path` 文件哈希嵌入 `last.pt`（`manifest_sha256`），**不自动核对传入超参是否等于 manifest 字段**——S2 运行器必须在调用前逐项断言传入的 `epochs`/`lr`/`weight_decay`/`num_classes_per_batch`/`num_instances_per_class`/`batches_per_epoch`/`triplet_margin`/`img_hw`/`seed`/`min_visibility`/`min_track_frames` 等与 manifest 完全一致。
+  - `train_reid_sgd` 的 `num_workers` 参数在函数体内未使用，读图是单进程 `_FrameCache(max_items=32)`：PK 随机跨序列采样使 32 帧 LRU 命中率极低，每批 128 框可能触发约百次 1080p/720p 全帧解码，CPU 解码会成为主要瓶颈。S2 正式训练前先评估加入默认 `io_workers=1`（默认完全保持现有顺序行为）的有序并发解码（`ThreadPoolExecutor.map` 保证按输入顺序产出 RGB 帧，`cv2.imdecode`/`np.fromfile` 不消耗 Python/torch RNG，故后处理增广与 SGD 采样顺序不变），并用 `io_workers=1` 对 `io_workers=4` 在 CPU 短训后 `backbone_state_dict` 逐参数 `torch.equal` 单测锁定等价；相关参数写死进训练 manifest。严禁把 `G:\基准测试\_finetune` 的历史 `best.pt` 用作骨干或任何用途（本模块骨干只用刚下载校验的 D6 `resnet50-11ad3fa6.pth`）。
+
+### 8.5 S3/S4 源码预审补充契约与维护指南（下一棒直接照此避坑）
+
+- **S3 Ultralytics `val=False` 陷阱与零验证训练契约（已逐行核实 `venv` 内 `ultralytics==8.4.148` 源码）**：
+  - `trainer.py` 第 628 行 `if self.args.val or final_epoch or ...: self.validate()`：即使 `val=False`，最后一个 epoch 仍会强制验证；随后 `save_model()`（第 800–801 行）按 `self.best_fitness == self.fitness` 写 `best.pt`；训练循环结束后第 675 行还调用 `final_eval()`（第 977–990 行）对 `best.pt`/`last.pt` 再跑验证并 `strip_optimizer`。
+  - `data/utils.py` 第 590–599 行强制要求 `data.yaml` 有 `train` 与 `val` 键；`trainer.py` 第 303 行 `_setup_train` 即使 `val=False` 也会 `get_dataloader(val..., mode="val")` 构建 `test_loader`（构建本身会扫描标签缓存，所以 `val` 不能指向空目录或不存在路径）。
+  - `EarlyStopping.__call__`（`torch_utils.py:1117`）在 `fitness is None` 时直接返回 `False`（不会早停，固定轮次安全）。
+  - **合规零验证实现方式（clean-room 子类，延迟 import ultralytics）**：继承 `DetectionTrainer`，覆写 `validate(self)` 直接返回 `({}, None)`（不调用 `super()`，绝不迭代 `self.test_loader`）并覆写 `final_eval(self)` 为 `pass`；训练参数传 `val=False`、`plots=False`、`save=True`、`exist_ok=False`、`project=<G: 新目录>`、`name=<固定实验名>`、`seed=<固定值>`、`deterministic=True`、`epochs=<固定轮次>`。此时：
+    1. 全程零张验证图片被评估，`results.csv` 只含 `epoch,time,train/*loss,lr/*`（`self.metrics={}`）；
+    2. `trainer.best_fitness` 全程为 `None` → `best.pt` 与 `last.pt` 来自同一 `serialized_ckpt` 字节缓冲区，训练结束后必须断言 `sha256(best.pt) == sha256(last.pt)` 作为“未按指标选 checkpoint”的密码学证明；
+    3. 下游推理只准显式加载 `<project>/<name>/weights/last.pt`（严禁把 `best.pt` 传给任何 `YOLO(...)` 或 `weights=`），并记录 `last.pt` 的 SHA-256（Ultralytics `last.pt` 内含固定最后一轮 EMA 权重与优化器状态，不 strip 以保持保存原貌，直接 pin SHA-256）；
+    4. `data.yaml` 的 `val:` 指向同一训练集图像目录（仅为满足加载器构建，且由上面第 1 条保证永不迭代），绝不允许把 `half_val`、`blind_reserved`、MOT20 `test` 或旧 `val` 放进 `data.yaml`。
+  - 标签转换契约：严格 `class==1` 且 `conf>0`（MOT 的行人 `conf=1`，distractor/ignore 为 `conf=0` 或 `class!=1`，与 `parse_gt_person_boxes` 一致）；图像按目录实际帧列表排序（DanceTrack 是 8 位名，label 文件名必须与图像 `stem` 完全一致）；像素 `xywh` 先裁剪到图像边界并剔除 `w<=0` 或 `h<=0`，再转归一化 `0 cx cy w h`；图像用同卷硬链接（`os.link`）到 G: 新目录零拷贝（参考 `benchmark/prepare_mot17_yolo.py`），MOT17 只用 7 个 `-FRCNN` 目录（严禁 `-DPM`/`-SDP` 重复 3 份采样）；所有图像/标签/权重/run 全放 G: 新目录，不进 git。
+- **S3 `extra_dets` 候选池契约（已逐行核实 `system_tracker.py` 与缓存/评测代码）**：
+  - `SystemMotTracker.update(dets, *, gmc=None, dt=1.0, extra_dets=None)` 的 `extra_dets` 必须是 `DetFrame`（不是裸 ndarray），读取 `.xyxy`、`.conf`、`.feat_reid`。若 `extra_dets.feat_reid` 给了非零 L2 特征（用我们的 ResNet50 重嵌入提取），extra 列会正常参与余弦 `d_app`（`no_app_on_low` 不屏蔽 extra）；若未给特征或零向量则外观项完全为 0（只剩几何+conf+`penalty_extra`）。主池与 extra 池 `feat_reid` 维度必须一致（都用 2048 维 ResNet50 特征）。
+  - `extract_reid_into_new_cache` 对缓存中所有框（不按 conf 过滤）都计算非零 L2 特征——因此给 extra 池单独建缓存并重嵌入即可获得全量低分框外观（旧 OSNet 构建器对 `conf<0.1` 置零向量，不能照搬其低分零特征缺陷）。
+  - **集合差与去重必须在数据侧完成**：tracker 对 main 与 extra 不去重，且 NMS 0.95 池（`dets_95`）与 NMS 0.80 主池（`dets`）来自同一次模型前向时，存活框 `xyxy/conf` 浮点值一致。差集规则必须预先写进 dev 预注册（例如剔除与任一主池框 `IoU >= iou_dedup` 的候选，`iou_dedup` 固定如 `0.99` 或精确坐标 conf 相等规则），不得边跑边拍脑袋改。
+  - **缓存存放**：`detections.npz` schema 固定 5 键，不能往里面硬塞第 6 个 `extra` 键破坏 schema 校验。把主池与 NMS 0.95 池分别建成独立 `det_key` 缓存目录（显式指定含 NMS 值与权重的 `det_key`，防止默认 key 不含 NMS 而互相覆盖），保留 `gmc.npz`；在 runner 侧按帧构造 `extra` 的 `DetFrame` 列表后，用一个 15 行的 adapter 包装 tracker（实现 `reset()` 与 `update(dets, *, gmc=None, dt=1.0)`，内部调 `self.t.update(dets, gmc=gmc, dt=dt, extra_dets=self._extra[t])`），即可原样复用 `run_tracker_sequence` / `write_mot_results` / `run_trackeval_for_tags`（`run_tracker_sequence` 本身在 `benchmark/mot_v2_eval.py:39-73` 不支持 `extra_dets` 参数，不改公共文件）。
+  - 已知语义（读源码确认）：extra 列不进 `high_ids`/不出生/不进 score_calib/不更新外观 EMA；只参与成熟轨统一池且 `conf>=eff_low`，付 `penalty_extra`（默认 0.4）；GMC 只 warp 已有 track 预测框（不 warp extra 框本身，符合几何定义）；被 extra 匹配上的 track 照常输出且 `score` 取该检测 `conf`。
+- **S2 本地验证与文档同步纪律**：
+  - S2 ReID 重嵌入缓存输出到新 G: 根目录（如 `G:\基准测试\_mot_v2_cache_trackb\...`，排他创建），`half_dev` 五个条件缓存（`A2_orig/A2_pow18/A2_lin06/A2_pow06/A1_orig`）各自对应一个输出条件缓存目录；`half_dev` 的 `image_root` 传 `G:\基准测试\MOTChallenge\MOT17\train`（缓存只含前 H 帧框，重嵌入按 `t+1` 取前 H 帧图像精确对应，GT 只在 TrackEval 阶段从 `gt_half_dev` 读取）；DanceTrack `train_dev` 的 `image_root` 传 `G:\基准测试\DanceTrack\train_dev`。
+  - 本地跟踪/关联/离线后处理选参只用 `train_dev`（20 条）与 `half_dev`（五条件）双 dev 预注册；锚点 `cm_qfix_z1` 与同输入参照复跑并核验历史 txt 哈希/指标差 `0.0`（若改换 L1 新特征底座，锚点对比口径要在预注册中写清“同 L1 新特征下的基线对照”与“旧 L1 历史参照”两种关系，禁止混淆因换输入带来的增益与关联算法本身的增益——同一新 L1 特征下比较关联开关/线索消融才是算法贡献的干净证据）。
+  - 本协议及后续步骤每次内容向改动继续递增版本号、更新状态头实测 pytest 数、同步 `PROJECT_BIBLE.md`（§11.2/§16.1/§11.3）与 `docs/mot-v2-tracker-handoff.md` 顶部进度块，跑 Markdown 围栏与 GFM 表格列数检查与 `git diff --check`，显式路径 `git add` 本地提交，不 push。
+- **历史 starting kit 措辞统一废止说明**：本协议 §3.2 表格、§3.4/§3.6、§5.1 及 1.4.0 隔离协议 §3.5 中残留的“下载 starting kit 核对”字样，一律以 §7（`starting_kit=None`，三竞赛均实测无 starting kit）与 §8 为准作废；文件清单/dummy 规则按 §7 第 4 条用用户已登录浏览器下载开放下载的公开提交 zip（或参考 TrackTrack `gen_test_file.py`）核验后 pin 进打包预注册。

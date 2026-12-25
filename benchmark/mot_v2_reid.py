@@ -1,4 +1,4 @@
-"""Clean-room pedestrian ReID training (fixed-epoch SGD, last.pt only) and cache re-embedding.
+r"""Clean-room pedestrian ReID training (fixed-epoch SGD, last.pt only) and cache re-embedding.
 
 Track B L1 module. Top-level imports are stdlib + numpy ONLY (torch/torchvision/cv2 are
 imported lazily inside functions), so importing this module never pulls heavy runtime
@@ -16,6 +16,10 @@ Hard contract (Track B protocol `mot-trackb-system-sota-protocol.md`):
   paths; forbidden to touch `train_blind*` or `_sealed*`). Boxes (`xyxy`, `conf`),
   `feat_p3`, and `gmc` are preserved unchanged from the source cache; only `feat_reid`
   is replaced with L2-normalized embeddings from the trained `last.pt` backbone.
+- Frame image lookup maps 1-based integer frame number to the file's integer stem
+  (supports both MOT 6-digit `000001.jpg` and DanceTrack 8-digit `00000001.jpg`), and
+  decoding is Windows Unicode-path safe (`np.fromfile` + `cv2.imdecode`, never raw
+  `cv2.imread` on non-ASCII paths such as `G:\基准测试\...`).
 """
 
 from __future__ import annotations
@@ -50,6 +54,44 @@ def sha256_file(path: Path | str) -> str:
         for b in iter(lambda: f.read(4 * 1024 * 1024), b""):
             h.update(b)
     return h.hexdigest().upper()
+
+
+def _resolve_seq_frame_paths(seq_dir: Path | str) -> dict[int, Path]:
+    """Build 1-based integer frame -> image Path map once per sequence directory.
+
+    Keys are ``int(p.stem)`` so both 6-digit MOT frames and 8-digit DanceTrack frames
+    (as well as any consistent zero-padding) resolve without per-crop filesystem probes.
+    Duplicate integer stems (e.g. ``1.jpg`` alongside ``000001.jpg``) are refused.
+    """
+    seq_dir = Path(seq_dir)
+    if not seq_dir.is_dir():
+        raise FileNotFoundError(f"缺少图像目录: {seq_dir}")
+    out: dict[int, Path] = {}
+    for p in seq_dir.iterdir():
+        if not p.is_file() or p.suffix.lower() not in (".jpg", ".jpeg", ".png"):
+            continue
+        if not p.stem.isdigit():
+            continue
+        num = int(p.stem)
+        if num in out:
+            raise ValueError(f"图像帧号数字主干冲突: {out[num].name} vs {p.name}")
+        out[num] = p
+    if not out:
+        raise FileNotFoundError(f"图像目录内无数字命名帧: {seq_dir}")
+    return out
+
+
+def _read_bgr_unicode(img_path: Path) -> np.ndarray:
+    """Unicode-safe BGR decode on Windows (cv2.imread returns None on non-ASCII paths)."""
+    import cv2
+
+    buf = np.fromfile(str(img_path), dtype=np.uint8)
+    if buf.size == 0:
+        raise FileNotFoundError(f"图像文件为空或不可读: {img_path}")
+    bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+    if bgr is None:
+        raise RuntimeError(f"图像解码失败: {img_path}")
+    return bgr
 
 
 def parse_gt_person_boxes(
@@ -226,6 +268,7 @@ class _FrameCache:
         self.max_items = max_items
         self.data: dict[str, tuple[int, np.ndarray]] = {}
         self.order: list[str] = []
+        self.seq_maps: dict[str, dict[int, Path]] = {}
 
     def get_rgb(self, image_root: Path, seq_name: str, frame: int) -> np.ndarray:
         key = f"{seq_name}:{frame}"
@@ -235,18 +278,15 @@ class _FrameCache:
             return self.data[key][1]
         import cv2
 
-        seq_dir = image_root / seq_name / "img1"
-        img_path = seq_dir / f"{int(frame):06d}.jpg"
-        if not img_path.is_file():
-            # fallback png if jpg absent
-            alt = seq_dir / f"{int(frame):06d}.png"
-            if alt.is_file():
-                img_path = alt
-            else:
-                raise FileNotFoundError(f"帧图像不存在: {img_path}")
-        bgr = cv2.imread(str(img_path), cv2.IMREAD_COLOR)
-        if bgr is None:
-            raise RuntimeError(f"图像解码失败: {img_path}")
+        root_key = f"{image_root}::{seq_name}"
+        fmap = self.seq_maps.get(root_key)
+        if fmap is None:
+            fmap = _resolve_seq_frame_paths(Path(image_root) / seq_name / "img1")
+            self.seq_maps[root_key] = fmap
+        img_path = fmap.get(int(frame))
+        if img_path is None:
+            raise FileNotFoundError(f"帧图像不存在: root={image_root} seq={seq_name} frame={frame}")
+        bgr = _read_bgr_unicode(img_path)
         rgb = np.ascontiguousarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
         self.data[key] = (len(rgb), rgb)
         self.order.append(key)
@@ -576,22 +616,17 @@ def extract_reid_into_new_cache(
         ]
         batch_meta = []
         batch_tensors = []
+        fmap = _resolve_seq_frame_paths(image_root / s / "img1")
 
         for t in range(L):
             fr = seq.dets[t]
             m = len(fr.xyxy)
             if m == 0:
                 continue
-            img_path = image_root / s / "img1" / f"{t + 1:06d}.jpg"
-            if not img_path.is_file():
-                alt = image_root / s / "img1" / f"{t + 1:06d}.png"
-                if alt.is_file():
-                    img_path = alt
-                else:
-                    raise FileNotFoundError(f"缺少图像: {img_path}")
-            bgr = cv2.imread(str(img_path), cv2.IMREAD_COLOR)
-            if bgr is None:
-                raise RuntimeError(f"图像解码失败: {img_path}")
+            img_path = fmap.get(t + 1)
+            if img_path is None:
+                raise FileNotFoundError(f"缺少图像: seq={s} 1-based frame={t + 1} under {image_root / s / 'img1'}")
+            bgr = _read_bgr_unicode(img_path)
             rgb = np.ascontiguousarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
             for ri in range(m):
                 box = fr.xyxy[ri]
@@ -635,7 +670,8 @@ def extract_reid_into_new_cache(
             "src_detections_npz_sha256": sha256_file(src_cache_dir / s / "detections.npz"),
         }
 
-    meta_out = {
+    meta_out = dict(meta_src)
+    meta_out.update({
         "schema_version": int(meta_src.get("schema_version", 1)),
         "sequences": seq_names_sorted,
         "seq_meta": seq_meta_out,
@@ -650,8 +686,10 @@ def extract_reid_into_new_cache(
             "source_cache_dir": str(src_cache_dir),
             "image_root": str(image_root),
             "xyxy_conf_p3_gmc_preserved_exact": True,
+            "frame_lookup": "int_filename_stem_1based_supports_6_or_8_digit_zero_padding",
+            "unicode_safe_decode": "np_fromfile_plus_cv2_imdecode",
         },
-    }
+    })
     write_cache_meta(out_cache_dir, meta_out)
 
     # Post-write strict verification (meta.json already written so load_sequence works)

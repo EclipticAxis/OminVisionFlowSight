@@ -206,3 +206,103 @@ def test_top_level_import_no_heavy_side_effect():
         ["benchmark.mot_v2_reid"],
         ["torch", "cv2", "transformers", "sklearn", "trackeval", "trackers"],
     )
+
+
+def test_unicode_path_and_8digit_frames_reid_train_and_reembed(tmp_path: Path):
+    """Regression: DanceTrack uses 8-digit names and real data roots contain non-ASCII (G:\\基准测试).
+
+    Exercises BOTH train_reid_sgd (_FrameCache) and extract_reid_into_new_cache under a
+    non-ASCII directory tree with 8-digit filenames, and checks source meta fields survive.
+    """
+    torch = pytest.importorskip("torch")
+    cv2 = pytest.importorskip("cv2")
+    from benchmark.mot_v2_cache import load_sequence, save_sequence_cache, write_cache_meta
+    from benchmark.mot_v2_reid import _resolve_seq_frame_paths
+    from benchmark.mot_v2_types import DetFrame, SeqMeta
+
+    root = tmp_path / "基准测试_非ASCII根"
+    img_root = root / "images"
+    src_cache = root / "src_cache"
+    out_cache = root / "out_cache"
+    seq_names = ["seqA", "seqB"]
+    rng = np.random.default_rng(7)
+
+    for s in seq_names:
+        sdir = img_root / s
+        (sdir / "img1").mkdir(parents=True)
+        (sdir / "seqinfo.ini").write_text(
+            f"[Sequence]\nname={s}\nimDir=img1\nframeRate=20\nseqLength=4\nimWidth=80\nimHeight=80\nimExt=.jpg\n",
+            encoding="utf-8",
+        )
+        frames = []
+        for f in range(1, 5):
+            rgb = rng.integers(0, 255, size=(80, 80, 3), dtype=np.uint8)
+            ok, buf = cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+            assert ok
+            # 8-digit DanceTrack-style filename, Unicode-safe write
+            (sdir / "img1" / f"{f:08d}.jpg").write_bytes(buf.tobytes())
+            x = 8.0 + f * 2.0
+            frames.append(DetFrame(
+                xyxy=np.array([[x, 10.0, x + 24.0, 50.0]], dtype=np.float32),
+                conf=np.array([0.8], dtype=np.float32),
+                feat_reid=np.zeros((1, 4), dtype=np.float32),
+            ))
+        sm = SeqMeta(name=s, im_width=80, im_height=80, seq_length=4, frame_rate=20.0)
+        save_sequence_cache(src_cache / s, sm, frames, gmc=np.eye(2, 3, dtype=np.float32)[None].repeat(4, axis=0))
+    write_cache_meta(src_cache, {
+        "schema_version": 1,
+        "dataset": "synthetic_unicode_test",
+        "split": "train_dev",
+        "det_key": "synthetic_det",
+        "has_p3": False,
+        "has_gmc": True,
+        "sequences": seq_names,
+        "seq_meta": {s: {"im_width": 80, "im_height": 80, "seq_length": 4, "frame_rate": 20.0} for s in seq_names},
+    })
+
+    gt_map = {}
+    for s in seq_names:
+        gpath = root / "gt" / s / "gt" / "gt.txt"
+        gpath.parent.mkdir(parents=True)
+        gpath.write_text(
+            "".join(f"{f},1,{8 + 2 * f},10,24,40,1,1,0.95\n" for f in range(1, 5)),
+            encoding="utf-8",
+        )
+        gt_map[s] = gpath
+    samples, stats = collect_tracklet_samples(gt_map, min_track_frames=2, min_visibility=0.2)
+    assert stats["num_classes"] == 2
+
+    manifest = root / "manifest.json"
+    manifest.write_text(json.dumps({"epochs": 1, "unicode_smoke": True}), encoding="utf-8")
+    tr_info = train_reid_sgd(
+        seq_image_roots={s: img_root for s in seq_names},
+        samples=samples, num_classes=2, out_dir=root / "train_out", manifest_path=manifest,
+        epochs=1, num_classes_per_batch=2, num_instances_per_class=2, batches_per_epoch=1,
+        img_hw=(64, 32), device="cpu", allow_random_init_for_smoke=True, seed=3,
+    )
+    assert (root / "train_out" / "last.pt").is_file() and not (root / "train_out" / "best.pt").exists()
+    log_line = json.loads(Path(tr_info["loss_log_path"]).read_text(encoding="utf-8").strip().splitlines()[-1])
+    assert np.isfinite(float(log_line["train_ce_mean"])) and np.isfinite(float(log_line["train_triplet_mean"])), (
+        f"训练损失非有限值: {log_line}"
+    )
+
+    info = extract_reid_into_new_cache(
+        src_cache_dir=src_cache, out_cache_dir=out_cache, image_root=img_root,
+        checkpoint_path=tr_info["last_pt_path"], seq_names=seq_names, batch_size=4, device="cpu",
+    )
+    assert info["feature_rows_written_and_verified"] == 8
+    meta_out = json.loads((out_cache / "meta.json").read_text(encoding="utf-8"))
+    assert meta_out["dataset"] == "synthetic_unicode_test"
+    assert meta_out["split"] == "train_dev"
+    assert meta_out["det_key"] == "synthetic_det"
+    assert meta_out["has_gmc"] is True and meta_out["reid_dim"] == 2048
+    for s in seq_names:
+        assert all(fr.feat_reid.shape == (1, 2048) for fr in load_sequence(out_cache, s, require_reid=True).dets)
+
+    # Duplicate integer stem ambiguity is refused deterministically
+    dup_dir = root / "dup_stem" / "img1"
+    dup_dir.mkdir(parents=True)
+    (dup_dir / "1.jpg").write_bytes(b"x")
+    (dup_dir / "000001.jpg").write_bytes(b"y")
+    with pytest.raises(ValueError, match="冲突"):
+        _resolve_seq_frame_paths(dup_dir)
