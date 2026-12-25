@@ -1,8 +1,8 @@
 # 赛道 B 系统级 SOTA 冲榜协议与官方渠道契约（MOT17 / MOT20 / DanceTrack）
 
-> **版本**：1.1.7（2026-12-25）
+> **版本**：1.1.8（2026-12-25）
 > **范围**：赛道 B（系统级完全体冲榜）的目标与口径分离契约、官方 test 渠道与两档目标水位、训练与下载/上传纪律；§6 首轮模块与 B2 初筛、§8 方案甲下载物化与 S1 SAM2 沙箱、§9 S2 `io_workers` 与训练前契约，以及 §10 工程推进记录（S2 MOT17 `last.pt` 完成与 DanceTrack 启动前 `str==Path` 事故及不可变 manifest v2 替代；S3 零验证 `last.pt` 检测训练模块、三域 YOLO 训练数据集与资源预算链式预注册；S4 `SystemMotTracker` 默认关闭 `mask_mix` 接入与改前快照 1,200 次逐位对拍、SAM2 动态移除/重生因果 smoke、当前 PyTorch 未编 FlashAttention 导致必须开 BF16 autocast 的实测结论、YOLO26 `end2end` 与 NMS 原地改写坑）；全部 clean-room，`ai/`、`rust/`、golden 零改动。
-> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2303 passed, 2 skipped**；P3 产品落地**仍未触发**，20 条 `blind_reserved` 连图像也 100% 封存未动，未做任何官方上传。S2 跨域 ReID 预注册 0/4 与 R3 关联校准预注册 0/8（其中 `c_w07_n0_t070` 过 7/8 仅卡 M `minA2`）均已全量通过 B2 锚点铁证并如实记 `selected_tag=null`（§10.6/§10.8）；已按 `no_escape` 停止线**停止继续追加纯关联权重校准网格**，后续只推进已布防的正交强机制队列（S2b MOT20 ReID 正在训练 → S3 三检测器 `last.pt` → Post-S3 强检测双 NMS dev 缓存与 S4 因果 SAM2 掩码线索及其已预注册消融）。）
+> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2303 passed, 2 skipped**；P3 产品落地**仍未触发**，20 条 `blind_reserved` 连图像也 100% 封存未动，未做任何官方上传。三个域（MOT17、DanceTrack、MOT20）的 ReID `last.pt` 均已完成固定 30 轮训练，**18 份 2048 维重嵌入缓存**全部生成并校验（S2 12 份 + S2b MOT20 6 份，§10.9）；S3 三域 `yolo26l` 检测器微调已按链 v2 预注册（`batch=4`、各域固定 `epochs` 预算规则与 `warmup_epochs=1.0`）进入训练队列，完成后自动唤醒已守候的 Post-S3 总队列。）
 
 ---
 
@@ -647,6 +647,22 @@ CodaBench 公开页混合了在线/离线、不同检测器、不同训练数据
   2. **权重尺度与阈值方向清晰**：同为 `w_app=0.7, t=0.70`，非归一化 `normalize_cost_weights=False`（`n0`）比归一化 `n1` 显著更稳（`n0` 7/8 过门且 D/M IDSW 双降；`n1` D IDSW 升到 1679、M 均值 HOTA 掉 0.265）——说明跨域新外观特征用固定全局权重尺度更能保持代价阈值一致性，而逐对按有效权重归一化会改变低 IoU 配对的相对代价门。`init_match_thr` 从 `0.70` 放宽到 `0.80` 在 8 格中一致恶化 IDSW 与 M 指标（放进错误候选）。
   3. **R 系列防过拟合停止线（`no_escape` 锁定）**：连续两轮基于旧检测框+跨域 ReID 的关联权重面板（S2 0/4、R3 0/8 但出现 7/8 单门擦边）已充分说明：**在继续微调 `w_app`/`minA2` 相关参数去追最后一个 `m3` 门，会显著增加对已多次使用的 `half_dev`/`train_dev` 的选参过拟合风险**。因此本项目**明确停止**继续追加纯关联权重/阈值小修网格（禁止在没有新模态/新检测输入的前提下再开 R4/R5 去扫 `w_app∈{0.8,0.9}` 或单独扫 `m3` 灵敏度）。R3 中 `c_w07_n0_t070` 等未过门配置仅作对照分析记录，严禁拿去跑 `blind_reserved`、`half_val`、MOT20 train、旧 DanceTrack `val`。
   4. **后续唯一推进路径（已预注册/已布防的正交强杠杆）**：等待正在自动排队的 ① S2b MOT20 ReID（在训）；② S3 三域微调检测器 `yolo26l` `last.pt`（提 DetA/框质量与松 NMS `extra_dets` 候选池，直接改变跟踪输入分布而非磨阈值）；③ Post-S3 队列生成的强检测双 NMS dev 缓存与因果 SAM2 掩码传播线索（新模态几何先验）；并在它们各自的**已预先写死门**（§10.7 S3 检测器消融与 S4 `mask_mix` 消融）上做一次性预注册验证。若这些正交杠杆在允许 dev 过门确立系统候选，再按 B3 协议在本地 dev 跑通完整流水线稳定性并生成冻结说明与上传候选包，逐次向用户申请官方上传授权。
+
+### 10.9 S2b MOT20 ReID 完成恢复、S3 合成微基准修复与链 v2 固定预算（1.1.8）
+
+- **MOT20 ReID 训练已完成且 `last.pt` 无需重训（结果摘要 KeyError 的不可变恢复）**：
+  - 原 `run_s2b_mot20_chain.py` 完成了 MOT20 ReID 全部固定 30 epochs / 2,400 步训练，生成 `last.pt` 并于 `16:54:26` 通过训后代码/git/blind 哈希核验（`train_loss_log.jsonl` 完整记录 `epoch=1..30`，第 30 轮累计 `1931.98s`），随后**在组装结果摘要字典**时因读取 `spec["git_commit"]` 而 manifest 中字段名为 `git_commit_at_manifest_write` 抛 `KeyError('git_commit')`，发生在 `write_json_x` 与任何重嵌入之前（结果 JSON 当时未创建，`best.pt` 也始终不存在）。
+  - 恢复脚本 `G:\基准测试\_mot_v2_runs\s2_reid_scripts\run_s2b_mot20_reembed_recovery.py` **不重训**，独立回读 `last.pt`（`weights_only=True`）验证 `epoch=30`、`feat_dim=2048`、内嵌 `manifest_sha256` 等于 manifest 实测 SHA `4B5BED9A…EC71`、`pretrained_weights_sha256` 等于 D6 SHA `11AD3FA6…379CA`，并用 `open('x')` 补写原本不存在的 `track_b_s2b_reid_train_result_mot20_train.json`（完整记录 KeyError 原因与恢复脚本哈希）。
+  - MOT20 ReID `last.pt` 实测 SHA-256：**`5F1A7F05391B7CD5E4064E87B7C5B9E32E96D1C66450012BE6D230BD1B35997E`**（路径 `G:\基准测试\_models_trackb\reid_mot20_train_rn50_e30_p32k4_b80_s20261225\last.pt`）。train CE/triplet 首末轮 `6.74` 区间随机基线收敛至末轮 CE `0.381`、triplet `0.220`（纯训练日志，不作选模）。
+  - 恢复脚本随后跑完原计划的 **6 份 MOT20 ReID 重嵌入缓存**到 `G:\基准测试\_mot_v2_cache_trackb\reid_s2\reid_mot20_rn50\`（`train_dev` `296,740` 行耗时 `339.5s`；`half_dev` 4 个 A2 条件各 `113,689` 行耗时 `74–79s`；`A1_orig` `36,836` 行耗时 `34.1s`；框/conf/GMC 逐位不变写后校验全过），并写出规范标记 `track_b_s2b_mot20_reembed_completion.json`（SHA-256 **`ECEAFA075D74C18C09F54A512459B8A28757F2B52B636751F39320BEC6486E5C`**），退出码 `0`。**至此三个域 ReID `last.pt` 与 18 份重嵌入缓存全部就绪。**
+- **S3 微基准 v1 失败根因与 WDDM 共享显存分页实证（为什么微基准非常有必要）**：
+  - 链 v1 在 `17:23:53` 准时写出链预注册（`94F7F893…`）后跑微基准即报错退出，**任何检测器训练均未开始**：① 用 `YOLO(pt).model` 拿到的是 checkpoint 中的 **EMA 推理张量模型**（`inference_mode` 下生成，实测 **`requires_grad=False` 参数为 0/558**），而 `DetectionTrainer.get_model` 是新建 YAML 可训练模型后 `model.load(...)` 迁移权重；② YOLO26 `model.loss(batch)` 返回 `(shape=[3] 的三分量 loss 向量, dict)`，训练器是 `loss.sum()` 后才 backward（我们漏了 `.sum()`）；③ `BaseModel.load` 接收的是模型对象而非路径字符串（传已加载的 `src` 模型对象）。
+  - **WDDM 换页大坑实测**：`yolo26l` 在 `imgsz=1280` 训练步（含 AMP 与 `ModelEMA`）时，`batch=4` 峰值分配仅 **`10,911.9 MiB`**、速度 `0.336s/步`（约 11.9 图/秒）；`batch=6` 峰值分配飙到 **`16,164.1 MiB`**（超过 15.89 GiB 物理显存，触发 Windows WDDM 共享显存换页），速度暴跌至 **`7.19s/步`（0.834 图/秒，慢约 14 倍）**；`batch=8` 更是在换页中挂起超过 4 分钟（为系统资源安全终止微基准进程，GPU 恢复 699 MiB 空闲）。若凭直觉选 `batch=6/8` 训练数小时将直接陷入换页灾难。**本协议预注册的 `peak_allocated_mib ≤ 12,500 MiB` 规则成功在训练前拦截了该陷阱。**
+  - 修正后的 `s3_det_gpu_benchmark_v2.py`（纯合成张量、可训练 `nc=1` `DetectionModel` + `ModelEMA` + AMP SGD）干净测出 `batch=4`（`10,911.9 MiB`、`0.336s/步`）与 `batch=5`（`13,575.4 MiB`、`0.418s/步`），基准 JSON `G:\基准测试\_mot_v2_runs\specs\track_b_s3_det_gpu_benchmark.json`（`open('x')`，SHA **`A54DFB78A14A573011F1E965732B2D25340F9E4AE79561C34C48E0B622F68044`**，内含 batch 6/8 换页实测备注），按规则确定选中 **`batch=4`**。
+- **S3 链 v2 固定预算（在任何检测器训练前 `open('x')` 写入 `track_b_s3_det_chain_prereg_v2.json`）**：
+  - `mot_v2_det_train.py` 增加显式 keyword-only `warmup_epochs: float = 1.0`（新 SHA `93E60DCF83D9A02F355BE120F45CB4265286B70B98413A7B602D311F33DEA4D3`），`run_s3_one_det_train.py` 的 `EXPECTED_PARAM_KEYS` 同步包含 `"warmup_epochs"`；模块 4 项单测与全套件 **`2303 passed, 2 skipped`**（72.41s）全过。
+  - 固定 `batch=4`（由 `≤12,500 MiB` 规则选定）；固定 `epochs` 按**图像浏览预算公式**（替代原先秒数公式在 `EPOCH_MIN=8` 夹取下对大数据集失控跑数小时的问题）：`epochs = min(12, max(3, round(36000 / N_images)))`——在任何训练前预先写死，结果 **`MOT17` = 7 轮**（`N=5316`）、**`MOT20` = 4 轮**（`N=8931`）、**`DanceTrack` = 3 轮**（`N=21597`）；固定 `imgsz=1280, lr0=0.002, warmup_epochs=1.0, close_mosaic=3, seed=20261225, workers=6, amp=True`。
+  - 每域仍先写独立 `open('x')` manifest `track_b_det_train_<domain>_manifest.json` 再启独立训练子进程（只用 `last.pt`、`best.pt` 仅哈希字节证明相等、`FixedLastEpochDetectionTrainer` 零验证），三域顺序 `mot17_train → mot20_train → dancetrack_train_dev`；完成后写出规范 `track_b_s3_det_chain_completion.json`，自动唤醒一直守候的 Post-S3 总队列（`track_b_post_s3_gpu_queue_completion.json` 前会依次做 S3 允许 dev 双 NMS 缓存、S4 冒烟与 S4 全量 D/M 掩码线索）。
 ---
 
 ## 9. S2 ReID 训练契约与预检记录（1.1.3，训练前锁定）

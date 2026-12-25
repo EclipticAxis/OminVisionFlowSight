@@ -314,6 +314,7 @@ def train_detector_fixed_last_epoch(
     device: str = "0",
     amp: bool = True,
     close_mosaic: int = 3,
+    warmup_epochs: float = 1.0,
 ) -> dict[str, Any]:
     """Train detector for fixed `epochs` using local `weights_path`; only `last.pt` is valid."""
     import json  # noqa: F401
@@ -361,7 +362,7 @@ def train_detector_fixed_last_epoch(
         "optimizer": "SGD",
         "momentum": 0.937,
         "weight_decay": 0.0005,
-        "warmup_epochs": 3.0,
+        "warmup_epochs": float(warmup_epochs),
         "cos_lr": False,
         "patience": 100,
         "pretrained": True,
@@ -460,7 +461,7 @@ def train_detector_fixed_last_epoch(
         "init_weights_path": str(weights_path.resolve()),
         "init_weights_sha256": actual_w_sha,
         "data_yaml_info": data_info,
-        "fixed_hyperparams": {k: overrides[k] for k in ("epochs", "imgsz", "batch", "lr0", "lrf", "optimizer", "momentum", "weight_decay", "seed", "deterministic", "amp", "close_mosaic")},
+        "fixed_hyperparams": {k: overrides[k] for k in ("epochs", "imgsz", "batch", "lr0", "lrf", "optimizer", "momentum", "weight_decay", "warmup_epochs", "seed", "deterministic", "amp", "close_mosaic")},
         "torch_version": torch.__version__,
         "ultralytics_version": __import__("ultralytics").__version__,
         "elapsed_seconds": round(elapsed_s, 2),
