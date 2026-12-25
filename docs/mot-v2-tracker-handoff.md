@@ -3,6 +3,25 @@
 > **交接时间与定位**：2026-12-24 深夜（分支 `codex/mot-v2-tracker`）。用户要求停下当前执行、整理任务级最终目标与全部已完成成果交给下一个 Agent 继续。**当前没有任何后台实验在跑**（已核实实验 Python 进程为 0），也没有正在等待收割的后台任务。
 > **使用方式**：下一 Agent 先读本节（自包含），再按顺序读 `AGENTS.md`、`PROJECT_BIBLE.md` §16/§17、以及 DanceTrack 专项契约 `docs/dancetrack-train-dev-blind-protocol.md`（1.2.0）。下文第六、五、四次交接及更早快照仅作历史细节参考，冲突一律以本节和专项文档 1.2.0 为准。
 
+## TOP-最新：赛道 B 系统级冲榜进行中（2026-12-25，覆盖下文所有“A/B 待选”历史状态）
+
+> **最新定位**：用户已明确最终目标是**官方主流测试集刷榜与撰写 SOTA 论文**，并批准了推荐方案——**转向赛道 B（系统级完全体路线）**。此前 tracker-only 赛道 A 的 5 轮 dev 预注册全部负结果已经归档（见下文 §0 与专项协议 1.4.0），**不再自动追加任何赛道 A 的 dev 网格**。
+
+- **当前 HEAD / 状态**：分支 `codex/mot-v2-tracker`（未 push）。此前已落盘提交 `3412448`（Option A 记录）与 `906b8f0`（B-算法开关与消融，全套件 `2259 passed, 2 skipped`）。本 `TOP-最新` 块随 Track B 协议文档一起以新的 `docs` 提交落盘（短 sha 由会话回复告知，不自引用）。
+- **Track B 完整契约文档**：`docs/mot-trackb-system-sota-protocol.md`（**1.0.0**，新 Agent 先做 Track B 工作前**必读全文**），同步 `docs/tracking-quality-benchmark.md`（**0.2.7**）。B0 只读核验快照：`G:\基准测试\_mot_v2_runs\specs\track_b_b0_channels_sota_assets_snapshot.json`，SHA-256 `A945D4DC5896238838F8C08D0E23721EDE11C3D46421427EE2B0FBF6E2A4E1E4`。
+- **已核实的官方渠道与规则（重要更新，覆盖旧“MOT17 未核实”）**：
+  - MOT17 官方 test = [CodaBench `10049`](https://www.codabench.org/competitions/10049/)（phase `16382` Current，每日最多 1 次/24h 间隔，**人工审核注册** `registration_auto_approve=False`）；MOT20 = `10050`（日限 1/24h，**人工审核**）；DanceTrack = `14885`（日限 3/累计 100，`registration_auto_approve=True` 即时通过）。**用户需在自己的浏览器 CodaBench 账号里尽早注册这三个竞赛**（无需给代理密码），审核通过后下载 starting kit 供只读核对打包规则。
+  - 官方 Participation 明文禁止服务器训练/调参：“If you want to present results of your method with various settings… submit only one result to the test server!”。代理铁律：**每次上传前单独写预注册并征得用户对该次明确同意；只上传在本地 dev 冻结的里程碑，绝不拿返回分数调参或多候选挑冠军**。
+  - **目标水位勘误**：DanceTrack 已发表最高 HOTA 是 **SAM2MOT（AAAI 2026）`75.8`**（MOTIP CVPR 2025 `73.7`），不是 66.5；CodaBench 公开榜首 `90.50`（AssA 90.0）属异常水位，不作目标。MOT17 存档已发表最高 `67.544`（公开页第 1 `71.09`），MOT20 存档已发表最高 `67.469`（公开页第 1 `71.75`、第 4 名降到 `67.49`）——**主攻 MOT17 + MOT20，DanceTrack 对比已发表线**。SAM2MOT 的 AssA 达 `72.2`（DetA 仅 79.7）来自 SAM2 掩码传播记忆，是我们的 L2 在线核心重点验证的机制方向之一。
+- **严守的授权与红线边界（用户已确认）**：
+  - `blind_reserved` 20 序列**连图像都 100% 封存**（不用于检测器/ReID 训练、不跟踪、不评测、不读密封 GT，密封哈希未变）。
+  - 已暴露 train GT（MOT17 train / MOT20 train）**仅允许固定超参固定轮次 SGD 训练网络权重**，一律用 **`last.pt`**（**禁用 `best.pt`**），绝不拿其跟踪评测分数选模型/调参；本地关联/后处理调参只在 `train_dev`（20 条）与 `half_dev`（五条件）或登记的外部公开验证集上做；`half_val`、MOT20 train、旧 DanceTrack `val` 仍禁调参/试跑。
+  - `E:\Vision Bata\venv` 不可变（`ultralytics 8.4.148` 不动，不装 `transformers`/`sklearn`）；SAM2 等外部重型推理放 G: 盘独立环境，仓库代码纯 numpy/scipy 或读缓存。
+  - **Q4 下载审批**：D1 `MOT20.zip`（`5,028,926,248` B，MOT20 test 图像本地缺失）、D2 SAM2.1 Small（`184,416,285` B，Apache-2.0）、D3 Base+（`323,606,802` B）、D4 G: 隔离 SAM2 包（估 50–250 MB）、D5 YOLO26 m/l/x（`44,255,705`/`53,211,173`/`118,667,365` B）、D6 torchvision ResNet50（约 97.8 MB）已列成精确清单在协议 §5.2，**未经用户明确批准不下载**。DanceTrack test（35 序列 38,551 图、tar 内 GT 成员为 0）与 MOT17 test（7 序列 5,919 帧）**本地已具备图像，零下载即可物化/推理**。
+
+---
+
+
 ## 0. 本会话最终交接快照（2026-12-25：用户授权链 A → B-算法已完整跑完，均未过门；盲测 100% 零暴露，停住等用户拍板下一步）
 
 > **使用优先级**：本 `## 0` 是 2026-12-25 新会话的最终状态快照，**覆盖下方第七次交接 §5“用户尚未在 A/B 之间做选择”的旧状态**。下文其余资产路径、盲测哈希、TrackEval 口径、TrackTrack `dataset` 规则依然有效。

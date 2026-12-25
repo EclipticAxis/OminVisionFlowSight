@@ -1,6 +1,6 @@
 # 跟踪质量量化基准：MOT17 / MOT20 / DanceTrack
 
-> **版本**：0.2.6 — 2026-12-24
+> **版本**：0.2.7 — 2026-12-25
 > **范围**：批次 0 评测基建的基准选型与协议定型；约束后续所有滤波器/关联层改造（NSA-KF、OCM、HMIoU、TCM、ORU 等）的量化验收方式。不涉及跟踪器行为变更。
 > **状态**：评测基建与 MOT17 / MOT20 / DanceTrack 缓存评测均已落地；MOT20 train 已下载并已完成盲测。当前**已暴露、禁止回头调参**的集合：MOT17 `half_val`（`half_dev` 仍可调参）、MOT20 train 全部划分、DanceTrack `val`。**新隔离阵地已生效**：DanceTrack `train` 40 序列按预注册哈希规则切为 `train_dev`（20 条可调参）与 `blind_reserved`（20 条 GT 密封、盲测缓存预封存，见 [dancetrack-train-dev-blind-protocol](dancetrack-train-dev-blind-protocol.md) 1.0.0）。
 >
@@ -38,7 +38,7 @@
 | **DanceTrack** | `train` 留出盲测 20 序列（`blind_reserved`；明文目录 `DanceTrack\train_blind_input` 无 GT） | ❌（GT 已密封 zip；盲测缓存已封存） | **一次性本地盲测池** | 只有候选在 dev 过预注册提名门、并另写独立盲测预注册后才可运行一次；严禁预试或调参 |
 | **DanceTrack** | val（GT 公开，25 序列） | ✅ | **已暴露，仅作确认性证据**（原“主迭代基准”废止） | Round-2 已跑过一次完整盲测并查看结果；**严禁**据此调参重刷，日常调参改用 `train_dev` 或 MOT17 `half_dev` |
 | **MOT17** | train（`half_dev` 前半段可调参；`half_val` 后半段已暴露） | ✅ | **主场景基准**（`half_dev` 可调参） | 监控行人场景；`half_dev` 已多轮选参，新 dev 可结合 DanceTrack `train_dev` 做跨域稳健性对照，`half_val` 禁止重刷 |
-| **MOT17** | test | ❌（GT 不公开；**现行官方提交渠道待独立核验**） | 里程碑候选（渠道未确认前不作承诺） | 旧 MOTChallenge 站 2026-04-16 转静态存档；不得由 MOT20 / DanceTrack 的 CodaBench 渠道外推 MOT17 渠道 |
+| **MOT17** | test（7 个测试序列：`01,03,06,07,08,12,14`） | ❌（GT 不公开；**现行官方渠道已核实为 CodaBench 竞赛 `10049`**） | 赛道 B 主冲榜目标之一（冻结后上传） | 旧站存档页 `motchallenge.net/data/MOT17/` 明文链接至 `https://www.codabench.org/competitions/10049/`；phase `16382` `Current`、每日最多 1 次（页面写 24 小时间隔）、**账号需组织者人工审核**（`registration_auto_approve=False`） |
 | **MOT20** | train（4 序列，GT 公开，已下载） | ✅ | **已暴露，禁止回头调参**（原“泛化抽查”废止） | 私有 `full` 预注册盲测已完成并查看结果（§9/§11 见 `mot-v2-tracker-design.md`）；4 序列统计噪声大，不作日常调参集 |
 | **MOT20** | test | ❌（GT 不公开；官方 CodaBench 在线评测可用） | 最终官方盲测 | 冻结后一次性提交；禁止用于调参 |
 | **DanceTrack** | test（35 序列，GT 私有） | ❌（GT 不公开；官方 CodaBench 在线评测已核实活跃） | 最终官方盲测（CodaBench `14885`） | 冻结且经用户明确授权后才可上传；每日上限 3 次、总上限 100 次；禁止拿服务器反馈调参 |
@@ -48,6 +48,7 @@
 - MOT17 train 的纵向对照协议一经选定（全序列 vs 半分）即冻结写入基线报告，禁止中途更换口径制造"提升"。
 - **2026-11-27 修订**：旧 MOTChallenge 网站转为静态存档；当时 test 横向对照引用存档 leaderboard 与公开结果 CSV。
 - **2026-12-24 再修订**：MOT20 现行官方评测位于 [CodaBench 竞赛 10050](https://www.codabench.org/competitions/10050/)，Testing Phase 活跃且无截止日期。官方规则要求 zip 根目录八个序列结果文件、每行 10 列，两次提交至少间隔 24 小时并建议一种方法设置只提交一次；只能在最终冻结后提交，严禁用服务器反馈调参。MOT17 不因本条自动推定存在现行提交渠道，需另行核验。
+- **2026-12-25 四修订（MOT17 官方渠道独立核实）**：`https://motchallenge.net/data/MOT17/` 静态存档页明确写明 `New submissions are evaluated on Codabench` 并链接到 [CodaBench 竞赛 `10049`](https://www.codabench.org/competitions/10049/)（phase `16382` `Current`，`max_submissions_per_day=1`，页面写明 24h 间隔与“只提交一次设置，勿在 test 服务器上比较多种设置”条款，`registration_auto_approve=False` 需人工审核）。MOT17 `test` 本地图像（7 序列 5,919 帧）已在 G: 盘就位。
 - **2026-12-24 三修订（DanceTrack 渠道与公开榜口径）**：DanceTrack test 现行官方评测为 [CodaBench 竞赛 14885](https://www.codabench.org/competitions/14885/)（`Test Phase` `Current` 至 2039-12-31，HOTA 主排序，每天最多 3 次、每人累计最多 100 次，非商业研究许可）。实测公开榜前 176 条公开成绩榜首已达 HOTA 90.50、≥70 HOTA 有 70 条，混有离线/系统级方法；GitHub 手工维护的 `LEADERBOARD.csv` 仅收录 OC-SORT（55.7）。因此**“纯在线同输入 SOTA（口径 A）”与“官方 CodaBench 公开总榜第一”必须分赛道报告**。MOT17 官方渠道仍需单独核验。详细快照哈希见 [dancetrack-train-dev-blind-protocol](dancetrack-train-dev-blind-protocol.md) §3.5。
 - 数据集根目录：`G:\基准测试\`（`MOTChallenge\MOT17|20\`、`DanceTrack\val`、`DanceTrack\train_dev`、`DanceTrack\train_blind_input`（无明文 GT）、`_downloads\` 原始压缩包；盲测 GT 密封于仓库外 `G:\基准测试\_sealed_blind_gt\`）；既有脚本以 `--root` 参数接收，禁止硬编码。
 
@@ -169,5 +170,6 @@ MOT17 train / FRCNN 公开检测 / 7 序列（02/04/05/09/10/11/13）：
 
 - 数据集、det 缓存、TrackEval 输出临时目录一律 git 排除；仅 `benchmark/results/` 报告入库。
 - 协议口径（split、检测缓存版本、stride 矩阵）变更属破坏性变更：需更新本文版本号并重测基线。
+- **赛道 B（系统级官方 test 冲榜）**：完整契约、已发表 SOTA 水位勘误（DanceTrack 已发表 HOTA 最高为 SAM2MOT `75.8` / MOTIP `73.7`，而非 TrackTrack 子集表的 66.5）、CodaBench 实时公开榜线、训练/`last.pt`/`blind_reserved` 封存/下载审批/逐次上传授权规则见专项协议 [mot-trackb-system-sota-protocol](mot-trackb-system-sota-protocol.md)（1.0.0）。
 - 离线 runner 复用 `DetectionTracker` 公开接口，不得为评测在跟踪器内加评测专用分支。
 - 与 `docs/rust-tracker-core.md` §3.3 修改契约叠加适用：任何跟踪行为变更仍须双实现同步 + 等价测试 + golden 更新 + 全套件通过。
