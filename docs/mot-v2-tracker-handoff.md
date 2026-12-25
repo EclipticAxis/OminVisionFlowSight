@@ -1,7 +1,10 @@
-# 当前最新执行进展块（2026-12-25，协议 1.1.2：方案甲下载/物化、S1 SAM2 沙箱、ReID 取图修复；先读此块再读下方第八次交接）
+# 当前最新执行进展块（2026-12-25，协议 1.1.3：方案甲下载/物化、S1 SAM2 沙箱、ReID 取图与 io_workers 就绪；先读此块再读下方第八次交接）
 
 > **定位**：本块是第八次交接之后的**最新状态增量**，与下方第八次交接共同构成当前完整上下文。凡第八次交接中的“用户尚未批准下载 D1–D6”“MOT20 test 本地缺失”等时点描述，均已被本块取代；红线、目标水位、授权边界与预注册 SOP 不变。完整证据、哈希与源码契约见 `docs/mot-trackb-system-sota-protocol.md` **1.1.2 §8**。
 > **红线复核**：20 条 `blind_reserved` 连图像/GT/缓存 100% 未触碰（仅按 SOP 核验容器哈希、41 缓存哈希与 0 GT 元数据）；`ai/`、`rust/`、产品 golden 零改动；未做任何官方上传，未 push；未往 E: `venv` 安装/修改任何包。
+
+> **1.1.3 增量（最新）**：上一批 5 文件已本地提交 `9312446c4f8f1395bf5ada814478c7bf3f90bb1b`（未 push）。随后 `mot_v2_reid.py` 按协议 §8.4/§9.1 加入 `io_workers`（默认 `1` 逐行不变；`>1` 用 `ThreadPoolExecutor.map` 并发纯解码裁剪、工作线程零 RNG、主线程按原顺序串行跑增广），新增第 6 项单测证明 `io_workers=1` 与 `4` 的 `backbone_state_dict` 全张量 `torch.equal` 且损失日志逐项相等，全套件实测 **2283 passed, 2 skipped**（74.34s）。当前 `mot_v2_reid.py` SHA-256 为 **`9751D135BF928EF36470380C71E547DA32AF3D19F90F63D75931C3E05E844990`**（下方 §C 旧哈希为 1.1.2 时点），`tests/test_mot_v2_reid.py` SHA-256 为 `B905731256F4AE0FA1F04ABB1EE9F74F944B3E964B0209E1795D341CA7CFD917`（6 项全过）。
+> **S2 训练前预检与固定超参已锁定（协议 1.1.3 §9）**：预检 JSON `G:\基准测试\_mot_v2_runs\specs\track_b_s2_reid_preflight_stats_20261225.json`（SHA `645C9EBC…FC538`）确认 MOT17 7 个 `-FRCNN` train GT 得 509 类/89,682 样本、DanceTrack `train_dev` 20 序列得 199 类/169,332 样本（采集参数 `min_track_frames=4, max_crops_per_identity=3000, min_visibility=0.2, seed=20261225`）。两域固定超参为 `epochs=30`、PK `32x4`、`batches_per_epoch=80`（共 2400 固定步）、`lr=3e-4`、`weight_decay=5e-4`、`triplet_margin=0.3`、`img_hw=(256,128)`、`io_workers=8`、`seed=20261225`，骨干只用本地 D6（SHA `11AD3FA6…379CA`），只用 `last.pt`；训练 manifest 路径、`out_dir`（两目录当前均不存在）见协议 §9.2 表。ReID 消融采用“同固定 `SystemMotTracker` 配置（直接取 B2 预注册 `l1_w00_n0_m3`、`l1_w00_n1_m3`、`l1_w00_n1_m2`、`l0_w00_n1_m3` 四格原参数）下配对比较 + 身份不相交跨域 ReID（MOT17 ReID→DanceTrack `train_dev`、DanceTrack ReID→MOT17 `half_dev`）为主证据 + 旧 `anchor_cm_qfix_z1` 在 `old_osnet512` 上与历史逐字节核对”，正式 runner 预注册 JSON 在重嵌入缓存完成后、跟踪启动前 `open('x')` 写入。
 
 ## A. 当前 Git / 测试 / 账号 / 授权快照
 

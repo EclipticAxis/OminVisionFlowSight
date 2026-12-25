@@ -1,8 +1,8 @@
 # 赛道 B 系统级 SOTA 冲榜协议与官方渠道契约（MOT17 / MOT20 / DanceTrack）
 
-> **版本**：1.1.2（2026-12-25）
-> **范围**：赛道 B（系统级完全体冲榜）的目标与口径分离契约、官方 test 渠道与两档目标水位、训练与下载/上传纪律；首轮工程实现记录（§6：DanceTrack test 物化、`system_tracker.py` 与 B2 初筛 `selected_tag=null`、`offline_link.py`、`mot_v2_reid.py`）与第二轮执行记录（§8：用户批准方案甲后 D1–D6 全部下载校验、MOT20 test 白名单物化 4,479 帧、S1 G: 盘独立 SAM2 沙箱与因果 smoke 三项逐位证明、`mot_v2_reid.py` 中文路径与 8 位帧名取图修复；全部 clean-room，`ai/`、`rust/`、golden 零改动）。
-> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2282 passed, 2 skipped**；P3 产品落地**仍未触发**，20 条 `blind_reserved` 连图像也 100% 封存未动。B0 协议已提交 `28f29f0`，首轮模块与 B2 初筛已提交 `2c47073`，第八次交接提交 `e78b550`；B2 初筛 `selected_tag=null`（0/16）如实归档。**1.1.2 进展**：用户已批准 Q4 **方案甲全包**（D1–D6 含 D3、D5 m/l/x 全项，SAM2 路线 A Meta 原生 `.pt`），全部下载校验与 MOT20 test 白名单物化完成（三大官方 test 图像现已 100% 本地就绪、零 GT），S1 G: 盘 SAM2 独立 venv 与因果 smoke 全绿，`mot_v2_reid.py` 中文路径/8 位帧名修复完成（详见 §8）。**下载批准不等于上传批准**：未做任何官方上传；MOT17 `10049` 与 MOT20 `10050` 账号均为“已申请待审核”，DanceTrack `14885` 已通过审核，但后续每次上传仍须单独预注册并取得用户对该次的明确同意。）
+> **版本**：1.1.3（2026-12-25）
+> **范围**：赛道 B（系统级完全体冲榜）的目标与口径分离契约、官方 test 渠道与两档目标水位、训练与下载/上传纪律；首轮工程实现记录（§6）与第二轮执行记录（§8：方案甲下载校验、MOT20 test 白名单物化、S1 SAM2 沙箱因果 smoke、`mot_v2_reid.py` 中文路径/8 位帧名修复）及 S2 训练前契约（§9：`io_workers` 有序并发纯解码裁剪与逐位等价证明、样本预检统计、两域固定超参训练 manifest 契约与干净跨域 ReID 消融原则）；全部 clean-room，`ai/`、`rust/`、golden 零改动。
+> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2283 passed, 2 skipped**；P3 产品落地**仍未触发**，20 条 `blind_reserved` 连图像也 100% 封存未动。前序提交 `28f29f0`、`2c47073`、`e78b550`、`9312446` 均在本地未 push。Q4 方案甲全部下载、MOT20 test 物化与 S1 SAM2 沙箱已完成（§8）；`mot_v2_reid.py` 新增默认 `io_workers=1` 的有序并发解码裁剪参数并通过逐位等价单测（§9），下一步按 §9 固定 manifest 执行 S2 两域 `last.pt` 训练、重嵌入与双 dev 预注册消融。**未做任何官方上传**：MOT17 `10049` 与 MOT20 `10050` 仍处“已申请待审核”，DanceTrack `14885` 已过审核但每次上传仍须单独预注册与用户对该次的明确同意。）
 
 ---
 
@@ -470,7 +470,7 @@ CodaBench 公开页混合了在线/离线、不同检测器、不同训练数据
   - `train_reid_sgd` 只把 `manifest_path` 文件哈希嵌入 `last.pt`（`manifest_sha256`），**不自动核对传入超参是否等于 manifest 字段**——S2 运行器必须在调用前逐项断言传入的 `epochs`/`lr`/`weight_decay`/`num_classes_per_batch`/`num_instances_per_class`/`batches_per_epoch`/`triplet_margin`/`img_hw`/`seed`/`min_visibility`/`min_track_frames` 等与 manifest 完全一致。
   - `train_reid_sgd` 的 `num_workers` 参数在函数体内未使用，读图是单进程 `_FrameCache(max_items=32)`：PK 随机跨序列采样使 32 帧 LRU 命中率极低，每批 128 框可能触发约百次 1080p/720p 全帧解码，CPU 解码会成为主要瓶颈。S2 正式训练前先评估加入默认 `io_workers=1`（默认完全保持现有顺序行为）的有序并发解码（`ThreadPoolExecutor.map` 保证按输入顺序产出 RGB 帧，`cv2.imdecode`/`np.fromfile` 不消耗 Python/torch RNG，故后处理增广与 SGD 采样顺序不变），并用 `io_workers=1` 对 `io_workers=4` 在 CPU 短训后 `backbone_state_dict` 逐参数 `torch.equal` 单测锁定等价；相关参数写死进训练 manifest。严禁把 `G:\基准测试\_finetune` 的历史 `best.pt` 用作骨干或任何用途（本模块骨干只用刚下载校验的 D6 `resnet50-11ad3fa6.pth`）。
 
-### 8.5 S3/S4 源码预审补充契约与维护指南（下一棒直接照此避坑）
+### 8.5 S3/S4 源码预审补充契约与维护指南（其中 `io_workers` 落地结果见 §9.1）
 
 - **S3 Ultralytics `val=False` 陷阱与零验证训练契约（已逐行核实 `venv` 内 `ultralytics==8.4.148` 源码）**：
   - `trainer.py` 第 628 行 `if self.args.val or final_epoch or ...: self.validate()`：即使 `val=False`，最后一个 epoch 仍会强制验证；随后 `save_model()`（第 800–801 行）按 `self.best_fitness == self.fitness` 写 `best.pt`；训练循环结束后第 675 行还调用 `final_eval()`（第 977–990 行）对 `best.pt`/`last.pt` 再跑验证并 `strip_optimizer`。
@@ -493,3 +493,70 @@ CodaBench 公开页混合了在线/离线、不同检测器、不同训练数据
   - 本地跟踪/关联/离线后处理选参只用 `train_dev`（20 条）与 `half_dev`（五条件）双 dev 预注册；锚点 `cm_qfix_z1` 与同输入参照复跑并核验历史 txt 哈希/指标差 `0.0`（若改换 L1 新特征底座，锚点对比口径要在预注册中写清“同 L1 新特征下的基线对照”与“旧 L1 历史参照”两种关系，禁止混淆因换输入带来的增益与关联算法本身的增益——同一新 L1 特征下比较关联开关/线索消融才是算法贡献的干净证据）。
   - 本协议及后续步骤每次内容向改动继续递增版本号、更新状态头实测 pytest 数、同步 `PROJECT_BIBLE.md`（§11.2/§16.1/§11.3）与 `docs/mot-v2-tracker-handoff.md` 顶部进度块，跑 Markdown 围栏与 GFM 表格列数检查与 `git diff --check`，显式路径 `git add` 本地提交，不 push。
 - **历史 starting kit 措辞统一废止说明**：本协议 §3.2 表格、§3.4/§3.6、§5.1 及 1.4.0 隔离协议 §3.5 中残留的“下载 starting kit 核对”字样，一律以 §7（`starting_kit=None`，三竞赛均实测无 starting kit）与 §8 为准作废；文件清单/dummy 规则按 §7 第 4 条用用户已登录浏览器下载开放下载的公开提交 zip（或参考 TrackTrack `gen_test_file.py`）核验后 pin 进打包预注册。
+
+---
+
+## 9. S2 ReID 训练契约与预检记录（1.1.3，训练前锁定）
+
+### 9.1 `io_workers` 有序并发解码裁剪契约（默认 1 完全不变）
+
+- **改动位置**：`benchmark/mot_v2_reid.py` 的 `train_reid_sgd` 新增 keyword-only 参数 `io_workers: int = 1`（位于 `num_workers` 之后），`io_workers < 1` 直接抛 `ValueError`；`_FrameCache` 抽出 `img_path()` 路径解析方法与 `get_rgb()` 共用；新增纯函数 `_decode_crop_rgb`（只做 Unicode 安全读图 → BGR 转 RGB → `_crop_rgb_clamped`，**零 Python/torch RNG 消耗**）。
+- **默认逐位不变**：`io_workers=1`（默认）时走与原代码逐行相同的 `frame_cache.get_rgb` → `_crop_rgb_clamped` → `tf_train` 循环路径。
+- **`io_workers > 1` 等价机制**：
+  1. 训练循环前在主线程为 `samples` 涉及的全部 `seq_name` 预建只读 `seq_fmaps`（`_resolve_seq_frame_paths`），并对全部样本帧做一次性存在性预检（缺失即在任何 GPU step 之前抛 `FileNotFoundError`）；线程内只做只读字典查表，无共享可变字典写入竞争；
+  2. `ThreadPoolExecutor(max_workers=io_workers)` 只通过 `pool.map(_decode_crop_rgb, work_items)` 执行——**`map` 严格按输入顺序返回结果**，且 `_decode_crop_rgb` 不消耗任何 Python/torch RNG；全帧 RGB 在线程内裁剪完即释放，主线程只收小尺寸 crop（128 框 crop 内存仅数 MB，而非数百 MB 全帧）；
+  3. 主线程按原 `batch_idxs` 顺序对 `crops` 依次调用 `tf_train`（含 `RandomHorizontalFlip`/`ColorJitter`/`RandomErasing`），torch RNG 抽取顺序与顺序模式完全相同，随后 SGD 前向/反向完全一致；`finally` 中 `pool.shutdown(wait=True)` 保证异常时也干净关闭线程池；`last.pt` 内额外记录 `io_workers` 字段（并已由 `manifest_sha256` pin 住）。
+- **等价性单测与真实图验证**：
+  - 新增第 6 项单测 `test_train_reid_io_workers_bitwise_equivalence`（位于含中文的非 ASCII 目录、8 位图像文件名）：同一固定 seed、2 epochs × 2 batches CPU 训练，`io_workers=1` 与 `io_workers=4` 的 `last.pt` `backbone_state_dict` **所有张量逐一 `torch.equal` 为 True**，且 `train_loss_log.jsonl` 中 `epoch/lr_end/train_ce_mean/train_triplet_mean` 四项逐行完全相等（仅 `elapsed_sec` 墙钟允许不同）。
+  - 全套件实测 **2283 passed, 2 skipped**（74.34s）。
+  - 真实 1080p 解码吞吐预检（MOT17 train 图像 256 个 crop，纯内存解码对比、无权重训练、无评测、不写数据集）：顺序 **1.4295 s** vs `io_workers=8` **0.4069 s**（加速 **3.51×**，测量时后台尚在跑 pytest；128 crop/批折合约 `0.2034 s` 纯解码裁剪），且 256 个 crop 顺序与并发结果逐像素相等。
+- **1.1.3 文件新 SHA-256**（替代 §8.4 所列中间哈希，正式 S2 pin 以本节为准）：
+  - `benchmark/mot_v2_reid.py`：`9751D135BF928EF36470380C71E547DA32AF3D19F90F63D75931C3E05E844990`
+  - `tests/test_mot_v2_reid.py`：`B905731256F4AE0FA1F04ABB1EE9F74F944B3E964B0209E1795D341CA7CFD917`
+
+### 9.2 S2 训练数据预检与固定超参训练 manifest 契约
+
+- **预检统计 JSON（只读 GT 计数与样本采集统计，零跟踪/零 TrackEval/零 blind 触碰）**：`G:\基准测试\_mot_v2_runs\specs\track_b_s2_reid_preflight_stats_20261225.json`，SHA-256 `645C9EBC87C88D9613F5C23EC63DF3DC658D736DE0F86BE27FC0494F66EFC538`；预检脚本 `G:\基准测试\_mot_v2_runs\s2_reid_scripts\s2_reid_preflight_stats.py`。
+- **训练 GT 白名单与样本统计（采集参数固定 `min_track_frames=4, max_crops_per_identity=3000, min_visibility=0.2, seed=20261225`）**：
+
+| 域 | 训练 GT 来源（严格白名单） | `num_classes` | `num_samples` | 丢弃短轨身份数 | 说明 |
+|---|---|---:|---:|---:|---|
+| MOT17 | `G:\基准测试\MOTChallenge\MOT17\train` 下 7 个 `-FRCNN` 序列（`02/04/05/09/10/11/13`）的 `gt/gt.txt` | **509** | **89,682** | 13 | 绝不采集 `-DPM`/`-SDP` 三重复；`seq_image_roots` 的值为父目录 `...\MOT17\train`（因代码内部拼接 `<root>/<seq_name>/img1`，`seq_name` 已带 `-FRCNN`） |
+| DanceTrack | `G:\基准测试\DanceTrack\train_dev` 下角色分配文件 `dev_sequences_sorted` 的 **20 条 dev 序列** `gt/gt.txt` | **199** | **169,332** | 0 | 逐路径 `resolve()` 断言在 `train_dev` 内，与 `blind_reserved_sequences_sorted` 交集 = 0，路径不含 `train_blind`/`_sealed` |
+
+- **两域训练固定超参（先验固定，写入各自 `open('x')` manifest，训练中不改、不按任何指标早停/选模）**：
+
+| 超参 / 参数 | 两域共同固定值 | MOT17 域专有 | DanceTrack 域专有 |
+|---|---|---|---|
+| 预训练骨干 | `G:\基准测试\_models_trackb\reid_pretrained\resnet50-11ad3fa6.pth`（SHA-256 `11AD3FA62CA79E40ADDFD354A8EC4B7C75143B3038B8D2A807FBC68DEAB379CA`，D6，禁自动下载、禁 `_finetune`） | 同左 | 同左 |
+| `epochs` | **30** | 同左 | 同左 |
+| PK batch | `num_classes_per_batch=32`、`num_instances_per_class=4`（每批 128 样本） | 同左 | 同左 |
+| `batches_per_epoch` | **80**（固定总步数 = `30 × 80 = 2400` optimizer steps，等价处理样本 307,200 个/域） | 同左 | 同左 |
+| 优化器/学习率（沿用 `train_reid_sgd` 内部 AdamW + CosineAnnealingLR(T_max=epochs) + AMP） | `lr=3e-4`、`weight_decay=5e-4`、`triplet_margin=0.3` | 同左 | 同左 |
+| 输入尺寸 / 设备 / I/O / 种子 | `img_hw=(256,128)`、`device="cuda"`、`io_workers=8`、`num_workers=0`（保持函数原签名值）、`seed=20261225`、`allow_random_init_for_smoke=False` | 同左 | 同左 |
+| 样本采集参数 | `min_track_frames=4`、`max_crops_per_identity=3000`、`min_visibility=0.2`（`collect_tracklet_samples` 也用同一 `seed=20261225`） | 预期 `num_classes=509`、`num_samples=89682`（运行器硬断言精确相等） | 预期 `num_classes=199`、`num_samples=169332`（运行器硬断言精确相等） |
+| 训练 manifest 路径（`open('x')`） | 必须先于 `train_reid_sgd` 写入且绝对不存在同名旧文件 | `G:\基准测试\_mot_v2_runs\specs\track_b_reid_train_mot17_manifest.json` | `G:\基准测试\_mot_v2_runs\specs\track_b_reid_train_dancetrack_train_dev_manifest.json` |
+| `out_dir`（`train_reid_sgd` 内部排他 `exist_ok=False`） | 事先必须不存在 | `G:\基准测试\_models_trackb\reid_mot17_rn50_e30_p32k4_b80_s20261225` | `G:\基准测试\_models_trackb\reid_dancetrack_train_dev_rn50_e30_p32k4_b80_s20261225` |
+| 唯一有效权重 | 只用固定第 30 轮写出的 `last.pt` | `<out_dir>\last.pt` | `<out_dir>\last.pt` |
+
+- **运行器硬契约（S2 runner 放 G: 独立脚本目录，pin 入 manifest）**：
+  - pin 运行时的 git commit（必须为干净受控树的已提交 commit）、`benchmark/mot_v2_reid.py` 与测试文件 SHA-256、D6 预训练权重 SHA-256、角色分配 JSON SHA-256；
+  - 调用 `train_reid_sgd` 前**逐项断言**所有传入超参与 manifest 对应字段严格相等（因为 `train_reid_sgd` 自身只哈希 manifest 不比对参数），并断言 `best.pt` 不存在、只读返回的 `last_pt_path` 且其文件名确为 `last.pt`；
+  - 训练过程只记录 train loss 日志与墙钟/步数，**不运行任何跟踪或 TrackEval**；完成后核验 `last.pt` 内嵌 `manifest_sha256` 与 `pretrained_weights_sha256` 与 manifest/实测一致；盲测 41 缓存文件、缓存封存清单与密封 GT zip 容器哈希在训练前后保持不变（只哈希密封 zip 文件字节，绝不打开 zip 或读 GT 条目哈希；`train_blind_input` 仅断言无 `gt`/`gt.txt`）。
+
+### 9.3 S2 重嵌入与双 dev 预注册消融原则（训练前锁定设计，防事后挑数）
+
+- **重嵌入输出契约**：
+  - 全部写入 G: 全新缓存根 `G:\基准测试\_mot_v2_cache_trackb\reid_s2\` 下按 `<reid_variant>` 与条件子目录排他创建的目录（调用 `extract_reid_into_new_cache`，每次输出目录必须事先不存在）；
+  - MOT17 `half_dev` 5 个条件源缓存（`A2_orig`、`A2_pow18`、`A2_lin06`、`A2_pow06`、`A1_orig`）各自生成对应的 2048 维 ReID 重嵌入缓存，`image_root = G:\基准测试\MOTChallenge\MOT17\train`（缓存只含前 H 帧检测，`t+1` 取图精确对应），`xyxy/conf/gmc` 逐位保持源条件缓存值（保留各 `pow18/lin06/pow06` 的 conf 缩放差异）；
+  - DanceTrack `train_dev` 源缓存 `G:\基准测试\_mot_v2_cache\dancetrack\train_dev\yolo26s_i1280_c03` 的 `image_root = G:\基准测试\DanceTrack\train_dev`（8 位帧名已支持）。
+- **特征变体与身份泄漏控制（核心科学设计）**：
+  - `old_osnet512`：源缓存自带旧 OSNet-x0.25 512 维特征（`train_dev` 与 `half_dev` 五条件原缓存，不动一字节）；
+  - `reid_mot17_rn50`：MOT17 域训练 `last.pt` 提取的 2048 维特征；
+  - `reid_dt_traindev_rn50`：DanceTrack `train_dev` 训练 `last.pt` 提取的 2048 维特征；
+  - **身份不相交跨域干净消融对（primary clean evidence，主报告重点）**：
+    - Pool D（DanceTrack `train_dev`）：用 **`reid_mot17_rn50`（只在 MOT17 train 训练，从未见过任何 DanceTrack 图像/身份）** 对比 `old_osnet512`（同池同检测框）——这是完全无身份记忆混杂的 ReID 特征净增益测试；
+    - Pool M（MOT17 `half_dev` 五条件）：用 **`reid_dt_traindev_rn50`（只在 DanceTrack `train_dev` 训练，从未见过任何 MOT17 图像/身份）** 对比各条件对应的 `old_osnet512`（同条件同 conf 缩放同检测框）——同样零身份泄漏。
+  - 同域目标 ReID 特征（`reid_dt_traindev_rn50` 在 `train_dev`、`reid_mot17_rn50` 在 `half_dev`）同时报告作为目标域部署口径参考，但明确注明其训练 GT 与 dev 序列同源（序列内身份在 SGD 中见过），**算法晋升与跨域干净结论以身份不相交跨域对为主证据**。
+- **固定跟踪器对照（防止把调参当 ReID 增益）**：在同一预注册中冻结少量固定 `SystemMotTracker` 结构配置（直接沿用 B2 已公开的 4 个代表性格：`l1_w00_n0_m3`、`l1_w00_n1_m3`、`l1_w00_n1_m2`、`l0_w00_n1_m3`，超参数值逐字取自 B2 预注册 `track_b_b2_sys_core_dev_prereg.json` 的 `configs` 对应条目，不改一个数字）加 1 个真实旧锚点 `anchor_cm_qfix_z1`（仅跑 `old_osnet512` 特征，用于与 B2 历史 D/M 指标和 txt 逐字节核验证明评测链路零漂移）。所有 4 个 `SystemMotTracker` 配置分别在同池的 `old_osnet512` 与对应 `reid_*` 特征上各跑一遍——**每个 `SystemMotTracker` 配置的对比都在其自身 `old_osnet512` 结果与 `reid_*` 结果之间做配对比较**，绝不拿 `reid` 最好格去比 `old_osnet` 最差格。
+- **正式 `open('x')` dev 预注册 JSON 将在特征缓存生成后、任何 dev 跟踪启动前单独写入** `G:\基准测试\_mot_v2_runs\specs\`（pin 两个 `last.pt` 的 SHA-256 与训练 manifest SHA-256、所有代码/缓存 meta/参考指标文件 SHA-256、固定网格与硬门公式、盲测封存核验参数、`run_dir` 排他不存在守卫）。晋升硬门在预注册 JSON 中一次性写死（配对比较原则：同一固定 tracker 配置下跨域 ReID 相对 `old_osnet512` 的提升需满足 HOTA/等权 HOTA 增益、折/条件一致性、IDSW/Frag 约束，且设 `selected_tag` 机选规则；不过门则如实写 `selected_tag=null`，不放宽硬门、不回头改网格）。

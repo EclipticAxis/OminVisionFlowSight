@@ -270,14 +270,7 @@ class _FrameCache:
         self.order: list[str] = []
         self.seq_maps: dict[str, dict[int, Path]] = {}
 
-    def get_rgb(self, image_root: Path, seq_name: str, frame: int) -> np.ndarray:
-        key = f"{seq_name}:{frame}"
-        if key in self.data:
-            self.order.remove(key)
-            self.order.append(key)
-            return self.data[key][1]
-        import cv2
-
+    def img_path(self, image_root: Path, seq_name: str, frame: int) -> Path:
         root_key = f"{image_root}::{seq_name}"
         fmap = self.seq_maps.get(root_key)
         if fmap is None:
@@ -286,6 +279,17 @@ class _FrameCache:
         img_path = fmap.get(int(frame))
         if img_path is None:
             raise FileNotFoundError(f"帧图像不存在: root={image_root} seq={seq_name} frame={frame}")
+        return img_path
+
+    def get_rgb(self, image_root: Path, seq_name: str, frame: int) -> np.ndarray:
+        key = f"{seq_name}:{frame}"
+        if key in self.data:
+            self.order.remove(key)
+            self.order.append(key)
+            return self.data[key][1]
+        import cv2
+
+        img_path = self.img_path(image_root, seq_name, frame)
         bgr = _read_bgr_unicode(img_path)
         rgb = np.ascontiguousarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
         self.data[key] = (len(rgb), rgb)
@@ -308,6 +312,16 @@ def _crop_rgb_clamped(rgb: np.ndarray, x1: float, y1: float, w: float, h: float)
     if crop.shape[0] < 1 or crop.shape[1] < 1:
         raise ValueError(f"裁剪后为空框: {(x1, y1, w, h)} 图像尺寸 {(H, W)}")
     return np.ascontiguousarray(crop)
+
+
+def _decode_crop_rgb(item: tuple[Path, float, float, float, float]) -> np.ndarray:
+    """Pure decode+RGB-convert+clamp-crop worker (consumes NO Python/torch RNG)."""
+    import cv2
+
+    img_path, x1, y1, w, h = item
+    bgr = _read_bgr_unicode(img_path)
+    rgb = np.ascontiguousarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+    return _crop_rgb_clamped(rgb, x1, y1, w, h)
 
 
 def _build_transforms(torch, transforms_mod, img_hw: tuple[int, int], train: bool):
@@ -347,6 +361,7 @@ def train_reid_sgd(
     pretrained_weights_path: Path | str | None = None,
     device: str = "cuda",
     num_workers: int = 0,
+    io_workers: int = 1,
     seed: int = 0,
     allow_random_init_for_smoke: bool = False,
 ) -> dict[str, Any]:
@@ -356,13 +371,19 @@ def train_reid_sgd(
     recorded into `last.pt` for provenance pinning. `pretrained_weights_path` must be
     an existing local checkpoint (never auto-downloads); only smoke tests may pass
     `allow_random_init_for_smoke=True` with `pretrained_weights_path=None`.
+    `io_workers=1` (default) runs the exact sequential frame-cache loop; `io_workers>1`
+    parallelizes pure decode+crop via ordered `ThreadPoolExecutor.map` (workers consume
+    no RNG and map preserves input order), so augment RNG order and SGD math are unchanged.
     """
     import torch
     import torch.nn as nn
     import torch.nn.functional as F
     from torchvision import models, transforms
     from PIL import Image
+    from concurrent.futures import ThreadPoolExecutor
 
+    if int(io_workers) < 1:
+        raise ValueError(f"io_workers 必须 >= 1: {io_workers}")
     out_dir = Path(out_dir)
     if out_dir.exists():
         raise FileExistsError(f"训练输出目录已存在（拒绝覆盖）: {out_dir}")
@@ -426,66 +447,90 @@ def train_reid_sgd(
     log_path = out_dir / "train_loss_log.jsonl"
     t_start = __import__("time").time()
     global_step = 0
-    for epoch in range(1, int(epochs) + 1):
-        backbone.train()
-        cls_head.train()
-        pk = build_pk_batches(
-            samples,
-            num_classes_per_batch=int(num_classes_per_batch),
-            num_instances_per_class=int(num_instances_per_class),
-            num_batches=int(batches_per_epoch),
-            seed=int(seed) + epoch * 1009,
-        )
-        ep_ce = []
-        ep_tri = []
-        for batch_idxs in pk:
-            imgs = []
-            labels = []
-            for idx in batch_idxs:
-                s = samples[idx]
-                rgb = frame_cache.get_rgb(image_roots[s.seq_name], s.seq_name, s.frame)
-                crop = _crop_rgb_clamped(rgb, s.x1, s.y1, s.w, s.h)
-                pil = Image.fromarray(crop, mode="RGB")
-                imgs.append(tf_train(pil))
-                labels.append(int(s.class_idx))
-            x = torch.stack(imgs, dim=0).to(device_t, non_blocking=True)
-            y = torch.tensor(labels, dtype=torch.long, device=device_t)
+    pool = ThreadPoolExecutor(max_workers=int(io_workers)) if int(io_workers) > 1 else None
+    seq_fmaps: dict[str, dict[int, Path]] = {}
+    if pool is not None:
+        for seq_name in sorted({s.seq_name for s in samples}):
+            seq_fmaps[seq_name] = _resolve_seq_frame_paths(image_roots[seq_name] / seq_name / "img1")
+        # Fail fast before any GPU step if any sample frame image is missing
+        for s in samples:
+            if seq_fmaps[s.seq_name].get(int(s.frame)) is None:
+                raise FileNotFoundError(f"训练样本帧图像缺失: seq={s.seq_name} frame={s.frame} root={image_roots[s.seq_name]}")
+    try:
+        for epoch in range(1, int(epochs) + 1):
+            backbone.train()
+            cls_head.train()
+            pk = build_pk_batches(
+                samples,
+                num_classes_per_batch=int(num_classes_per_batch),
+                num_instances_per_class=int(num_instances_per_class),
+                num_batches=int(batches_per_epoch),
+                seed=int(seed) + epoch * 1009,
+            )
+            ep_ce = []
+            ep_tri = []
+            for batch_idxs in pk:
+                imgs = []
+                labels = []
+                if pool is None:
+                    for idx in batch_idxs:
+                        s = samples[idx]
+                        rgb = frame_cache.get_rgb(image_roots[s.seq_name], s.seq_name, s.frame)
+                        crop = _crop_rgb_clamped(rgb, s.x1, s.y1, s.w, s.h)
+                        pil = Image.fromarray(crop, mode="RGB")
+                        imgs.append(tf_train(pil))
+                        labels.append(int(s.class_idx))
+                else:
+                    work_items = []
+                    for idx in batch_idxs:
+                        s = samples[idx]
+                        p = seq_fmaps[s.seq_name][int(s.frame)]
+                        work_items.append((p, s.x1, s.y1, s.w, s.h))
+                        labels.append(int(s.class_idx))
+                    crops = list(pool.map(_decode_crop_rgb, work_items))
+                    for crop in crops:
+                        imgs.append(tf_train(Image.fromarray(crop, mode="RGB")))
+                x = torch.stack(imgs, dim=0).to(device_t, non_blocking=True)
+                y = torch.tensor(labels, dtype=torch.long, device=device_t)
 
-            opt.zero_grad(set_to_none=True)
-            if device_t.type == "cuda":
-                with torch.amp.autocast("cuda"):
+                opt.zero_grad(set_to_none=True)
+                if device_t.type == "cuda":
+                    with torch.amp.autocast("cuda"):
+                        f = backbone(x)
+                        logits = cls_head(f)
+                        ce = ce_loss_fn(logits, y)
+                        fn = F.normalize(f.float(), p=2, dim=1)
+                        tri = batch_hard_triplet_loss(fn, y, margin=float(triplet_margin))
+                        loss = ce + tri
+                    scaler.scale(loss).backward()
+                    scaler.step(opt)
+                    scaler.update()
+                else:
                     f = backbone(x)
                     logits = cls_head(f)
                     ce = ce_loss_fn(logits, y)
-                    fn = F.normalize(f.float(), p=2, dim=1)
+                    fn = F.normalize(f, p=2, dim=1)
                     tri = batch_hard_triplet_loss(fn, y, margin=float(triplet_margin))
                     loss = ce + tri
-                scaler.scale(loss).backward()
-                scaler.step(opt)
-                scaler.update()
-            else:
-                f = backbone(x)
-                logits = cls_head(f)
-                ce = ce_loss_fn(logits, y)
-                fn = F.normalize(f, p=2, dim=1)
-                tri = batch_hard_triplet_loss(fn, y, margin=float(triplet_margin))
-                loss = ce + tri
-                loss.backward()
-                opt.step()
-            sched.step()
-            global_step += 1
-            ep_ce.append(float(ce.detach().cpu().item()))
-            ep_tri.append(float(tri.detach().cpu().item()))
+                    loss.backward()
+                    opt.step()
+                sched.step()
+                global_step += 1
+                ep_ce.append(float(ce.detach().cpu().item()))
+                ep_tri.append(float(tri.detach().cpu().item()))
 
-        rec = {
-            "epoch": epoch,
-            "lr_end": float(opt.param_groups[0]["lr"]),
-            "train_ce_mean": float(np.mean(ep_ce)),
-            "train_triplet_mean": float(np.mean(ep_tri)),
-            "elapsed_sec": round(__import__("time").time() - t_start, 2),
-        }
-        with log_path.open("a", encoding="utf-8", newline="\n") as lf:
-            lf.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            rec = {
+                "epoch": epoch,
+                "lr_end": float(opt.param_groups[0]["lr"]),
+                "train_ce_mean": float(np.mean(ep_ce)),
+                "train_triplet_mean": float(np.mean(ep_tri)),
+                "elapsed_sec": round(__import__("time").time() - t_start, 2),
+            }
+            with log_path.open("a", encoding="utf-8", newline="\n") as lf:
+                lf.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True)
 
     # Save ONLY final fixed-epoch last.pt (no best.pt anywhere)
     last_path = out_dir / "last.pt"
@@ -499,6 +544,7 @@ def train_reid_sgd(
         "pretrained_weights_sha256": sha256_file(pretrained_weights_path) if pretrained_weights_path else None,
         "img_hw": list(img_hw),
         "num_classes": int(num_classes),
+        "io_workers": int(io_workers),
     }
     torch.save(payload, str(tmp_path))
     os.replace(tmp_path, last_path)

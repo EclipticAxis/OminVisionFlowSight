@@ -306,3 +306,54 @@ def test_unicode_path_and_8digit_frames_reid_train_and_reembed(tmp_path: Path):
     (dup_dir / "000001.jpg").write_bytes(b"y")
     with pytest.raises(ValueError, match="冲突"):
         _resolve_seq_frame_paths(dup_dir)
+
+
+def test_train_reid_io_workers_bitwise_equivalence(tmp_path: Path):
+    """Ordered parallel decode+crop (io_workers=4) must be bitwise equal to io_workers=1."""
+    torch = pytest.importorskip("torch")
+    cv2 = pytest.importorskip("cv2")
+
+    img_root = tmp_path / "非ASCII_io测试" / "images"
+    seq_names = ["seqA", "seqB"]
+    gt_map = {}
+    rng = np.random.default_rng(11)
+    for s in seq_names:
+        sdir = img_root / s
+        (sdir / "img1").mkdir(parents=True)
+        lines = []
+        for f in range(1, 7):
+            rgb = rng.integers(0, 255, size=(96, 96, 3), dtype=np.uint8)
+            ok, buf = cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+            assert ok
+            (sdir / "img1" / f"{f:08d}.jpg").write_bytes(buf.tobytes())
+            lines.append(f"{f},1,{5 + f},10,30,50,1,1,0.95")
+        gpath = tmp_path / "gt" / s / "gt.txt"
+        gpath.parent.mkdir(parents=True, exist_ok=True)
+        gpath.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        gt_map[s] = gpath
+    samples, stats = collect_tracklet_samples(gt_map, min_track_frames=2, min_visibility=0.2)
+    manifest = tmp_path / "io_manifest.json"
+    manifest.write_text(json.dumps({"io_equiv": True, "epochs": 2}), encoding="utf-8")
+
+    results = {}
+    for iw in (1, 4):
+        info = train_reid_sgd(
+            seq_image_roots={s: img_root for s in seq_names},
+            samples=samples, num_classes=stats["num_classes"], out_dir=tmp_path / f"out_io{iw}",
+            manifest_path=manifest, epochs=2, num_classes_per_batch=2, num_instances_per_class=2,
+            batches_per_epoch=2, img_hw=(64, 32), device="cpu", io_workers=iw,
+            allow_random_init_for_smoke=True, seed=19,
+        )
+        results[iw] = info
+
+    sd1 = torch.load(results[1]["last_pt_path"], map_location="cpu", weights_only=True)["backbone_state_dict"]
+    sd4 = torch.load(results[4]["last_pt_path"], map_location="cpu", weights_only=True)["backbone_state_dict"]
+    assert sd1.keys() == sd4.keys()
+    for k in sd1:
+        assert torch.equal(sd1[k], sd4[k]), f"backbone tensor mismatch at {k} between io_workers=1 and 4"
+
+    def losses_without_time(info):
+        rows = [json.loads(x) for x in Path(info["loss_log_path"]).read_text(encoding="utf-8").splitlines()]
+        return [{k: r[k] for k in ("epoch", "lr_end", "train_ce_mean", "train_triplet_mean")} for r in rows]
+
+    assert losses_without_time(results[1]) == losses_without_time(results[4])
