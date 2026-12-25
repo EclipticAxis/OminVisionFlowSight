@@ -1,8 +1,8 @@
 # 赛道 B 系统级 SOTA 冲榜协议与官方渠道契约（MOT17 / MOT20 / DanceTrack）
 
-> **版本**：1.0.0（2026-12-25）
-> **范围**：赛道 B（系统级完全体冲榜）的目标与口径分离契约、三大官方 test 提交渠道与配额/审核规则、两档目标水位（已发表学术 SOTA 线与 CodaBench 公开页榜线）、训练数据与 checkpoint 纪律、本地 dev 调参边界、`blind_reserved` 绝对封存契约、Q4 下载预算契约、官方上传反调参与逐次授权契约、zip 打包契约与阶段路线图（B0–B4）。触及文档与仓库外证据快照：本文件、`docs/tracking-quality-benchmark.md`（0.2.7）、`PROJECT_BIBLE.md`、`docs/mot-v2-tracker-handoff.md`，以及仓库外只读快照 `G:\基准测试\_mot_v2_runs\specs\track_b_b0_channels_sota_assets_snapshot.json`。**本轮不改跟踪器行为代码、不改 `ai/` 或 `rust/`、不下载大型数据集/权重、不触碰盲测、不上传官方服务器。**
-> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 基线 **2259 passed, 2 skipped**；P3 产品双实现落地**仍未触发**）。
+> **版本**：1.1.0（2026-12-25）
+> **范围**：赛道 B（系统级完全体冲榜）的目标与口径分离契约、官方 test 渠道与两档目标水位、训练与下载/上传纪律，以及首轮工程实现记录（§6）：DanceTrack test 图像本地零下载物化、自研在线核心 `benchmark/mot_v2_proto/system_tracker.py` 与 B2 双 dev 预注册初筛（0/16，`selected_tag=null`）、离线后处理 `benchmark/mot_v2_proto/offline_link.py`、clean-room ReID 训练与重嵌入模块 `benchmark/mot_v2_reid.py`（全部 clean-room，`ai/`、`rust/`、golden 零改动）。
+> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2281 passed, 2 skipped**；P3 产品落地**仍未触发**，20 条 `blind_reserved` 连图像也 100% 封存未动。B0 协议已提交 `28f29f0`；B2 在线核心初筛 `selected_tag=null`（0/16）如实归档，后续强 L1 ReID/检测训练与 SAM2 掩码记忆验证需按 §5.2 获得用户 Q4 下载审批与 CodaBench 账号审核后推进；本轮未下载任何外部数据集/权重、未上传官方服务器）。
 
 ---
 
@@ -221,3 +221,128 @@ CodaBench 公开页混合了在线/离线、不同检测器、不同训练数据
 - 新在线核心模块放在 `benchmark/mot_v2_proto/system_tracker.py`（纯 numpy/scipy，MIT clean-room），**不改 `consensus_tracker.py` 既有默认行为**；`ai/`、`rust/` 与产品 golden 在盲测/官方验收确立胜出门前一律不动（P3 门若未来在系统级路线下需要重新定义，必须由用户明确拍板后写进预注册——当前产品落地门从未触发）。
 - 每次内容向改动（新模块、新开关、训练流水线、打包器）都必须更新对应设计/协议文档（版本/范围/状态头 + 目标背景 + 架构 + 契约表 + 维护指南），同步 `PROJECT_BIBLE.md`（§11.2 / §16.1 / §11.3）与 `docs/mot-v2-tracker-handoff.md`；提交前跑完整 `venv\Scripts\python.exe -m pytest tests/` 全绿、Markdown 围栏与 GFM 表格列数检查，只 `git add` 显式文件清单，不 push。
 - 证据快照文件（G: 盘）：`G:\基准测试\_mot_v2_runs\specs\track_b_b0_channels_sota_assets_snapshot.json`，SHA-256 `A945D4DC5896238838F8C08D0E23721EDE11C3D46421427EE2B0FBF6E2A4E1E4`。其中记录了 6 个原始 CodaBench API JSON 文件、官方存档 CSV、TrackTrack 结果表 PNG、SAM2MOT arXiv 表格文本与 CVF 索引文件的逐个 SHA-256，可随时复核。
+
+---
+
+## 6. 首轮工程实现与开发验证记录（1.1.0，2026-12-25）
+
+### 6.1 DanceTrack 官方 test 图像本地零下载物化（不触碰任何 GT 与盲测目录）
+
+- **来源**：本地已有且先前已校验内容 SHA-256 的 `G:\基准测试\_downloads\DanceTrack.tar.gz`（内容 SHA-256 `76318108...b208d30`；B0 只读成员头扫描确认 `test` 下 35 序列、38,551 张图像、**0 个 GT 成员**）。
+- **白名单抽取契约**：只抽取路径严格匹配 `test/<dancetrackXXXX>/img1/*.jpg` 或 `test/<dancetrackXXXX>/seqinfo.ini` 的成员；路径段中出现 `gt` 或 `gt.txt` 直接拒绝跳过；每张 jpg 校验 JPEG SOI 魔数 `FF D8`；目标路径强制 `resolve()` 包含在新根目录内（防路径穿越）；顶层目标目录必须事先不存在（`mkdir(exist_ok=False)` 排他创建），文件全部 `open('xb')` 排他写入。
+- **目标目录与实测核验**：`G:\基准测试\DanceTrack\test_input\`（子布局 `<seq>/img1/*.jpg` 与 `<seq>/seqinfo.ini`，与 `train_dev` 一致，完全不碰 `train_blind_input` 与 `train_dev`）。
+  - 抽完逐序列解析 `seqinfo.ini` 比对：35 个目录 `img1` 的 `.jpg` 数量全部精确等于各自 `seqLength`，总计 **38,551 帧**，耗时 **137.72s**；断言全目录 `gt.txt` 文件数 = 0、`gt` 目录数 = 0。
+  - 35 个 test 序列名（官方 `dancetrack0001..0100` 中 test 子集，直接决定 §3.6 zip 文件名清单）：`dancetrack0003, dancetrack0009, dancetrack0011, dancetrack0013, dancetrack0017, dancetrack0021, dancetrack0022, dancetrack0028, dancetrack0031, dancetrack0036, dancetrack0038, dancetrack0040, dancetrack0042, dancetrack0046, dancetrack0048, dancetrack0050, dancetrack0054, dancetrack0056, dancetrack0059, dancetrack0060, dancetrack0064, dancetrack0067, dancetrack0070, dancetrack0071, dancetrack0076, dancetrack0078, dancetrack0084, dancetrack0085, dancetrack0088, dancetrack0089, dancetrack0091, dancetrack0092, dancetrack0093, dancetrack0095, dancetrack0100`。
+  - 物化清单：`G:\基准测试\DanceTrack\test_input\materialization_manifest.json`，SHA-256 `B586F1CD919F3B4F100824F1C72D3C74442FFDB1D0EA79CC262F08013091DD15`。
+- **意义**：三个目标数据集中，**MOT17 test（7 序列 5,919 帧）与 DanceTrack test（35 序列 38,551 帧）图像已 100% 本地就绪、零下载、零 GT 泄漏**。只剩 MOT20 test 图像需按 Q4 下载审批（整包 `5.03 GB`；HTTP Range 小请求实测远端超时，建议直接整包 `curl -C -` 断点续传下载后只解压 `test/` 图像）。
+
+### 6.2 L2 自研在线核心 `system_tracker.py` 与重大外观衰减根因发现
+
+- **新文件**：`benchmark/mot_v2_proto/system_tracker.py`（纯 numpy/scipy 顶层 import，`assert_import_clean` 单测锁定无 `torch`/`cv2`/`transformers`/`sklearn` 副作用），SHA-256 `66FB95B5E3B26FE7CF65C6647543CA318DBFCFBCD12E54C4494D8E43827A6C65`。旧 `consensus_tracker.py` 零改动，二者完全解耦。复用同一 `ScaleDampedKalman`（含 `scale_q_unit_fix=True` 等）与 `CausalScoreCalibrator`，使关联机制对比不受运动滤波和阈值标定差异污染。
+
+| 机制 | 精确契约（由 `tests/test_mot_v2_system_tracker.py` 12 项单测锁定） |
+|---|---|
+| 慢 EMA 外观记忆 `ema_alpha`（默认 0.95） | 出生即用出生检测框 L2 归一化外观初始化 `tr.feat`；匹配更新（仅安全外观 `_safe_app` 且 `conf >= app_update_min_conf` 且非 extra 列；低分列仅当 `app_update_on_low=True` 才更新）执行 `beta = ema_alpha + (1-ema_alpha)*(1-clip(conf,0,1))`，`tr.feat = normalize(beta*tr.feat + (1-beta)*u_det)`。匹配相似度为纯余弦 `d_app = clip(1 - dot, 0, 1)`，**无 `age_decay` 时间衰减**。 |
+| 代价组成与权重尺度 | 支持 `normalize_cost_weights=False`（默认固定未归一化权重 `w_iou*d_geo + w_app*d_app + w_conf*d_conf + w_angle*d_angle_term`）或 `True`（按有效线索权重和逐对归一化）；`d_geo` 支持 `hmiou_strength`（默认 1.0 = IoU×高度比，设 0 纯 2D IoU），方向项 `d_angle` 由 KF 速度方向与预测中心到检测中心向量夹角给出，`angle_conf_scale=True` 时乘 `det_conf`（默认 0.05 角权重关闭 `w_angle=0`）。 |
+| `extra_dets` 候选池通道 | `update(dets, *, gmc=None, dt=1.0, extra_dets=None)`：`extra_dets` 拼入内部尾部列，**不进 `high_ids`、不触发 `_birth`、不进 score_calib 直方图、不更新外观 EMA**；在成熟轨统一池（`[high, low, extra]`）中仅当 `conf >= eff_low` 参与，低分列加 `penalty_low=0.2`，extra 列加 `penalty_extra=0.4`。`extra_dets=None` 时与纯主池完全一致。 |
+| 生命周期与可见性门 | `buffer_seconds > 0` 时有效缓冲为 `max(1, round(buffer_seconds*fps))`，否则用 `track_buffer`（帧）。未匹配未成熟轨默认 `strict_new_removal=True` 立即删除；未匹配成熟轨 `misses += 1`，超过 `track_buffer` 删除，`misses <= max_output_misses` 时保持 `state="tracked"` 输出预测框（默认 0 即首 miss 转 `lost` 不输出）。`_birth` 在生命周期收尾之前执行（与旧沙箱顺序一致，文档已明示），`tai_active_only=True` 默认把 TAI 池限制为 `misses==0` 且 `state∈{tracked,new}`。 |
+
+- **重大机制根因发现（我们旧原型 `consensus_tracker.py` 的隐藏外观惩罚）**：
+  - 逐行核实旧 `_ProtoBank.similarity_vec` 源码：`w = np.maximum(self.age_decay ** age, 0.05)`，`return np.clip((w[:, None] * sims).max(axis=0), 0.0, 1.0)`——**外观余弦相似度在匹配代价里被直接乘上了按未更新帧数计算的 `age_decay^age`**（默认 `proto_age_decay=0.995`）！
+  - 定量算账：一条 Lost 轨丢失 `age=60` 帧（20fps 下 3 秒）后，`w = 0.995^60 ≈ 0.7397`；若真实余弦相似度为 `0.90`（外观距离 `d_app = 0.10`），乘以 `w` 后相似度变成 `0.666`，**`d_app` 膨胀到 `0.334`——仅因为“丢失时间长”就凭空加上约 `+0.234` 的外观代价**（丢失 100 帧后 `w≈0.606`，惩罚更重）。而未丢失的 Active 轨每帧匹配都刷新 `last_frame`（`age≈0`、`w≈1`）完全不受此罚。
+  - 这意味着：**越需要靠外观找回身份的 Lost 轨，越被我们的旧代价函数在外观上重罚**，而外观非衰减接口 `raw_max_sim_vec` 只用于 TAI 豁免（在基线 `tai_app_exempt_sim=0.0` 下从不启用），从未用于匹配！这是旧原型在遮挡恢复/低分关联上 IDF1/AssA 偏弱的结构性原因之一，也是本模块取消年龄衰减的直接动机（这一机制分析也可作为论文相关工作/动机部分的实证素材）。
+
+### 6.3 B2 在线核心双 dev 预注册初筛（16 候选 + 1 真实旧锚点，0/16 `selected_tag=null`）
+
+- **预注册与运行器（先预注册后建运行目录，`open('x')`）**：`G:\基准测试\_mot_v2_runs\specs\track_b_b2_sys_core_dev_prereg.json`，UTC `2026-12-25T05:35:53Z`，SHA-256 `E6014462A00957C19BBB55FF2777B56DF7B395D21CB4EE429ECA9B49DFAD339A`。运行目录 `G:\基准测试\_mot_v2_runs\track_b_b2_sys_core_dev\` 由脚本排他创建（`mkdir(exist_ok=False)`，顶层产物全部 `open('x')`）。运行器脚本位于 G: 独立目录 `track_b_b2_sys_core_scripts/run_track_b_sys_core_dev.py`，自身 SHA-256 已 pin 入预注册。
+- **pin 与预注册前测试**：`system_tracker.py`、其 12 项单测及 `consensus_tracker.py`/`kalman.py`/`score_calib.py` 等文件 SHA-256 全部 pin 入预注册；预注册前全套件实测 **2271 passed, 2 skipped**（60.51s），pin 文件在预注册后运行前后核验未变。
+- **网格契约**：17 个 tag = 16 个 `SystemMotTracker` 候选（公共底参对齐 `cm_qfix_z1` 运动与 score_calib，固定先验 `ema_alpha=0.95, w_iou=0.5, w_app=0.5, w_conf=0.1, angle_conf_scale=True, init_match_thr=0.7, reduce_step=0.05, penalty_low=0.2, tai_iou_thresh=0.38, strict_new_removal=True, track_buffer=60`，交叉 `no_app_on_low{True(l0),False(l1)}` × `w_angle{0(w00),0.05(w05)}` × `normalize_cost_weights{False(n0),True(n1)}` × `min_track_len{2(m2),3(m3)}`）+ 1 个 `anchor_cm_qfix_z1`（真实旧模块 `ConsensusMotTracker` 的 `cm_qfix_z1` 参数作基准锚点）。所有候选 `extra_dets=None`。
+- **硬门与机选**：相对 `anchor_cm_qfix_z1` 的同样 8 条跨域晋升硬门（`d1..d5` 与 `m1..m3`，`round(diff,12)`）全部满足；机选 `(-round(d_mean_seq_HOTA_gain,12), int(d_IDSW), int(m_total_IDSW), tag)` 第一，0 过门写 `selected_tag=null`。
+- **完整性核验（先于排名）**：锚点 D 20 序列、M 35 条件序列分别对两组独立历史参照核验，共 **110 对（位置×参照源）txt SHA-256 逐字节一致**，指标最大绝对差 D=`0.0`、M=`0.0`。运行前后盲测缓存 41 文件、封存清单、密封 GT zip 哈希全部未变，盲测跟踪/评测/读 GT/用图全为 `False`。935 个独立任务跟踪 124.2s，全程 **223.7s**，**退出码 `0`**。
+- **锚点与外部参照**：锚点 D HOTA `47.018`、等权 `44.1375`、AssA `32.019`、IDF1 `47.376`、IDSW `1520`、Frag `3142`；`tt_mot_fixed`（只读复用）D HOTA `48.792`、AssA `33.698`、IDF1 `48.993`、IDSW `1401`、Frag `2656`。锚点 M 五条件 mean HOTA `53.1102`、min A2 `51.754`、总 IDSW `805`。
+
+16 个候选双域结果（按 D 等权 HOTA 降序）：
+
+| 排名 | tag | D HOTA | D 等权 HOTA | ΔD 等权 | D AssA | D DetA | D IDF1 | D IDSW | D Frag | D 折胜(/5) | M mean HOTA | M minA2 | M IDSW | 未过门编号 |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 1 | `l1_w00_n0_m3` | 47.097 | 44.575 | +0.438 | 32.142 | 69.325 | 48.829 | 1579 | 3057 | 4 | 52.753 | 51.085 | 764 | d3, m1, m3 |
+| 2 | `l1_w00_n0_m2` | 47.080 | 44.575 | +0.437 | 32.006 | 69.585 | 48.434 | 1667 | 3140 | 3 | 52.784 | 50.944 | 912 | d2, d3, d5, m1, m2, m3 |
+| 3 | `l1_w00_n1_m3` | 46.914 | 44.419 | +0.281 | 31.785 | 69.575 | 48.073 | 1666 | 3161 | 2 | 52.910 | 51.536 | 766 | d1, d2, d3, d4, d5, m1, m3 |
+| 4 | `l1_w00_n1_m2` | 46.804 | 44.336 | +0.198 | 31.593 | 69.691 | 47.629 | 1740 | 3241 | 2 | 53.075 | 51.888 | 860 | d1, d2, d3, d4, d5, m1, m2 |
+| 5 | `l1_w05_n1_m2` | 47.054 | 44.316 | +0.179 | 32.108 | 69.316 | 48.032 | 1825 | 3266 | 2 | 52.926 | 52.003 | 869 | d1, d2, d3, d4, m1, m2 |
+| 6 | `l1_w05_n1_m3` | 46.843 | 44.123 | -0.015 | 31.954 | 69.011 | 48.196 | 1757 | 3213 | 2 | 52.837 | 51.606 | 780 | d1, d2, d3, d4, d5, m1, m3 |
+| 7 | `l0_w05_n1_m2` | 47.138 | 44.108 | -0.029 | 32.214 | 69.293 | 48.322 | 1515 | 3136 | 1 | 52.943 | 51.422 | 822 | d1, d2, m1, m2, m3 |
+| 8 | `l0_w05_n1_m3` | 47.003 | 44.016 | -0.122 | 32.128 | 69.064 | 48.245 | 1491 | 3102 | 2 | 52.772 | 51.057 | 704 | d1, d2, d5, m1, m3 |
+| 9 | `l1_w05_n0_m3` | 46.873 | 43.988 | -0.150 | 31.805 | 69.402 | 48.205 | 1501 | 3059 | 2 | 52.931 | 51.228 | 803 | d1, d2, d5, m1, m3 |
+| 10 | `l0_w00_n1_m3` | 47.178 | 43.902 | -0.236 | 32.412 | 68.947 | 48.454 | 1462 | 3116 | 2 | 52.751 | 51.027 | 693 | d1, d2, m1, m3 |
+| 11 | `l0_w05_n0_m3` | 46.487 | 43.885 | -0.253 | 31.689 | 68.543 | 47.450 | 1818 | 3164 | 3 | 52.259 | 51.080 | 1024 | d1, d2, d3, d4, d5, m1, m2, m3 |
+| 12 | `l0_w00_n1_m2` | 47.058 | 43.793 | -0.345 | 32.138 | 69.207 | 48.182 | 1514 | 3163 | 2 | 52.861 | 51.391 | 828 | d1, d2, d4, m1, m2, m3 |
+| 13 | `l1_w05_n0_m2` | 46.669 | 43.698 | -0.439 | 31.498 | 69.492 | 47.552 | 1604 | 3125 | 2 | 52.923 | 50.643 | 922 | d1, d2, d3, d5, m1, m2, m3 |
+| 14 | `l0_w05_n0_m2` | 46.615 | 43.631 | -0.507 | 31.748 | 68.815 | 47.114 | 1907 | 3255 | 3 | 52.203 | 50.598 | 1146 | d1, d2, d3, d4, d5, m1, m2, m3 |
+| 15 | `l0_w00_n0_m2` | 45.831 | 43.389 | -0.749 | 30.561 | 69.099 | 46.155 | 1896 | 3282 | 2 | 52.096 | 50.351 | 1172 | d1, d2, d3, d4, d5, m1, m2, m3 |
+| 16 | `l0_w00_n0_m3` | 45.854 | 43.194 | -0.943 | 30.640 | 68.975 | 46.631 | 1791 | 3188 | 2 | 52.174 | 50.977 | 996 | d1, d2, d3, d4, d5, m1, m2, m3 |
+
+相对 `tt_mot_fixed` 的 D 池差距（描述性）：
+
+| tag | ΔHOTA vs tt | ΔAssA vs tt | ΔIDF1 vs tt | ΔIDSW vs tt | ΔFrag vs tt |
+|---|---:|---:|---:|---:|---:|
+| `l1_w00_n0_m3` | -1.695 | -1.556 | -0.164 | +178 | +401 |
+| `l1_w00_n0_m2` | -1.712 | -1.692 | -0.559 | +266 | +484 |
+| `l1_w00_n1_m3` | -1.878 | -1.913 | -0.920 | +265 | +505 |
+| `l1_w00_n1_m2` | -1.988 | -2.105 | -1.364 | +339 | +585 |
+| `l1_w05_n1_m2` | -1.738 | -1.590 | -0.961 | +424 | +610 |
+| `l1_w05_n1_m3` | -1.949 | -1.744 | -0.797 | +356 | +557 |
+| `l0_w05_n1_m2` | -1.654 | -1.484 | -0.671 | +114 | +480 |
+| `l0_w05_n1_m3` | -1.789 | -1.570 | -0.748 | +90 | +446 |
+| `l1_w05_n0_m3` | -1.919 | -1.893 | -0.788 | +100 | +403 |
+| `l0_w00_n1_m3` | -1.614 | -1.286 | -0.539 | +61 | +460 |
+| `l0_w05_n0_m3` | -2.305 | -2.009 | -1.543 | +417 | +508 |
+| `l0_w00_n1_m2` | -1.734 | -1.560 | -0.811 | +113 | +507 |
+| `l1_w05_n0_m2` | -2.123 | -2.200 | -1.441 | +203 | +469 |
+| `l0_w05_n0_m2` | -2.177 | -1.950 | -1.879 | +506 | +599 |
+| `l0_w00_n0_m2` | -2.961 | -3.137 | -2.838 | +495 | +626 |
+| `l0_w00_n0_m3` | -2.938 | -3.058 | -2.362 | +390 | +532 |
+
+四因子描述性主效应均值（每水平 8 格平均，不参与门控）：
+
+| 因子水平 | D 等权 HOTA | D HOTA | D AssA | D IDF1 | D IDSW | D Frag | M mean HOTA | M minA2 | M IDSW |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `no_app_on_low=False` | 44.254 | 46.917 | 31.861 | 48.119 | 1667.4 | 3157.8 | 52.8922 | 51.367 | 834.5 |
+| `no_app_on_low=True` | 43.740 | 46.645 | 31.691 | 47.569 | 1674.2 | 3175.8 | 52.5073 | 50.988 | 923.1 |
+| `w_angle=0.0` | 44.023 | 46.727 | 31.660 | 47.798 | 1664.4 | 3168.5 | 52.6754 | 51.150 | 873.9 |
+| `w_angle=0.05` | 43.971 | 46.835 | 31.893 | 47.889 | 1677.2 | 3165.0 | 52.7241 | 51.205 | 883.8 |
+| `normalize_cost_weights=False` | 43.867 | 46.563 | 31.511 | 47.546 | 1720.4 | 3158.8 | 52.5153 | 50.863 | 967.4 |
+| `normalize_cost_weights=True` | 44.126 | 46.999 | 32.041 | 48.142 | 1621.2 | 3174.8 | 52.8842 | 51.491 | 790.2 |
+| `min_track_len=2` | 43.981 | 46.781 | 31.733 | 47.678 | 1708.5 | 3201.0 | 52.7262 | 51.155 | 941.4 |
+| `min_track_len=3` | 44.013 | 46.781 | 31.819 | 48.010 | 1633.1 | 3132.5 | 52.6733 | 51.200 | 816.2 |
+
+产物 SHA-256：`selection.json` = `B19E45E371F733334129FE3E5B42832917D092512D13DEE2889AC64C03D5AE19`，`ranking.json` = `A35570B4B4122BE0D5FD9C8FDBD0148691DBD8852BD23B0EE9B2D4361B7BA2F3`，`integrity_report.json` = `2D937998890673C548C2D3D561D60063ECB131C4023A454AE2135E7B4AF47438`，`sys_core_report.md` = `D36032965DD75ADDB7E8E89C0696237F10EC295BF8F75750925BCC7CFCD6159E`。
+
+**正式判定与诚实归因**：
+- 正式预注册判定：**0 / 16** 通过，`selection.json` 写 **`"selected_tag": null`**，P3 式四条件胜 `tt_mot_fixed`（D 侧）计数 0，盲测零触碰，P3 产品落地不触发。
+- 有价值的正向信号（如实记录但**不改变 `selected_tag=null`**）：第 1 名 `l1_w00_n0_m3`（全列慢 EMA 外观 + `w_angle=0` + 固定权重 + `l3`）是本项目历次网格中**首个同时通过 D 侧 `d1`（等权 HOTA `+0.438`）和 `d2`（折胜 `4/5`）以及 `d4`（Frag `3057 < 3142`）与 `d5` 的配置**，其 D IDF1 达 **`48.829`**，距 TrackTrack `tt_mot_fixed` 的 `48.993` 只差 **`0.164`**（历轮最小 IDF1 差距）；它未过 `d3`（D IDSW `1579 > 1520`）与 `m1/m3`（M mean HOTA `52.753` 比锚点低 `0.357`、M minA2 `51.085` 低 `0.669`）。
+- 因子层面证据：① 去掉 `_ProtoBank` 年龄衰减并采用慢 EMA 后，全列低分外观（`no_app_on_low=False`）相对低分关外观在 **D 等权 HOTA（+0.514）、D IDF1（+0.55）、M mean HOTA（+0.385）以及两域 IDSW 均值**上主效应全部向好（对比第三轮旧原型中低分线性外观单独开掉分 IDF1，说明年龄衰减是扭曲低分外观效果的关键因素之一）；② `normalize_cost_weights=True` 主效应显著降低两域 IDSW（M 总 IDSW 均值 `967.4 → 790.2`，D 总 IDSW 均值 `1720.4 → 1621.2`）并提升 M mean HOTA（`52.52 → 52.88`），但与 `no_app_on_low`/`l3` 的组合存在非线性交互，没有单一全局格同时跨双域 HOTA 硬门。
+- **路线结论（与 Track B 转向一致）**：在旧 COCO `yolo26s` 检测框和 `OSNet-x0.25` 小模型外观特征下，纯框+小 ReID 关联的 D 池 HOTA 上限徘徊在 ~47.2 左右（对手 `tt_mot_fixed` 48.79），跨域双 HOTA 硬门难以同时突破——**必须把火力转向 Track B 的 L1 强特征（目标域自训 ReID 与检测器）以及新的模态线索（SAM2 掩码传播记忆）**，而不是在旧特征下继续拆细在线开关。`l1_w00_n0_m3` 等未过门配置**严禁**拿去跑盲测或已暴露集，也不得作为“已战胜 TrackTrack”的依据。
+
+### 6.4 L3 离线后处理模块 `offline_link.py`（clean-room，已单测）
+
+- **文件**：`benchmark/mot_v2_proto/offline_link.py`（顶层纯 numpy/scipy，无 sklearn），SHA-256 `2B124DCBE8CCC0A9E62A340E2E1F249AC3E9B7147703CEFBB3FA69937AC7A8B9`；测试 `tests/test_mot_v2_offline_link.py`（6 项，全过）。
+- **契约**：
+  - `link_tracklets(rows, track_reid=None, *, max_gap=20, max_cost=0.55, w_iou=0.6, w_app=0.4, min_iou_mid=0.05, min_frames=1)`：输入/输出均为 `(N, 7)` `[frame, id, x, y, w, h, score]` 数组；候选有向边 `a→b` 仅当 `gap = start_b - end_a ∈ [1, max_gap]`（**时间严格向前，数学上保证有向图无环**）；每段轨迹用最小二乘拟合 `(cx,cy,w,h)` 线性轨迹外推到中点 `t_mid` 求 `iou_mid`，代价 `w_iou*(1-iou_mid) + w_app*d_app`（外观缺失时固定中性 `d_app=0.5` 保持尺度一致）；用 `scipy.optimize.linear_sum_assignment` 在 `(M,M)` 矩阵做全局一对一匹配（对角线与非法边置 `1e6` 禁用），保证**入度 ≤1、出度 ≤1**，合并成不重叠时间的链并赋新顺序 ID `1..K`（按 `(首段帧号, 最小原 ID)` 排序完全确定）；先验参数校验（`max_gap>=0`、`0<max_cost<=1`）在空输入提前返回之前执行。
+  - `interpolate_gaps(rows, *, max_gap=20, enabled=True)`：每条轨迹内部相邻观测帧之间缺失帧数 `n` 满足 `0 < n <= max_gap` 时做精确线性插值（不改动观测帧本身），并可直接经 `rows_to_mot_tuples` 转给现有 `write_mot_results`。
+- **当前状态**：模块已就绪并通过单测；其在允许 dev（`train_dev` 与 `half_dev`）上的参数（`max_gap/max_cost/w_iou` 等）尚未做任何调参，未来启用时必须写独立 dev 预注册（只用允许 dev），并在论文中作为离线 `full_system` 模式与在线输出分开报告。
+
+### 6.5 L1 clean-room ReID 训练与缓存重嵌入模块 `mot_v2_reid.py`（已单测含端到端 CPU smoke）
+
+- **文件**：`benchmark/mot_v2_reid.py`（顶层纯 stdlib+numpy，`torch`/`torchvision`/`cv2`/`PIL` 全部函数内延迟 import，`assert_import_clean` 单测锁定），SHA-256 `CC2CEDC6F94921B5FE4B0D46466172C00D264B8582DF7F2FE2425C13AD6B66B4`；测试 `tests/test_mot_v2_reid.py`（4 项含端到端 CPU smoke，全过）。纯 `venv` 现有 `torch`/`torchvision` 即可运行，零新增 pip 包。
+- **契约**：
+  - GT 解析 `parse_gt_person_boxes`：严格要求 `class==1` 且 `conf>0`（剔除 MOT `conf=0` 忽略/distractor 行），可设 `min_visibility`（默认 `0.2`），过滤尺寸 `<2px` 框；
+  - 身份采集 `collect_tracklet_samples`：身份键强制命名空间 `f"{seq_name}#{gt_id}"`（跨序列相同数字 `gt_id` 分到不同类，单测专门验证）；剔除匹配帧数 `< min_track_frames`（默认 4）的短轨；超 `max_crops_per_identity` 用固定种子局部 `np.random.default_rng(seed)` 确定性抽样（绝不按评测指标筛选）；类别按 key 排序映射为连续 `0..K-1`；
+  - PK 采样与损失：`build_pk_batches`（每批 `num_classes_per_batch` 个身份 × `num_instances_per_class` 个实例，固定种子逐 epoch 派生）；`batch_hard_triplet_loss`（单位 L2 向量欧氏距离上的 batch-hard 正/负三元组 + `margin` 默认 `0.3`，解析手算精确单测验证）；训练总损失 = 交叉熵（ID 分类头）+ triplet 损失；
+  - 训练循环 `train_reid_sgd`：**只使用固定 `epochs` 跑完并仅保存 `last.pt`**（原子 `os.replace` 写入），**代码级断言 `best.pt` 绝不存在**，全程只记录训练损失日志、绝不运行跟踪/TrackEval 或验证指标选模；输出目录排他创建拒绝覆盖；预训练权重必须显式传本地路径（**绝不自动联网下载**；只有显式 `allow_random_init_for_smoke=True` 的单测 smoke 允许随机初始化）；图像读取统一 BGR→RGB 后做标准 ReID 增强（Resize、水平翻转、色彩抖动、ImageNet 均值方差归一化、随机擦除）；`last.pt` 内嵌训练 manifest SHA-256 与预训练权重 SHA-256 供证据链 pin；
+  - 重嵌入 `extract_reid_into_new_cache`：加载 `last.pt` 的 `backbone_state_dict`（`strict=True`），逐帧读图只对含框帧解码图像、`cv2.resize` 到 `img_hw`（来自 checkpoint 的 `img_hw`），GPU `inference_mode` 批量提取 **L2 归一化的 2048 维特征**；输出目录必须事先不存在（`mkdir(exist_ok=False)`），路径含 `train_blind` 或 `_sealed` 直接抛 `ValueError`；先写合法 `meta.json` 再做写后严格验收：断言每个序列的 `xyxy`、`conf`、`frame_offsets`、`feat_p3` 与源缓存逐元素 `np.array_equal` 完全相同、`gmc` 经 `load_sequence` 读取完全一致、`feat_reid` 行数匹配且每行 L2 范数为 1（容差 `1e-3`）。
+- **当前状态**：代码与 22 项合并新单测（`system_tracker` 12 + `offline_link` 6 + `reid` 4）全部通过，全套件实测 **2281 passed, 2 skipped**。正式训练尚未启动（等待用户 Q4 批准 `resnet50` ImageNet 骨干权重 `D6` 约 97.8 MB 的下载，或用户指定本地其他骨干权重路径）。
+- **代码与测试 SHA-256 备查**：
+  - `tests/test_mot_v2_system_tracker.py`：`2014FDAF37B2B05F56E02BE53AC4FE37BBAEAEB7A84C3123E1C8DA3D94A10957`
+  - `tests/test_mot_v2_offline_link.py`：`F7E1960827AFE6FDBA3ADE6F5BADF8237BA76412A9B2F5D059F619CCD8F8E2EA`
+  - `tests/test_mot_v2_reid.py`：`1220F1C9FBACCFA3E2C4048BA38CB2AF55426B198E5F2D70AD47F5FCB2F50BD4`

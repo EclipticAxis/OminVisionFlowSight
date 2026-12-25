@@ -3,21 +3,46 @@
 > **交接时间与定位**：2026-12-24 深夜（分支 `codex/mot-v2-tracker`）。用户要求停下当前执行、整理任务级最终目标与全部已完成成果交给下一个 Agent 继续。**当前没有任何后台实验在跑**（已核实实验 Python 进程为 0），也没有正在等待收割的后台任务。
 > **使用方式**：下一 Agent 先读本节（自包含），再按顺序读 `AGENTS.md`、`PROJECT_BIBLE.md` §16/§17、以及 DanceTrack 专项契约 `docs/dancetrack-train-dev-blind-protocol.md`（1.2.0）。下文第六、五、四次交接及更早快照仅作历史细节参考，冲突一律以本节和专项文档 1.2.0 为准。
 
-## TOP-最新：赛道 B 系统级冲榜进行中（2026-12-25，覆盖下文所有“A/B 待选”历史状态）
+## TOP-最新：赛道 B 系统级冲榜进行中（2026-12-25 二更：B0 已提交、B2 初筛与 L1/L3 模块完成，等用户 Q4 下载审批与 CodaBench 审核）
 
-> **最新定位**：用户已明确最终目标是**官方主流测试集刷榜与撰写 SOTA 论文**，并批准了推荐方案——**转向赛道 B（系统级完全体路线）**。此前 tracker-only 赛道 A 的 5 轮 dev 预注册全部负结果已经归档（见下文 §0 与专项协议 1.4.0），**不再自动追加任何赛道 A 的 dev 网格**。
+> **最新定位**：用户已明确最终目标是**官方主流测试集刷榜与撰写 SOTA 论文**，并批准转向**赛道 B（系统级路线）**。赛道 A tracker-only 的 5 轮 dev 预注册全负已归档，不再追加赛道 A 局部开关网格。本块覆盖下文所有“待选 A/B”或旧 Track B 进度描述。
 
-- **当前 HEAD / 状态**：分支 `codex/mot-v2-tracker`（未 push）。此前已落盘提交 `3412448`（Option A 记录）与 `906b8f0`（B-算法开关与消融，全套件 `2259 passed, 2 skipped`）。本 `TOP-最新` 块随 Track B 协议文档一起以新的 `docs` 提交落盘（短 sha 由会话回复告知，不自引用）。
-- **Track B 完整契约文档**：`docs/mot-trackb-system-sota-protocol.md`（**1.0.0**，新 Agent 先做 Track B 工作前**必读全文**），同步 `docs/tracking-quality-benchmark.md`（**0.2.7**）。B0 只读核验快照：`G:\基准测试\_mot_v2_runs\specs\track_b_b0_channels_sota_assets_snapshot.json`，SHA-256 `A945D4DC5896238838F8C08D0E23721EDE11C3D46421427EE2B0FBF6E2A4E1E4`。
-- **已核实的官方渠道与规则（重要更新，覆盖旧“MOT17 未核实”）**：
-  - MOT17 官方 test = [CodaBench `10049`](https://www.codabench.org/competitions/10049/)（phase `16382` Current，每日最多 1 次/24h 间隔，**人工审核注册** `registration_auto_approve=False`）；MOT20 = `10050`（日限 1/24h，**人工审核**）；DanceTrack = `14885`（日限 3/累计 100，`registration_auto_approve=True` 即时通过）。**用户需在自己的浏览器 CodaBench 账号里尽早注册这三个竞赛**（无需给代理密码），审核通过后下载 starting kit 供只读核对打包规则。
-  - 官方 Participation 明文禁止服务器训练/调参：“If you want to present results of your method with various settings… submit only one result to the test server!”。代理铁律：**每次上传前单独写预注册并征得用户对该次明确同意；只上传在本地 dev 冻结的里程碑，绝不拿返回分数调参或多候选挑冠军**。
-  - **目标水位勘误**：DanceTrack 已发表最高 HOTA 是 **SAM2MOT（AAAI 2026）`75.8`**（MOTIP CVPR 2025 `73.7`），不是 66.5；CodaBench 公开榜首 `90.50`（AssA 90.0）属异常水位，不作目标。MOT17 存档已发表最高 `67.544`（公开页第 1 `71.09`），MOT20 存档已发表最高 `67.469`（公开页第 1 `71.75`、第 4 名降到 `67.49`）——**主攻 MOT17 + MOT20，DanceTrack 对比已发表线**。SAM2MOT 的 AssA 达 `72.2`（DetA 仅 79.7）来自 SAM2 掩码传播记忆，是我们的 L2 在线核心重点验证的机制方向之一。
-- **严守的授权与红线边界（用户已确认）**：
-  - `blind_reserved` 20 序列**连图像都 100% 封存**（不用于检测器/ReID 训练、不跟踪、不评测、不读密封 GT，密封哈希未变）。
-  - 已暴露 train GT（MOT17 train / MOT20 train）**仅允许固定超参固定轮次 SGD 训练网络权重**，一律用 **`last.pt`**（**禁用 `best.pt`**），绝不拿其跟踪评测分数选模型/调参；本地关联/后处理调参只在 `train_dev`（20 条）与 `half_dev`（五条件）或登记的外部公开验证集上做；`half_val`、MOT20 train、旧 DanceTrack `val` 仍禁调参/试跑。
-  - `E:\Vision Bata\venv` 不可变（`ultralytics 8.4.148` 不动，不装 `transformers`/`sklearn`）；SAM2 等外部重型推理放 G: 盘独立环境，仓库代码纯 numpy/scipy 或读缓存。
-  - **Q4 下载审批**：D1 `MOT20.zip`（`5,028,926,248` B，MOT20 test 图像本地缺失）、D2 SAM2.1 Small（`184,416,285` B，Apache-2.0）、D3 Base+（`323,606,802` B）、D4 G: 隔离 SAM2 包（估 50–250 MB）、D5 YOLO26 m/l/x（`44,255,705`/`53,211,173`/`118,667,365` B）、D6 torchvision ResNet50（约 97.8 MB）已列成精确清单在协议 §5.2，**未经用户明确批准不下载**。DanceTrack test（35 序列 38,551 图、tar 内 GT 成员为 0）与 MOT17 test（7 序列 5,919 帧）**本地已具备图像，零下载即可物化/推理**。
+- **分支与提交**（`codex/mot-v2-tracker`，未 push）：
+  - `3412448`（Option A 记录）、`906b8f0`（B-算法开关与双 dev 消融）。
+  - `28f29f0` `docs(benchmark): 建立赛道 B 系统级冲榜协议并核实官方渠道`（协议 1.0.0、`tracking-quality-benchmark.md` 0.2.7、BIBLE、handoff）。
+  - 随后的 Track B 模块与 B2 结果提交（`system_tracker.py`、`offline_link.py`、`mot_v2_reid.py`、对应 3 个测试文件、协议 **1.1.0**、BIBLE 与 handoff；短 sha 由本次会话回复告知用户）。
+- **全套件最新实测**：**`2281 passed, 2 skipped`**（`venv\Scripts\python.exe -m pytest tests/`）。`ai/`、`rust/`、`consensus_tracker.py` 默认行为零改动，P3 产品落地未触发。
+- **必读契约文档**：`docs/mot-trackb-system-sota-protocol.md`（**1.1.0**，§6 记录本轮全部实现契约、机制发现、B2 完整数据表与哈希）。B0 证据快照 SHA-256 `A945D4DC5896238838F8C08D0E23721EDE11C3D46421427EE2B0FBF6E2A4E1E4`。
+
+### 已完成的本轮成果（零外部下载、零官方上传）
+
+1. **两个官方 test 集图像已在本地零下载就绪**：
+   - MOT17 test：7 个测试序列（`01,03,06,07,08,12,14`）共 **5,919 帧**图像在 `G:\基准测试\MOTChallenge\MOT17\test`（私有推理只跑 7 个 `-FRCNN` 目录即可）。
+   - DanceTrack test：从本地 `DanceTrack.tar.gz` 白名单物化到 `G:\基准测试\DanceTrack\test_input`（35 序列 38,551 帧，逐序列核对 `seqLength` 全等，**0 `gt.txt`、0 `gt` 目录**，manifest SHA-256 `B586F1CD919F3B4F100824F1C72D3C74442FFDB1D0EA79CC262F08013091DD15`）；35 个 test 序列名清单已写入协议 §6.1。
+   - MOT20 test：图像本地缺失（需批准下载 D1 官方整包 5.03 GB）。
+2. **三个 clean-room 模块已入库并全测通过**：
+   - L2 在线核心 `benchmark/mot_v2_proto/system_tracker.py`（`SystemMotTracker`：慢 EMA 无年龄衰减外观、`no_app_on_low=False` 默认、`extra_dets` 差集候选池接口、秒级 `buffer_seconds`、`max_output_misses` 预测框可见性门；12 项单测）。
+   - L3 离线后处理 `benchmark/mot_v2_proto/offline_link.py`（`link_tracklets` 全局时间有向无环二分图匹配 + `interpolate_gaps` 线性插值；6 项单测；**参数尚未调过**，未来调参只在允许 dev 写新预注册）。
+   - L1 ReID 训练与重嵌入 `benchmark/mot_v2_reid.py`（纯 `venv` 现有 `torch`/`torchvision`；固定轮次只写 `last.pt` 严禁 `best.pt`、绝不自动下载预训练权重；重嵌入到新目录保持 `xyxy/conf/p3/gmc` 逐元素不变；4 项单测含 CPU 端到端 smoke）。
+3. **重要机制根因发现（可作论文动机/分析素材）**：旧 `_ProtoBank.similarity_vec` 把匹配相似度乘 `age_decay^age`（`0.995^60≈0.7397`），导致丢失 60 帧的 Lost 轨即使余弦相似度 0.90，其外观距离也从 0.10 膨胀到 0.334（凭空 +0.234 代价），而 Active 轨不受此罚——旧原型 Lost 找回被外观年龄惩罚系统性拖累。
+4. **B2 自研在线核心双 dev 预注册初筛结果（0/16，`selected_tag=null`）**：
+   - 预注册 `specs/track_b_b2_sys_core_dev_prereg.json`（SHA-256 `E6014462A00957C19BBB55FF2777B56DF7B395D21CB4EE429ECA9B49DFAD339A`）；运行目录 `G:\基准测试\_mot_v2_runs\track_b_b2_sys_core_dev\`（退出码 0，223.7s；真实 `cm_qfix_z1` 锚点 110 对 txt 与两组历史参照逐字节一致、指标差 0.0）。
+   - 最好格 `l1_w00_n0_m3`（全列慢 EMA + 固定权重 + `l3`）取得 D 折胜 4/5、D 等权 HOTA +0.438、D IDF1 **48.829**（距 `tt_mot_fixed` 仅 **−0.164**）、Frag 3057（<3142），但因 D IDSW 1579（>1520）与 M mean HOTA −0.357 / minA2 −0.669 未过 8 硬门，故 `selection.json` 为 `"selected_tag": null`（SHA-256 `B19E45E371F733334129FE3E5B42832917D092512D13DEE2889AC64C03D5AE19`）。严禁拿它跑盲测或已暴露集。
+   - 结论：在旧 `yolo26s` + `OSNet-x0.25` 特征下纯在线关联已到瓶颈；下一步必须推进 **L1 自训强 ReID/检测器 + SAM2 掩码传播记忆**。
+
+### 红线复核（最近一次原生 PowerShell 复核）
+
+- `blind_reserved` 20 序列连图像也 100% 未动：`train_blind_input` 目录 `LastWriteTime` 仍为 `2026-12-24 21:35:38`，`gt.txt` 数为 0；密封 GT zip 哈希 `A214D172...96A`、盲测缓存封存清单哈希 `12DBC12A...50A14` 均未变。
+- 未下载任何外部数据集或模型权重；`venv` 未安装/升级任何包（`ultralytics 8.4.148` 未变）；未向 CodaBench 做任何上传。
+
+### 当前等待用户的两项外部输入（本地代码准备可继续并行）
+
+1. **Q4 下载审批（协议 §5.2 完整清单）**：
+   - **建议最小高价值起步包**（合计约 0.5～0.8 GB）：`D2` SAM2.1 Hiera Small（精确 `184,416,285` B = 184.4 MB，Apache-2.0）+ `D4` G 盘独立 SAM2 环境 PyPI 包（估 50～250 MB，**不动 E: `venv`**）+ `D6` `torchvision` ResNet50 ImageNet 预训练权重（约 97.8 MB，BSD-3-Clause，供本地 train GT 训练 ReID）。
+   - **推荐一并批准加强检测器底座**：`D5` 更大 YOLO26 预训练权重（Ultralytics AGPL-3.0 研究用：`yolo26m.pt` 44.3 MB、`yolo26l.pt` 53.2 MB、`yolo26x.pt` 118.7 MB 任选/组合）和 **`D1` MOT20 官方整包 `MOT20.zip`**（精确 `5,028,926,248` B = 5.03 GB，`https://motchallenge.net/data/MOT20.zip` 已实测 HTTP 200，支持断点续传；下完只抽 `MOT20/test/**` 图像到独立 test 目录，不覆盖原有 `MOT20\train`）。D3 SAM2 Base+（323.6 MB，Apache-2.0）可选。
+2. **CodaBench 账号注册（用户本人在浏览器操作，不要给代理密码）**：
+   - 登录 `https://www.codabench.org` 后分别注册竞赛 **`10049`（MOT17）**、**`10050`（MOT20）**（两者 `registration_auto_approve=False`，需组织者人工审核，越早申请越好）和 **`14885`（DanceTrack）**（即时自动通过）。
+   - 审核通过后，把各竞赛的 starting kit / 规则文件下载到本地 G: 盘并把路径告知代理（代理只读核对 zip 文件名清单、seqmap 与评测设置，不读任何 test GT）。
 
 ---
 
