@@ -140,6 +140,25 @@ class ConsensusMotConfig:
     low_app_fusion_mode: str = "inherit"
     low_app_max_angle_dist: float = 0.5  # 仅 "gated_min" 用；d_angle∈[0,1]，0.5 对应方向差 <=90°
 
+    # 关联池隔离与确认机制结构开关（默认全部保持 legacy 行为逐位一致，仅供沙箱 dev 消融）：
+    # mature_pool_mode：
+    #   "inherit"（默认）：mature 轨按 low_conf_mode 原有规则匹配；
+    #   "active_first"：Active 成熟轨（misses==0）先配 high+low，Lost 成熟轨（misses>0）再配剩余
+    #       high+low（低列外观仍按 cfg.no_app_on_low）；非 "inherit" 时忽略 low_conf_mode；
+    #   "active_first_low_app"：同 "active_first" 分池，但 Lost 池配剩余低分列时开启外观
+    #       （no_app_on_low_override=False，仍保留 penalty_low 与 IoU 硬门）。
+    mature_pool_mode: str = "inherit"
+    # confirm_mode：
+    #   "inherit"（默认）：未成熟未匹配轨按 strict_new_removal 原逻辑处理；
+    #   "windowed"：有界窗口累计命中确认（忽略 strict_new_removal）：未成熟轨允许非连续命中累计
+    #       history_count，仅在窗口帧数或连续 miss 超上限时淘汰（详见 update 步骤 7）。
+    confirm_mode: str = "inherit"
+    tentative_max_misses: int = 1   # 仅 "windowed" 用：允许的连续未匹配帧数上限（misses 超过则删除）
+    tentative_window: int = 4       # 仅 "windowed" 用：出生起确认窗口帧数（age >= 此值仍未成熟则删除）
+    # tentative_low_match：False（默认）时 new_pool 只配剩余高分（与历史一致）；True 时先配剩余
+    # 高分（同原逻辑），未匹配上的 new_pool 再在独立低分阶段配剩余 low_ids（penalty_low 生效）。
+    tentative_low_match: bool = False
+
 
 def _iou_matrix(a, b):
     """xyxy 两组框的 IoU 矩阵，a (N,4)、b (M,4) -> (N,M)。"""
@@ -338,11 +357,12 @@ class _CTrack:
     __slots__ = (
         "track_id", "kf", "box", "predicted_box", "last_obs", "obs_history",
         "score", "conf_hist", "history_count", "state", "misses",
-        "app_bank", "kf_snapshot",
+        "app_bank", "kf_snapshot", "birth_frame",
     )
 
     def __init__(self, track_id, kf, xyxy, frame_idx, score, min_track_len):
         self.track_id = int(track_id)
+        self.birth_frame = int(frame_idx)
         self.kf = kf
         self.kf.initial_state(
             float(xyxy[0]), float(xyxy[1]), float(xyxy[2]), float(xyxy[3])
@@ -431,12 +451,19 @@ class ConsensusMotTracker:
            特征选择与有效行掩码；
         4. 匹配阶段只往 _matched 登记表写 (tid -> (det_idx, is_low))，
            中途不改 KF / misses；顺序：主关联 -> OCR -> 新生轨确认；
+           默认 mature_pool_mode="inherit" 且 tentative_low_match=False 时与历史逐位一致；
+           mature_pool_mode 非 "inherit" 时把 mature 拆为 Active(misses==0) 与 Lost(misses>0)
+           两个独立池先后关联（忽略 low_conf_mode），tentative_low_match=True 时新生轨
+           先配剩余高分再独立补配剩余低分；
         5. 统一落地：KF correct（ORU 分支按时间步守恒回放）、计数、
            外观库更新；
         6. 出生（对已匹配轨校正后的最新位置做 TAI 检查）；
-        7. 生命周期收尾：未匹配未成熟轨按 strict_new_removal 立即删除
-           或 miss+1 保留；未匹配成熟轨 miss+1 -> lost，超 track_buffer
-           删除；
+        7. 生命周期收尾：confirm_mode="inherit"（默认）时未匹配未成熟轨
+           按 strict_new_removal 立即删除或 miss+1 保留；confirm_mode="windowed"
+           时忽略 strict_new_removal，未成熟轨 miss+1 后仅当窗口年龄达到
+           tentative_window（age >= tentative_window，当帧刚匹配但仍未成熟也删）
+           或连续 miss 超 tentative_max_misses 时删除；成熟轨始终 miss+1 -> lost，
+           超 track_buffer 删除；
         8. 输出 state == "tracked" 且 misses <= max_output_misses 的轨。
         """
         cfg = self.cfg
@@ -499,7 +526,58 @@ class ConsensusMotTracker:
             key=lambda tr: tr.track_id,
         )
 
-        if cfg.low_conf_mode == "mixed_penalty":
+        # 结构开关合法性校验（无条件执行，空池也抛 ValueError）
+        if cfg.mature_pool_mode not in ("inherit", "active_first", "active_first_low_app"):
+            raise ValueError("未知 mature_pool_mode: %r" % (cfg.mature_pool_mode,))
+        if cfg.confirm_mode not in ("inherit", "windowed"):
+            raise ValueError("未知 confirm_mode: %r" % (cfg.confirm_mode,))
+        if cfg.confirm_mode == "windowed" and (
+            cfg.tentative_max_misses < 0 or cfg.tentative_window < 1
+        ):
+            raise ValueError("windowed confirm 要求 tentative_max_misses >= 0 且 tentative_window >= 1")
+
+        if cfg.mature_pool_mode == "inherit":
+            if cfg.low_conf_mode == "mixed_penalty":
+                main_dets = (
+                    np.concatenate([high_ids, low_ids]) if n else np.zeros(0, dtype=int)
+                )
+                low_mask = (
+                    np.concatenate(
+                        [np.zeros(len(high_ids), bool), np.ones(len(low_ids), bool)]
+                    )
+                    if n else np.zeros(0, bool)
+                )
+                pairs = self._match_pool(
+                    mature, main_dets, cfg.init_match_thr,
+                    apply_penalty_low=True, low_mask=low_mask,
+                )
+                self._register(mature, main_dets, pairs, low_mask)
+            elif cfg.low_conf_mode == "two_stage":
+                lm_high = np.zeros(len(high_ids), bool) if len(high_ids) else None
+                pairs = self._match_pool(
+                    mature, high_ids, cfg.init_match_thr,
+                    apply_penalty_low=False, low_mask=lm_high,
+                )
+                self._register(mature, high_ids, pairs, lm_high)
+                pass_b = [
+                    tr for tr in mature
+                    if tr.track_id not in self._matched and tr.misses == 0
+                ]
+                lm_low = np.ones(len(low_ids), bool) if len(low_ids) else None
+                pairs = self._match_pool(
+                    pass_b, low_ids, cfg.init_match_thr,
+                    apply_penalty_low=False, low_mask=lm_low,
+                    extra_iou_floor=cfg.second_iou_min,
+                )
+                self._register(pass_b, low_ids, pairs, lm_low)
+            else:
+                raise ValueError("未知 low_conf_mode: %r" % (cfg.low_conf_mode,))
+        else:
+            # Active 成熟轨（misses==0）与 Lost 成熟轨（misses>0）分池隔离：
+            # Active 池先配 high+low；Lost 池只配未被 Active 登记的剩余 high+low，
+            # 因此 Lost 轨不在 Active 矩阵里参与列 argmin，也拿不到 Active 已选中的 det。
+            active_mature = [tr for tr in mature if tr.misses == 0]
+            lost_mature = [tr for tr in mature if tr.misses > 0]
             main_dets = (
                 np.concatenate([high_ids, low_ids]) if n else np.zeros(0, dtype=int)
             )
@@ -510,47 +588,71 @@ class ConsensusMotTracker:
                 if n else np.zeros(0, bool)
             )
             pairs = self._match_pool(
-                mature, main_dets, cfg.init_match_thr,
+                active_mature, main_dets, cfg.init_match_thr,
                 apply_penalty_low=True, low_mask=low_mask,
             )
-            self._register(mature, main_dets, pairs, low_mask)
-        elif cfg.low_conf_mode == "two_stage":
-            lm_high = np.zeros(len(high_ids), bool) if len(high_ids) else None
-            pairs = self._match_pool(
-                mature, high_ids, cfg.init_match_thr,
-                apply_penalty_low=False, low_mask=lm_high,
+            self._register(active_mature, main_dets, pairs, low_mask)
+
+            rem_main = np.asarray(
+                [int(di) for di in main_dets if int(di) not in self._det_matched],
+                dtype=int,
+            ).reshape(-1)
+            rem_low_mask = np.asarray(
+                [bool(self._conf[int(di)] < self._eff_high) for di in rem_main],
+                dtype=bool,
             )
-            self._register(mature, high_ids, pairs, lm_high)
-            pass_b = [
-                tr for tr in mature
-                if tr.track_id not in self._matched and tr.misses == 0
-            ]
-            lm_low = np.ones(len(low_ids), bool) if len(low_ids) else None
+            override = False if cfg.mature_pool_mode == "active_first_low_app" else None
             pairs = self._match_pool(
-                pass_b, low_ids, cfg.init_match_thr,
-                apply_penalty_low=False, low_mask=lm_low,
-                extra_iou_floor=cfg.second_iou_min,
+                lost_mature, rem_main, cfg.init_match_thr,
+                apply_penalty_low=True, low_mask=rem_low_mask,
+                no_app_on_low_override=override,
             )
-            self._register(pass_b, low_ids, pairs, lm_low)
-        else:
-            raise ValueError("未知 low_conf_mode: %r" % (cfg.low_conf_mode,))
+            self._register(lost_mature, rem_main, pairs, rem_low_mask)
 
         # OCR（主关联后、新生轨匹配前；确定性贪心一对一）
         if cfg.ocr_enabled:
             self._run_ocr(mature, high_ids)
 
-        # 新生轨确认：只用剩余高分框
-        if new_pool and len(high_ids):
-            rem_high = np.array(
-                [di for di in high_ids if di not in self._det_matched], dtype=int
-            )
-            if len(rem_high):
-                lm_none = np.zeros(len(rem_high), bool)
-                pairs = self._match_pool(
-                    new_pool, rem_high, cfg.init_match_thr,
-                    apply_penalty_low=False, low_mask=lm_none,
+        # 新生轨确认：默认只用剩余高分框；tentative_low_match=True 时先高分后剩余低分补配
+        if not cfg.tentative_low_match:
+            if new_pool and len(high_ids):
+                rem_high = np.array(
+                    [di for di in high_ids if di not in self._det_matched], dtype=int
                 )
-                self._register(new_pool, rem_high, pairs, lm_none)
+                if len(rem_high):
+                    lm_none = np.zeros(len(rem_high), bool)
+                    pairs = self._match_pool(
+                        new_pool, rem_high, cfg.init_match_thr,
+                        apply_penalty_low=False, low_mask=lm_none,
+                    )
+                    self._register(new_pool, rem_high, pairs, lm_none)
+        else:
+            # T1：与原逻辑完全相同，新生轨先配剩余高分
+            if new_pool and len(high_ids):
+                rem_high = np.array(
+                    [di for di in high_ids if di not in self._det_matched], dtype=int
+                )
+                if len(rem_high):
+                    lm_none = np.zeros(len(rem_high), bool)
+                    pairs = self._match_pool(
+                        new_pool, rem_high, cfg.init_match_thr,
+                        apply_penalty_low=False, low_mask=lm_none,
+                    )
+                    self._register(new_pool, rem_high, pairs, lm_none)
+
+            # T2：仅对 T1 后仍未匹配的新生轨配剩余低分（不抢已匹配 det，penalty_low 生效）
+            rem_new = [tr for tr in new_pool if tr.track_id not in self._matched]
+            rem_low = np.asarray(
+                [int(di) for di in low_ids if int(di) not in self._det_matched],
+                dtype=int,
+            ).reshape(-1)
+            if rem_new and len(rem_low):
+                lm_t2 = np.ones(len(rem_low), dtype=bool)
+                pairs = self._match_pool(
+                    rem_new, rem_low, cfg.init_match_thr,
+                    apply_penalty_low=True, low_mask=lm_t2,
+                )
+                self._register(rem_new, rem_low, pairs, lm_t2)
 
         # 5. 统一落地
         self._apply_matches(prev_tracks, dt)
@@ -558,25 +660,48 @@ class ConsensusMotTracker:
         # 6. 出生
         self._birth(high_ids)
 
-        # 7. 生命周期收尾（未匹配轨恰好一次处理）
-        remove = set()
-        for tr in prev_tracks:
-            if tr.track_id in self._matched:
-                continue
-            if tr.history_count < cfg.min_track_len:
-                if cfg.strict_new_removal:
-                    remove.add(tr.track_id)
+        # 7. 生命周期收尾（未匹配轨恰好一次处理；windowed 下未成熟轨按窗口/连续 miss 上限淘汰）
+        if cfg.confirm_mode == "inherit":
+            remove = set()
+            for tr in prev_tracks:
+                if tr.track_id in self._matched:
+                    continue
+                if tr.history_count < cfg.min_track_len:
+                    if cfg.strict_new_removal:
+                        remove.add(tr.track_id)
+                    else:
+                        tr.misses += 1
                 else:
                     tr.misses += 1
-            else:
-                tr.misses += 1
-                tr.state = "lost"
-                tr.box = tr.predicted_box.copy()
-                if tr.misses > cfg.track_buffer:
-                    remove.add(tr.track_id)
-        if remove:
-            self.tracks = [tr for tr in self.tracks if tr.track_id not in remove]
-        self.tracks.sort(key=lambda tr: tr.track_id)
+                    tr.state = "lost"
+                    tr.box = tr.predicted_box.copy()
+                    if tr.misses > cfg.track_buffer:
+                        remove.add(tr.track_id)
+            if remove:
+                self.tracks = [tr for tr in self.tracks if tr.track_id not in remove]
+            self.tracks.sort(key=lambda tr: tr.track_id)
+        else:
+            remove = set()
+            for tr in prev_tracks:
+                if tr.history_count < cfg.min_track_len:
+                    # 未成熟轨：忽略 strict_new_removal，按窗口年龄与连续 miss 双上限淘汰。
+                    # age 在第 tentative_window 帧达到 tentative_window；若当帧匹配仍未达
+                    # min_track_len（仅 min_track_len > tentative_window 可能发生），同样在
+                    # 窗口关闭时删除，保证绝不进入窗口外下一帧的匹配。
+                    if tr.track_id not in self._matched:
+                        tr.misses += 1
+                    age = self.frame_idx - int(tr.birth_frame) + 1
+                    if age >= cfg.tentative_window or tr.misses > cfg.tentative_max_misses:
+                        remove.add(tr.track_id)
+                elif tr.track_id not in self._matched:
+                    tr.misses += 1
+                    tr.state = "lost"
+                    tr.box = tr.predicted_box.copy()
+                    if tr.misses > cfg.track_buffer:
+                        remove.add(tr.track_id)
+            if remove:
+                self.tracks = [tr for tr in self.tracks if tr.track_id not in remove]
+            self.tracks.sort(key=lambda tr: tr.track_id)
 
         # 8. 输出
         out = []
@@ -622,7 +747,7 @@ class ConsensusMotTracker:
         )
 
     def _build_cost(self, tracks, det_ids, *, apply_penalty_low=False,
-                    low_mask=None, extra_iou_floor=0.0):
+                    low_mask=None, extra_iou_floor=0.0, no_app_on_low_override=None):
         """构建 (cost, gate)。cost 无效边恒为 1.0，gate 显式区分合法性。
 
         几何：d_geo = 1 - iou_eff，HMIoU iou_eff = iou*((1-s)+s*h_ratio)。
@@ -647,8 +772,13 @@ class ConsensusMotTracker:
         硬门：iou >= max(iou_min_gate, extra_iou_floor) 且（未开 maha 门或
         m2 <= maha_gate 或 iou >= 0.5）。合法边 cost clip 到 [0, 0.999999]，
         保证 cost < thr 判定与 1.0 占位无歧义。
+        no_app_on_low_override（默认 None）：None 时严格按 cfg.no_app_on_low；
+        非 None 时覆盖低列外观开关（仅支持 low_app_fusion_mode == "inherit"，
+        否则在任何规模矩阵上都抛 ValueError），供 Lost 专池单独开启低分外观。
         """
         cfg = self.cfg
+        if no_app_on_low_override is not None and cfg.low_app_fusion_mode != "inherit":
+            raise ValueError("no_app_on_low_override 仅支持 low_app_fusion_mode='inherit'")
         n_t, n_d = len(tracks), len(det_ids)
         cost = np.ones((n_t, n_d), dtype=np.float64)
         gate = np.zeros((n_t, n_d), dtype=bool)
@@ -687,8 +817,12 @@ class ConsensusMotTracker:
                     d_app[i] = np.clip(1.0 - app_sim, 0.0, 1.0)
                     app_valid[i] = det_valid
         app_valid_all = app_valid.copy()
-        if low_mask is not None and cfg.no_app_on_low:
-            app_valid &= ~low_mask[None, :]
+        if no_app_on_low_override is None:
+            if low_mask is not None and cfg.no_app_on_low:
+                app_valid &= ~low_mask[None, :]
+        else:
+            if low_mask is not None and no_app_on_low_override:
+                app_valid &= ~low_mask[None, :]
 
         d_conf = np.zeros((n_t, n_d), dtype=np.float64)
         det_conf = self._conf[det_ids]
@@ -787,12 +921,14 @@ class ConsensusMotTracker:
 
 
     def _match_pool(self, tracks, det_ids, max_cost, *, apply_penalty_low=False,
-                    low_mask=None, extra_iou_floor=0.0):
+                    low_mask=None, extra_iou_floor=0.0, no_app_on_low_override=None):
         """返回 [(track_local_idx, det_local_idx), ...]。
 
         hungarian：linear_sum_assignment（无效边 1e6），事后过滤
         gate and cost <= max_cost；consensus_peel：见 _consensus_peel。
         """
+        if no_app_on_low_override is not None and self.cfg.low_app_fusion_mode != "inherit":
+            raise ValueError("no_app_on_low_override 仅支持 low_app_fusion_mode='inherit'")
         det_ids = np.asarray(det_ids, dtype=int).reshape(-1)
         if not tracks or len(det_ids) == 0:
             return []
@@ -801,6 +937,7 @@ class ConsensusMotTracker:
             apply_penalty_low=apply_penalty_low,
             low_mask=low_mask,
             extra_iou_floor=extra_iou_floor,
+            no_app_on_low_override=no_app_on_low_override,
         )
         if self.cfg.assoc_mode == "hungarian":
             big = np.where(gate, cost, 1e6)

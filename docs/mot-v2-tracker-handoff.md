@@ -3,15 +3,52 @@
 > **交接时间与定位**：2026-12-24 深夜（分支 `codex/mot-v2-tracker`）。用户要求停下当前执行、整理任务级最终目标与全部已完成成果交给下一个 Agent 继续。**当前没有任何后台实验在跑**（已核实实验 Python 进程为 0），也没有正在等待收割的后台任务。
 > **使用方式**：下一 Agent 先读本节（自包含），再按顺序读 `AGENTS.md`、`PROJECT_BIBLE.md` §16/§17、以及 DanceTrack 专项契约 `docs/dancetrack-train-dev-blind-protocol.md`（1.2.0）。下文第六、五、四次交接及更早快照仅作历史细节参考，冲突一律以本节和专项文档 1.2.0 为准。
 
-## 0. 本会话续作最新进展（2026-12-25，覆盖下文 §5“用户尚未选择 A/B”的旧状态）
+## 0. 本会话最终交接快照（2026-12-25：用户授权链 A → B-算法已完整跑完，均未过门；盲测 100% 零暴露，停住等用户拍板下一步）
 
-- **用户已拍板串联指令**：`先 A，若 0 过门自动转 B-算法`。下文第七次交接 §5 所写“用户尚未在 A/B 之间做选择”已成为历史记录，**不要再停下来询问 A/B**。
-- **环境锚点已复核**：分支 `codex/mot-v2-tracker`，起始 HEAD `ee8493c506fb0b599117bb0d32b9b5527d258472`；盲测密封 GT zip 哈希、盲测缓存封存清单哈希与 41 文件哈希、`train_blind_input` 零 `gt.txt`/零 `gt/` 目录均已复核未变；全套件起始基线 `2249 passed, 2 skipped`（56.21s）。
-- **选项 A（最后一次结构型双 dev 实验）已一次性跑完且 0 过门**：
-  - 模型代码零改动；主锚点 `mp_l2_s1`（=`cm_qfix_z1`）与次锚点 `mp_l3_s1`（=`off_l3_w00`）共 110 个 txt 逐字节一致、指标差 `0.0`；运行器退出码 `0`（141.9s）。
-  - 预注册 `G:\基准测试\_mot_v2_runs\specs\dual_dev_struct_twostage_newlife_prereg.json`（SHA-256 `99C22F49663B1A4BBA8EF0BA62076DC8B080A7588C8ECE06079376874B01F501`）；产物 `G:\基准测试\_mot_v2_runs\dual_dev_struct_twostage_newlife\`（`selection.json` SHA-256 `DA348B5BF4B40E3B3AFBB28151DF4CC5D5269489E9E422DBDBF88A035616A146`，`"selected_tag": null`）。完整契约与数据见 `docs/dancetrack-train-dev-blind-protocol.md` **1.3.0 §8**。
-  - 关键结论：`two_stage` 降 Frag/IDSW 但大幅伤 AssA/IDF1/HOTA（Pass A 混池抢高分、Pass B 排除 `misses>0`）；`strict_new_removal=False` 的未成熟轨不受 `track_buffer` 过期约束、跨帧苏醒抢配使双域 IDSW 反升。严禁拿 Option A 任何配置试跑盲测或已暴露集。
-- **当前正在执行**：按用户预授权自动进入 **B-算法**（隔离 Active/Lost 竞争池 + 有界窗口累计确认机制 + 新生轨独立低分补配），在沙箱 `consensus_tracker.py` 中实现默认关闭逐位等价开关与单测、全套件全绿后写新 `open('x')` 双 dev 预注册并一次性执行。B-算法若 0 过门**不再自动追加 dev 网格**，向用户汇报决定下一步；若过门也只冻结候选，盲测仍需另写独立预注册并获用户明确同意。
+> **使用优先级**：本 `## 0` 是 2026-12-25 新会话的最终状态快照，**覆盖下方第七次交接 §5“用户尚未在 A/B 之间做选择”的旧状态**。下文其余资产路径、盲测哈希、TrackEval 口径、TrackTrack `dataset` 规则依然有效。
+
+### 0.1 用户指令执行闭环与 Git 状态
+
+- **用户开局拍板**：`先 A，若 0 过门自动转 B-算法`。该授权链已**完整执行并到达终点**：A 为 0/7 过门 → 自动进入 B-算法 → B-算法也为 **0/12 过门**，按预注册 `STOP_NO_AUTO_MORE_DEV_GRID_REPORT_TO_USER` **已停止自动追加任何 dev 网格**。当前没有任何后台实验或下载进程在跑。
+- **分支**：`codex/mot-v2-tracker`（未 push）。本会话内提交：
+  - `3412448` `docs(benchmark): 记录选项 A 双 dev 结构消融 0/7 负结果`（协议 1.3.0、BIBLE、handoff，当时模型代码零改动）。
+  - 随后的 B-算法提交（含 `consensus_tracker.py` 结构开关、`tests/test_mot_v2_struct_isolation.py`、协议 1.4.0、设计 0.6.0、BIBLE 与 handoff；短 sha 由本次会话最终回复告知用户，不在提交内容内自引用自身哈希）。
+- **全套件最终实测**：`venv\Scripts\python.exe -m pytest tests/` 为 **`2259 passed, 2 skipped`**（提交前在最终树上再次跑通验证）。
+- **用户未跟踪文件**：`.mavis/`、各 `.pt` 权重、`benchmark/results/cutover/20261208_visioncore_perf_repeat*.json` 全部原样未动、未 `git add`。
+
+### 0.2 盲测封存与红线复核（最终独立 PowerShell 复核全部通过）
+
+- `blind_reserved` 20 序列（名单见 §4.1）**至今 100% 零跟踪、零 TrackEval、零 GT 读取、零明文 GT 落盘**。
+- 密封盲测 GT zip SHA-256 仍为 `A214D172AC724BD54F65EAE8539EE9C8F5AFE0E229206E389B665A5CAC7DD96A`；盲测缓存封存清单 SHA-256 仍为 `12DBC12A565FBBA0BCD4ADA7E04EAD725F6CFDB9AC251A648F9EB90266050A14`；41 个盲测缓存文件逐一 SHA-256 核验 **0 不一致**、目录文件数恰为 41；`train_blind_input` 下 `gt.txt` 数 = **0**。
+- 已暴露集合（MOT17 `half_val`、MOT20 train、旧 DanceTrack `val`）全程**未被触碰**。TrackTrack 外部基线全程**只读复用历史落盘指标**未重跑。
+
+### 0.3 选项 A 结果（已提交 `3412448`，详情见专项协议 1.3.0 §8）
+
+- 模型代码零改动，底参 `cm_qfix_z1` 固定、`second_iou_min=0.5` 写死，8 格 `low_conf_mode × min_track_len × strict_new_removal` 双 dev 网格。
+- 预注册 `specs/dual_dev_struct_twostage_newlife_prereg.json`（SHA-256 `99C22F49663B1A4BBA8EF0BA62076DC8B080A7588C8ECE06079376874B01F501`）；运行目录 `dual_dev_struct_twostage_newlife`（退出码 0，141.9s；双锚点 110 txt 逐字节一致、指标差 0.0；`selection.json` SHA-256 `DA348B5BF4B40E3B3AFBB28151DF4CC5D5269489E9E422DBDBF88A035616A146`，`selected_tag=null`，0/7 过门）。
+- 结论：`two_stage` 降 Frag/IDSW 但大伤 AssA/IDF1/HOTA（Pass A 仍 Lost 混池抢高分、Pass B 排除 `misses>0`）；`strict_new_removal=False` 因未成熟轨不受 `track_buffer` 过期约束，跨帧苏醒抢配使双域 IDSW 反升（M 805→906、701→825）。
+
+### 0.4 B-算法实现与结果（详情见设计 0.6.0 §14、协议 1.4.0 §9）
+
+- **沙箱改动（全部默认关闭逐位等价，`ai/`、`rust/`、golden 零改动）**：`consensus_tracker.py` 新增 `mature_pool_mode`（`"inherit"`/`"active_first"`/`"active_first_low_app"`）、`confirm_mode`（`"inherit"`/`"windowed"`，`tentative_max_misses`/`tentative_window`）、`tentative_low_match`（`False`/`True`），`_build_cost`/`_match_pool` 新增默认 `None` 的 `no_app_on_low_override`。新增 `tests/test_mot_v2_struct_isolation.py` 10 项；默认路径在 200 组随机 legacy 配置 **12,000 帧**跨模块对拍 `np.array_equal` 零位差；12 格非退化单测证明无空操作重复配置。
+- **pin 哈希**：`consensus_tracker.py` = `CB41625500843AE327A47670A4B1E58B0637C6C0573CF03433348CC031F498BC`；`tests/test_mot_v2_struct_isolation.py` = `1DC7CA5AA464B766F0DE1CCD7AF8983E21DC41B674E8B4F4B2A901DF75C4CB1C`。
+- **预注册与产物**：预注册 `specs/dual_dev_b_algo_struct_prereg.json`（UTC `2026-12-25T04:03:27Z`，SHA-256 `9C1F3851CB204E327AD75F2D8CF6A7AEF8A19A86D0347BC4111DA4F71C9D42FF`）；运行目录 `G:\基准测试\_mot_v2_runs\dual_dev_b_algo_struct\`（退出码 0，222.9s；四束历史参照 **220 次 txt SHA-256** 全同、指标差 0.0）。产物 SHA-256：`selection.json` `F5C447E93D79CA196839CDBE52243206E35B1F3A657132759A7BB5FB91A74850`、`ranking.json` `138E09BC1B3A9758620EC5D89441D44B2CAC7A8E38CE23D5DC042B0E35C116A1`、`metrics_d.json` `8D39ED6299AAACB83CA751E765CE95918EE0BA2B01590C03B9BA6AAD08752AA9`、`integrity_report.json` `25779F37299308D98005F8F5C98F188737EF1876B0DCAF8DA7D12C55FB755D43`、`b_algo_report.md` `8B45D096D81A49C4FAB51C1547F40540B43C176DD315C0AD8AE1363865E74682`。
+- **结果**：锚点 `cm_qfix_z1`（`l2`）D HOTA 47.018 / 等权 44.1375 / IDF1 47.376 / IDSW 1520 / Frag 3142，M mean 53.1102 / minA2 51.754 / IDSW 805。12 个候选（均 `min_track_len=3`）对锚点跨域 8 硬门 **0/12 通过，`selected_tag=null`**。最好的 `p2_c1_t0` D 等权 +0.368、IDF1 47.906（对 `tt_mot_fixed` IDF1 差距缩到 −1.087），但 D IDSW 1556、Frag 3369、折胜 2/5、M mean 52.729（−0.381）未过 5 门。
+- **跨轮机制大结论**：
+  1. 纯 Active/Lost 分池（`active_first`）在 `no_app_on_low=True`（低分纯几何）下让 Active 先按几何抢走部分 Lost 找回框，M mean HOTA 均值掉 0.30——**问题根子不是“Lost 与 Active 同池”，而是“低分列没有身份外观”**。这与 TrackTrack 源码保持 `Tracked ∪ Lost` 单池且高低分全列保留 `0.5*cos_dist`（慢 EMA `alpha=0.95`）的结构事实一致。
+  2. 在现有 `_ProtoBank` 快 EMA（学习率 ~0.18/帧）与 `age_decay` 下单独给 Lost 低分开外观（`active_first_low_app`）提高了“敢配率”（IDF1 升），但身份纯度不够，IDSW 与 Frag 大涨。
+  3. 新生确认从宽（无界 `strict_new_removal=False`、有界 `windowed` 或 `tentative_low_match`）全部不能净救 HOTA 且多推高 IDSW——TrackTrack 式严格 `New` 确认（只配高分、首 miss 即删、`min_len` 在线确认）被反复验证是优势。
+
+### 0.5 当前停住的人工决策点（用户尚未选择，下一 Agent 不得擅自开跑任何新实验）
+
+用户指令链已执行完并停在预注册停止线上。请向用户汇报本轮结果并请用户从以下方向中明确选择（或给出用户自己的新方向），**未经用户明确拍板不得启动任何新实验、盲测或官方上传**：
+
+- **方向 1：继续赛道 A（纯在线同输入算法研究），但换底层机制假设而非继续局部开关网格**——五轮预注册在 `cm_qfix_z1`（`no_app_on_low=True` + 现有 `_ProtoBank`）上均未过门。若继续算法攻关，值得另立全新机制契约（例如统一高低分身份外观代价 + 慢 EMA 外观记忆/相似度重构、单池多线索代价结构 clean-room 重构等），同样默认关闭逐位等价、写新单测、全套件全绿后写新 `open('x')` 双 dev 预注册，硬门不放宽。需提醒用户：继续在同一 `train_dev` + `half_dev` 上迭代会累积选参偏差，盲测 20 条的稀缺性更需珍惜。
+- **方向 2：转向赛道 B（系统级完全体冲榜）**——另立“系统完全体”预注册与独立报告口径（检测器权重/训练、`imgsz`/`conf` 与 TrackTrack 所需 `dets_95` 候选池来源、ReID 训练来源、离线 AFLink / `gb_interpolation` 后处理），目标 CodaBench `14885`（DanceTrack，公开榜首 90.50 HOTA）/ `10050`（MOT20，24h 间隔），与 tracker-only 赛道 A 分开报告；官方上传仍需用户届时明确授权，严禁拿服务器返回分数调参。在跑官方 test 前，本地算法验证仍只能使用允许的 dev 池。
+- **方向 3：暂停算法调参、整理工程与沙箱收敛**——例如整理当前分支文档与 PR（合 main 前把各文档状态头回改为“已合入 main（PR #N → 短 sha）”列入 PR 检查清单）、由用户在资源管理器删除 G 盘那 6 个共约 22.6 GiB 冗余垃圾目录等。
+- **绝对不变红线**：无论用户选哪个方向，**在未满足“候选 dev 过门冻结 + 全新独立一次性盲测预注册 `open('x')` + 用户明确同意”三条件前，任何人都不得触碰 `blind_reserved` 20 条的跟踪/TrackEval/GT**。严禁拿本轮 `p2_c1_t0`、`lin_l3_w05` 等未过门配置去盲测池或已暴露集“试跑”。
+
+---
 
 ## 1. 五分钟环境快照（已核实）
 
@@ -101,7 +138,7 @@
   - 当前仓库测试 `tests/test_mot_v2_external_runner_semantics.py`（15 项）直接测试它的纯函数解析（无 G: 盘机器自动 skip runner 文件用例）。
 - 外部开源官方 tracker 仓库位于 `G:\基准测试\_external_trackers\`（ByteTrack / BoT-SORT / TrackTrack / OC-SORT），仅通过子进程运行；仓库代码为 MIT 自写 clean-room，严禁把外部 GPL/AGPL 代码或大型第三方代码复制进仓库。
 
-## 5. 当前停在的人工决策点（下一 Agent 先确认用户意图，不要擅自开跑）
+## 5. 当前停在的人工决策点（历史记录：用户已拍板 `先 A，若 0 过门自动转 B-算法` 且已执行完毕，最新状态与待决策点见顶部 §0）
 
 用户最后一条任务指令是“准备交接，交给下一个 Agent 继续完成”。在上一条助手回复中，助手给了两个后续方向供用户选择，**用户尚未在 A / B 之间做选择**（而是要求交接）。因此下一 Agent 开局应先向用户确认走哪条路（若用户已经在新会话明确指定，则按用户指令执行）：
 

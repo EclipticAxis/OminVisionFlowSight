@@ -1,8 +1,8 @@
 # MotCore-V2 多目标跟踪内核重构与开源标杆超越计划
 
-> **版本**：0.5.0（2026-12-24）
-> **范围**：`benchmark/mot_v2_proto/consensus_tracker.py`（新增默认 `"inherit"` 的 `low_app_fusion_mode` 沙箱开关，默认逐位保持历史；`kalman.py` 本轮未改）、`tests/test_mot_v2_consensus.py`、`tests/test_mot_v2_low_app_fusion.py`、本文件、`docs/dancetrack-train-dev-blind-protocol.md`、`docs/mot-v2-tracker-handoff.md`、`PROJECT_BIBLE.md`（不改动 `ai/`、`rust/` 与既有 golden）
-> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2249 passed, 2 skipped**；P3 产品落地**仍未触发**。DanceTrack `train` 隔离 dev/盲测阵地已建成（20 dev / 20 盲测密封），三轮 dev 预注册实验（首轮固定面板、`train_dev` 2⁴ 全因子、双 dev 低分外观融合×出生确认严格度）均未产出过门盲测候选（`selected_tag=null`），盲测 20 序列保持零暴露，详见 [dancetrack-train-dev-blind-protocol](dancetrack-train-dev-blind-protocol.md) 1.2.0）
+> **版本**：0.6.0（2026-12-25）
+> **范围**：`benchmark/mot_v2_proto/consensus_tracker.py`（新增默认 `"inherit"`/`False` 的结构开关 `mature_pool_mode`、`confirm_mode`、`tentative_low_match` 及窗口参数 `tentative_max_misses`/`tentative_window`，`_build_cost`/`_match_pool` 新增默认 `None` 的 `no_app_on_low_override`；默认逐位保持历史）、新增测试 `tests/test_mot_v2_struct_isolation.py`（10 项）、本文件、`docs/dancetrack-train-dev-blind-protocol.md`、`docs/mot-v2-tracker-handoff.md`、`PROJECT_BIBLE.md`（`ai/`、`rust/`、`visioncore/` 与既有 golden 零改动；`kalman.py` 未改）
+> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2259 passed, 2 skipped**；P3 产品落地**仍未触发**。DanceTrack `train` 隔离 dev/盲测阵地保持 20 `dev` / 20 `blind_reserved` 密封；首轮固定面板及后续四轮双 dev 网格（2⁴ 全因子、低分非对称融合、选项 A 既有结构开关、B-算法关联结构重构）**全部未过各自预注册晋升门**（`blind_candidate=null` / `selected_tag=null`），盲测 20 序列保持 100% 零暴露。按预注册 `no_escape` 条款已停止自动追加 dev 网格，最新契约与结果见本文 §14 及 [dancetrack-train-dev-blind-protocol](dancetrack-train-dev-blind-protocol.md) 1.4.0）
 > **交接说明**：2026-12-23 暂停交接时的历史背景、外部沙箱位置与踩坑备忘见 [mot-v2-tracker-handoff](mot-v2-tracker-handoff.md)（2026-12-24 续作结果持续回填该文件）；最新字段/缓存/评测契约与实测分数以本文档为准。
 
 
@@ -133,6 +133,7 @@
 | 运动与滤波 | `vel_tau_sec=5.0, q_pos_ratio=0.05, q_vel_ratio=0.00625, r_pos_ratio=0.05, r_size_ratio=0.05, nsa_conf_enabled=False, use_maha_gate=False, maha_gate=13.277` | 内部 `ScaleDampedKalman` 时间常数按 `vel_tau_sec*fps` 帧传入；`nsa_conf_enabled=True` 时以检测置信度缩放观测噪声；`w_maha>0` 或 `use_maha_gate=True` 才计算马氏距离 |
 | 尺度动力学消融开关（0.4.0 新增） | `scale_q_unit_fix=False, scale_q_size_ratio=0.03, scale_vel_tau_sec=0.0, nonactive_scale_vel_zero=False` | **默认全关时与 0.3.x 行为逐位一致**（`np.array_equal` 单测 + 35 个真实 `half_dev` 输出 txt SHA-256 与 Round-2 完全一致验证）。`ScaleDampedKalman` 状态为 `[cx, cy, log w, log h, vx, vy, vlogw, vlogh]`：① 默认 `scale_q_unit_fix=False` 保留历史量纲 bug（`Q` 的 log 尺寸位置分量 `q[2],q[3]` 用像素尺度 `std_pos = q_pos_ratio*h_px*sqrt(dt)*(1+0.1*miss_count)`）；`scale_q_unit_fix=True` 时改用无量纲 `std_size = scale_q_size_ratio*sqrt(dt)*(1+scale_q_miss_boost*max(miss_count,0))`（KF 层 `scale_q_miss_boost=0.1`），像素分量不变。② `scale_vel_tau_sec > 0` 时按 `scale_vel_tau_sec*fps` 帧独立构造尺度速度转移块 `A[p,v]=tau_s*(1-exp(-dt/tau_s))`、`A[v,v]=exp(-dt/tau_s)`（仅 `_LW,_VLW` 与 `_LH,_VLH` 两对），`<=0`（默认 0.0）沿用 `vel_tau_sec*fps`。③ `nonactive_scale_vel_zero=True` 时，`ConsensusMotTracker.update` 对 predict 前 `tr.state != "tracked"`（New 未成熟或 Lost）的轨迹传 `nonactive=True`，KF 在 `A @ x` 前清零 `x[_VLW]=x[_VLH]=0`（只清尺度速度均值、不动 P 与像素速度）；`nonactive_scale_vel_zero=False`（默认）忽略该标志。ORU 回放分支 `kf.predict(dt)` 不传 `nonactive`，保持原默认。`tests/test_mot_v2_consensus.py` 与 `tests/test_mot_v2_scale_dynamics.py` 锁定默认值与公式 |
 | 低分外观融合模式（0.5.0 新增） | `low_app_fusion_mode="inherit", low_app_max_angle_dist=0.5` | **默认 `"inherit"` 与历史逐位一致**（统一由 `_combine(av)` 闭包计算，实测跨域锚点 55 个 txt 及线性 `lin_l2_w05` 20 个 txt SHA-256 全部逐字节复现）。① `"min_only"`：仅低分列取 `min(c_base, emb_cost)`，`c_base` 为低分不含外观的原代价、`emb_cost = clip(d_app + penalty_low, 0, 0.999999)` 且非 `gate` 或无有效外观边恒 `1.0`——外观只降低或不改变低分代价、绝不抬高；高列等于 `c_base`；非 `"inherit"` 模式忽略 `no_app_on_low`。② `"gated_min"`：在 `min_only` 上叠加方向门，仅 `d_angle <= low_app_max_angle_dist` 的低分对取 `min`，其余回退 `c_base`（`w_angle==0` 时 `d_angle` 只用于门控不进入代价加权和）。非 `"inherit"` 非法值在 `_build_cost` 抛 `ValueError`。实验结论：`min_only`/`gated_min` 因扰动 `consensus_peel` 互最近邻 `argmin` 排序导致两域 IDSW 暴涨被强烈证伪（见专项协议 §7） |
+| 关联池隔离与确认结构开关（0.6.0 新增） | `mature_pool_mode="inherit"`（`"inherit"`/`"active_first"`/`"active_first_low_app"`）、`confirm_mode="inherit"`（`"inherit"`/`"windowed"`）、`tentative_max_misses=1`、`tentative_window=4`、`tentative_low_match=False` | **默认全为 `"inherit"`/`False` 时与历史逐位一致**（10 项合成单测 `np.array_equal` + 200 组随机 legacy 配置 12,000 帧跨模块对拍零位差 + 真实 dev 220 次 txt SHA-256 逐字节复现）。① `mature_pool_mode` 非 `"inherit"` 时忽略 `low_conf_mode`，把 `mature` 按帧首 `misses==0`（Active）与 `misses>0`（Lost）拆成两个互斥池：Stage A `active_mature` 配全部 `high+low`（`apply_penalty_low=True`），Stage L `lost_mature` 只配 Stage A 未登记的剩余 `high+low`；`"active_first_low_app"` 在 Stage L 传 `no_app_on_low_override=False` 使 Lost 池低列开启外观（仍加 `penalty_low`），Active 池不变。② `confirm_mode="windowed"` 忽略 `strict_new_removal`：未成熟轨记录不可变 `birth_frame`，`age = frame_idx - birth_frame + 1`，收尾步对仍未成熟者未匹配则 `misses += 1`，当 `age >= tentative_window` 或 `misses > tentative_max_misses` 删除（成熟轨始终沿用原 `track_buffer` 规则）。③ `tentative_low_match=True` 时 `new_pool` 先按原逻辑配剩余 `high_ids`（T1），再由未匹配的 `rem_new` 配剩余 `low_ids`（T2，`penalty_low` 生效，不抢已匹配 det）；`False` 走原块逐字不变。④ `no_app_on_low_override` 非 `None` 仅允许 `low_app_fusion_mode="inherit"`，否则在 `_build_cost` 与 `_match_pool`（含空输入）抛 `ValueError`；非法 `mature_pool_mode`/`confirm_mode` 及 `windowed` 下负参数首帧即抛 `ValueError`。契约测试 `tests/test_mot_v2_struct_isolation.py`；双 dev 实测全部未过晋升门（见 §14 与专项协议 §9） |
 | 检测分流与寿命 | `track_high_thresh=0.6, track_low_thresh=0.1, birth_conf_thresh=0.7, track_buffer=60, min_track_len=3, strict_new_removal=True, max_output_misses=0` | 高分池为 `conf >= track_high_thresh`，低分池为 `track_low_thresh <= conf < track_high_thresh`；新生轨只从高分池且 `conf >= birth_conf_thresh` 出生（有效出生下限为 `max(track_high_thresh, birth_conf_thresh)`）；`history_count` 为累计匹配次数（含出生），`history_count >= min_track_len` 即永久成熟；未匹配轨在统一收尾处恰好 `misses += 1` 一次，未成熟轨 `strict_new_removal=True` 时次帧未匹配即删除；丢失轨 `misses > track_buffer` 删除；只输出 `state == "tracked" and misses <= max_output_misses` |
 | 关联引擎 | `assoc_mode="consensus_peel", init_match_thr=0.70, reduce_step=0.05` | `consensus_peel` 与 `hungarian` 共用 `_build_cost` 的同一 `cost, gate`。`hungarian`：`linear_sum_assignment` 后过滤 `gate and cost <= init_match_thr`，忽略 `reduce_step`。`consensus_peel`：`_consensus_peel` 每轮接受互为 `argmin` 且 `gate` 为真、`cost < thr` 的对（`np.argmin` 并列取索引最小，确定性），移除成交行列后 `thr -= reduce_step`（`reduce_step == 0` 保持固定阈值继续剥到无新对） |
 | 代价权重与门 | `w_iou=0.5, w_app=0.5, w_conf=0.1, w_angle=0.0, w_maha=0.0, normalize_cost_weights=True, hmiou_strength=1.0, iou_min_gate=0.1, angle_dt=3` | 几何 `d_geo = 1 - iou*((1-hmiou_strength) + hmiou_strength*h_ratio)`（`hmiou_strength=0` 为纯 2D IoU）；外观 `d_app = clip(1-sim,0,1)`；置信趋势 `d_conf`；角度 `d_angle`；马氏 `d_maha = min(m2/maha_gate,1)`。`normalize_cost_weights=True` 按每对有效线索权重和归一化，缺外观对自动回退纯几何量纲；硬门 `iou >= max(iou_min_gate, extra_iou_floor)` 及可选马氏门（`m2 <= maha_gate or iou >= 0.5` 豁免）；无效边 `cost=1, gate=False` |
@@ -886,3 +887,118 @@ MOT20 缓存构建器在断点续跑与 ORT/torch 亲和线程修复后跑完退
 - 在该全新 `train_dev` 上首轮只跑预先冻结的固定 6 方面板：`cm_qfix_z1`（即 §13 的 `q1r030_s00_z1`）对 `cm_r2frozen` COMBINED HOTA 仅 `+0.060`，且 **5 折只赢 2 折**（等权逐序列均值 HOTA 反而 `44.1375 vs 44.3733`，9 胜 11 负），预注册盲测提名门 `c2` 未过，且落后正确配置的 `tt_mot_fixed`（`dataset="DanceTrack"`，HOTA 48.792）**−1.774 HOTA**。**正式结果 `blind_candidate = null`，20 条盲测序列零暴露**，P3 产品落地不触发。
 - 跨域检验启示：§13 在 MOT17 `half_dev` 看到的 `qfix+znon` 小幅正信号**在 DanceTrack 域 dev 上未能转化为跨序列一致的 HOTA 优势**（COMBINED 微涨由少数长序列拉动，IDF1/AssA/Frag 对锚点有改善但折间不稳）。后续在 `train_dev` 上必须把**等权逐序列/折均值一致性**与 TrackTrack 真标尺（`tt_mot_fixed`）写进新的 dev 预注册门。
 - 方向 1（0.5.0）：随后完成 `train_dev` 2⁴ 全因子（`tai_active_only`、`tai_iou_thresh`、低分线性外观、`w_angle`）与**双 dev 联合 4×2×2 网格**（低分非对称/门控外观融合 × `min_track_len{2,3}` × `w_angle{0,0.05}`，同一配置须同时过 DanceTrack `train_dev` 与 MOT17 `half_dev` 硬门），三轮 dev 均未过门（均 `selected_tag=null`）。关键跨域结论：**在互最近邻混池内做低分代价折扣会扰乱列 `argmin` 竞争秩序导致 IDSW 翻倍（两域一致）**；而 **`min_track_len=3` 能跨域降低 IDSW**（M 池 −9~13%、D 池 −3~4%），但会带来晚 1 帧确认输出的轻微早期 HOTA 损失与折胜率瓶颈。完整证据见 [dancetrack-train-dev-blind-protocol](dancetrack-train-dev-blind-protocol.md) §6–7。
+
+---
+
+## 14. B-算法关联结构重构：Active/Lost 池隔离、窗口确认与新生低分补配（0.6.0）
+
+### 14.1 目标与背景（为什么）
+
+第七次交接停住点用户拍板 **`先 A，若 0 过门自动转 B-算法`**。选项 A（既有结构开关 2×2×2，模型代码零改动，完整契约与数据见专项协议 1.3.0 §8）以 **0/7 过门、`selected_tag=null`** 结束，按预授权自动进入本节 B-算法。B-算法的设计针对选项 A 暴露出的三个已被源码与双 dev 数据证实的瓶颈：
+
+1. **Active/Lost 在互最近邻矩阵里的竞争方向**：选项 A 的 `two_stage` 证明“按分数分阶段且排除 `misses>0`”会破坏 Lost 找回（D Frag 虽从 3142 降到 2780，AssA 却掉 1.87、HOTA 掉 1.55）；因此 B-算法改为检验**按轨迹当前活性（`misses==0` vs `misses>0`）分池**，且 Lost 池保留剩余高分与低分的双通道找回能力（不套 `two_stage` 的 `misses==0` 过滤）。
+2. **新生轨确认对“首 miss 即删”与“高分独占”的硬耦合**：源码核实 `new_pool` 只配剩余 `high_ids`，而 legacy 未成熟分支在 `strict_new_removal=False` 时**不检查 `track_buffer`**（无限期滞留 `state="new"` 轨，并在 `tai_active_only=False` 下继续参与 TAI）。选项 A 证实无界 `strict_new_removal=False` 使 M IDSW 从 805/701 反升到 906/825。因此新确认机制必须**有界窗口 + 连续 miss 双上限**，并独立检验新生轨对剩余低分框的补配。
+3. **TrackTrack 源码交叉参照（只读核实机制，clean-room 自写，不复制代码）**：TrackTrack 官方 `tracker.py`/`track.py` 在 Stage 1 用 **`Tracked ∪ Lost` 单一联合池**，但代价在**高、低分所有列都保留 `0.5*cos_dist`**（单 EMA 特征，`alpha=0.95`，`beta = alpha + (1-alpha)*(1-score)` 慢更新），叠加 `0.5*iou_dist(HMIoU) + 0.1*conf_dist + 0.05*angle_dist*det_score`（角度代价乘检测分数）与低列固定罚 `penalty_p=0.2`，且 `dets_95=dets` 时 `dets_del` 为空（`penalty_q` 不生效）；其 `New` 轨（Stage 2）同样**只配剩余高分**且**未匹配立即 `mark_removed`**，`min_len=3` 在线确认、前两帧不回填；TAI-NMS 池为 `Tracked ∪ New`（排除 `Lost`）。这说明 TrackTrack 既**不是**靠隔离 Active/Lost 池取胜，也**不是**靠放宽新生轨确认取胜。
+
+### 14.2 新增机制数学与行为契约（clean-room，默认关闭逐位等价）
+
+完整字段表已同步 §3.4.1。核心不变量与边界契约如下：
+
+| 机制 / 开关 | 精确数学与行为契约 |
+|---|---|
+| `mature_pool_mode`（默认 `"inherit"`） | `"inherit"` 逐字走原 `low_conf_mode` 分支。`"active_first"` / `"active_first_low_app"` 时忽略 `low_conf_mode`：帧首 `mature`（`history_count >= min_track_len`，按 `track_id` 升序）拆为 `active_mature`（`misses==0`）与 `lost_mature`（`misses>0`）。Stage A：`active_mature` × `concat(high_ids, low_ids)`，`apply_penalty_low=True`，立即登记 `_matched`/`_det_matched`；Stage L：`lost_mature` × 剩余 `main_dets`（不在 `_det_matched` 中），`apply_penalty_low=True`，`low_mask` 按 `conf < _eff_high` 精确计算。`"active_first_low_app"` 在 Stage L 传 `no_app_on_low_override=False`。 |
+| 隔离性质（数学保证） | Stage A 矩阵行集仅为 Active 成熟轨，故 `consensus_peel` 列 `argmin` `best_t(j)` 只在 Active 集合内取值，**Lost 轨不可能赢得某列 `argmin` 去阻断 Active 互优对**；Stage L 输入排除 Stage A 已登记 det（且 `_register` 二次查重），Active 轨对检出拥有排他优先权，Lost 轨只在 Lost 内部互最近邻竞争剩余检出。 |
+| `no_app_on_low_override`（默认 `None`） | `_build_cost` 与 `_match_pool` 的可选关键字参数。`None` 时执行原语句 `if low_mask is not None and cfg.no_app_on_low: app_valid &= ~low_mask[None, :]`；`False` 时不屏蔽低列外观（进入 `_combine` 权重归一化），而 `apply_penalty_low=True` 时 `penalty_low` 仍由 `low_mask` 加上。非 `None` 仅支持 `low_app_fusion_mode == "inherit"`，否则在函数开头（空矩阵也生效）抛 `ValueError`。 |
+| `confirm_mode="windowed"`（默认 `"inherit"`） | 固定先验 `tentative_max_misses=1`、`tentative_window=4`（本实验**不扫参**），忽略 `strict_new_removal`。`_CTrack` 新增 slot `birth_frame`（出生时 `frame_idx`）。`_apply_matches` 之后，对 `history_count < min_track_len` 的仍未成熟轨：未匹配则 `misses += 1`（已匹配者 `misses` 已为 0），令 `age = frame_idx - birth_frame + 1`，若 **`age >= tentative_window` 或 `misses > tentative_max_misses`** 则删除。存活未成熟轨 `state` 保持 `"new"`（不输出）；累计命中达到 `min_track_len` 的那帧由 `_apply_matches` 置 `"tracked"` 并当帧输出。在 `min_track_len=3, window=4, max_miss=1` 下等价于“4 帧寿命窗口内累计 3 次命中且连续 miss ≤1”（如 `hit, miss, hit, hit` 第 4 帧确认输出），同时**杜绝窗口外第 5 帧僵尸匹配**（即使第 4 帧匹配后仍 `hc<min_track_len` 也当帧末删除）。 |
+| `tentative_low_match`（默认 `False`） | `False` 逐字走原 `new_pool` 高分匹配块。`True` 时在主关联与 OCR 之后分两阶段：T1 与原 `new_pool` × 剩余 `high_ids` 完全相同；T2 对 T1 未登记的 `rem_new` × 剩余 `low_ids`（`_match_pool` 传 `apply_penalty_low=True`、`low_mask` 全 True、`no_app_on_low_override=None`）。T2 只捡剩余低分，不抢成熟轨或 T1 已占 det，永不触发 `_birth`（出生仍只用 `high_ids`）。 |
+
+### 14.3 测试、逐位等价铁证与预注册契约
+
+- **新增单测 `tests/test_mot_v2_struct_isolation.py`（10 项，纯合成 CPU，2.2s）**：新字段默认值、`birth_frame`、默认 `inherit` 下改变窗口参数完全不变与跨参数 `np.array_equal` 对拍、Active/Lost 池调用结构隔离与 override 透传、**端到端反例证明 legacy 下 Lost 抢走 Active 低分而 `active_first` 下 Active 保住低分**、`no_app_on_low_override` 公式 `np.array_equal` 与空输入报错、`windowed` 四类生命周期边界（非连续确认、连续 miss 上限、窗口年龄上限、`min_track_len > tentative_window` 末帧匹配仍删、忽略 `strict_new_removal`）、`tentative_low_match` T1/T2 补配确认、非法参数报错、`assert_import_clean` 子进程守护。
+- **12,000 帧跨模块逐位对拍**：把改动前备份模块（SHA-256 `2584C1F9...15FA`）通过 `importlib` 独立加载，与改动后模块在 **200 组随机 legacy 配置 × 60 帧**（覆盖 `low_conf_mode`、低分外观 `min_only`/`gated_min`/`inherit`、OCR、ORU、`hungarian`、TAI、`score_calib` 等随机组合）上逐帧对拍：所有输出 `track_id`/`score` 精确相等、框 `np.array_equal`、内部 `(track_id, history_count, misses, state)` 全等，**12,000 帧 100% 通过**。
+- **12 格非退化单测**：`test_prereg_12_candidate_grid_non_degenerate` 在精确预注册底参下跑 3 个独立不相干合成场景，断言 **12 个候选配置输出签名两两不同且均不同于锚点 `cm_qfix_z1`**，从单测层面杜绝空操作重复格。
+- **预注册前全套件**：`venv\Scripts\python.exe -m pytest tests/ -q` 实测 **2259 passed, 2 skipped**（61.33s，2249 + 10）。代码 pin：`consensus_tracker.py` SHA-256 `CB41625500843AE327A47670A4B1E58B0637C6C0573CF03433348CC031F498BC`，`tests/test_mot_v2_struct_isolation.py` SHA-256 `1DC7CA5AA464B766F0DE1CCD7AF8983E21DC41B674E8B4F4B2A901DF75C4CB1C`；`kalman.py`/`score_calib.py`/`mot_v2_eval.py` 等其余 5 个运行文件及运行器脚本自身 SHA-256 全部写入预注册 `code_pin_sha256` 与 `runner_script_pin`。
+- **预注册（`open('x')` 先于运行目录创建）**：`G:\基准测试\_mot_v2_runs\specs\dual_dev_b_algo_struct_prereg.json`，UTC `2026-12-25T04:03:27Z`，SHA-256 `9C1F3851CB204E327AD75F2D8CF6A7AEF8A19A86D0347BC4111DA4F71C9D42FF`。运行目录 `G:\基准测试\_mot_v2_runs\dual_dev_b_algo_struct\` 由脚本在运行前校验预注册存在且目录尚不存在后排他 `mkdir(exist_ok=False)` 创建，顶层产物全部 `open('x')`。
+- **硬门锚点选择的严格性**：1 个参考锚点 `cm_qfix_z1`（`min_track_len=2`，全部新开关默认）+ 12 个结构候选（`min_track_len=3` 固定，`3` 种池模式 × `2` 种确认模式 × `2` 种新生低分补配全因子）。**全部 8 条跨域硬门锚定真实基线 `cm_qfix_z1`（`l2`）而非弱化的 `l3` 对照**，候选必须真刀真枪战胜 `cm_qfix_z1`。`p0_c0_t0`（=`min_track_len=3` 全 legacy 新开关）作为非参选负对照包含在 12 格中。
+- **四束历史参照完整性核验（先于排名）**：`cm_qfix_z1` 输出同时对首轮 `cm_qfix_z1`（D）/ `q1r030_s00_z1`（M）与选项 A `mp_l2_s1`（D+M）核验；`p0_c0_t0` 同时对选项 A `mp_l3_s1` 与第三轮 `off_l3_w00` 核验。合计 **220 次 txt SHA-256 比对全部逐字节相同**（`integrity_report.json` `txt_sha256_checks_total=220`），各束指标 `max_abs_diff` 均为 **`0.0`**。运行前后盲测缓存 41 文件与封存清单、密封 GT zip 容器哈希全部不变（主会话运行后再次独立用原生 PowerShell `Get-FileHash` 复核一致），明文盲测目录 `gt.txt` 为 0，盲测跟踪/评测/读 GT 均为 `False`。
+- **执行与硬门公式**：715 个独立序列任务（16 进程，`BLAS=1`）跟踪 **138.2s**，全程 **222.9s**，**退出码 `0`**，无报错。8 条跨域晋升硬门（`d1` 等权 HOTA ≥+0.30、`d2` ≥4/5 折胜、`d3` D IDSW 严格更低、`d4` D Frag 不增、`d5` D HOTA/AssA/IDF1 不降、`m1` M 五条件 mean HOTA 不降、`m2` M 总 IDSW 不增、`m3` M min A2 不降，`round(diff, 12)` 精度）与机选规则同第三轮/选项 A。
+
+### 14.4 实测结果（tracker-only，0~100，IDSW/Frag 为次数）
+
+锚点与主对手：
+- 锚点 `cm_qfix_z1`：D HOTA `47.018`、等权 `44.1375`、AssA `32.019`、DetA `69.358`、IDF1 `47.376`、IDSW `1520`、Frag `3142`；M 五条件 mean HOTA `53.1102`、min A2 `51.754`、总 IDSW `805`、总 Frag `3499`。
+- 主对手 `tt_mot_fixed`（只读复用首轮）：D HOTA `48.792`、等权 `46.958`、AssA `33.698`、IDF1 `48.993`、IDSW `1401`、Frag `2656`。
+
+全部 13 配置双域结果（按 D 等权 HOTA 降序）：
+
+| 排名 | tag | D HOTA | D 等权 HOTA | ΔD 等权 | D AssA | D DetA | D IDF1 | D IDSW | D Frag | D 折胜(/5) | M mean HOTA | M minA2 | M IDSW | 未过门编号 |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 1 | `p2_c1_t0` | 47.038 | 44.505 | +0.368 | 32.116 | 69.195 | 47.906 | 1556 | 3369 | 2 | 52.729 | 50.988 | 779 | d2, d3, d4, m1, m3 |
+| 2 | `p2_c0_t0` | 47.072 | 44.453 | +0.315 | 32.138 | 69.247 | 47.914 | 1547 | 3353 | 2 | 52.756 | 50.913 | 755 | d2, d3, d4, m1, m3 |
+| 3 | `p2_c0_t1` | 47.029 | 44.430 | +0.292 | 32.112 | 69.183 | 47.822 | 1606 | 3416 | 2 | 52.674 | 51.216 | 846 | d1, d2, d3, d4, m1, m2, m3 |
+| 4 | `p2_c1_t1` | 46.919 | 44.349 | +0.211 | 31.967 | 69.180 | 47.624 | 1625 | 3427 | 2 | 52.655 | 51.225 | 868 | d1, d2, d3, d4, d5, m1, m2, m3 |
+| 5 | `p0_c0_t1` | 47.127 | 44.287 | +0.150 | 32.228 | 69.217 | 47.564 | 1502 | 3127 | 1 | 52.881 | 51.786 | 827 | d1, d2, m1, m2 |
+| 6 | `p0_c1_t0` | 47.147 | 44.277 | +0.139 | 32.282 | 69.147 | 47.774 | 1461 | 3101 | 2 | 53.000 | 51.365 | 720 | d1, d2, m1, m3 |
+| 7 | `p0_c0_t0` | 47.155 | 44.273 | +0.136 | 32.268 | 69.198 | 47.716 | 1453 | 3093 | 2 | 53.013 | 51.311 | 701 | d1, d2, m1, m3 |
+| 8 | `p0_c1_t1` | 47.092 | 44.265 | +0.127 | 32.225 | 69.121 | 47.508 | 1508 | 3137 | 1 | 52.851 | 51.796 | 865 | d1, d2, m1, m2 |
+| 9 | `p1_c0_t0` | 46.888 | 44.173 | +0.036 | 31.982 | 69.015 | 47.979 | 1498 | 3153 | 3 | 52.656 | 50.884 | 735 | d1, d2, d4, d5, m1, m3 |
+| 10 | `p1_c1_t0` | 46.865 | 44.163 | +0.026 | 31.925 | 69.074 | 47.975 | 1502 | 3159 | 3 | 52.641 | 50.941 | 762 | d1, d2, d4, d5, m1, m3 |
+| 11 | `cm_qfix_z1` | 47.018 | 44.137 | +0.000 | 32.019 | 69.358 | 47.376 | 1520 | 3142 | 0 | 53.110 | 51.754 | 805 | 锚点（不参选） |
+| 12 | `p1_c0_t1` | 46.683 | 44.018 | -0.119 | 31.704 | 69.024 | 47.613 | 1549 | 3198 | 3 | 52.625 | 51.315 | 827 | d1, d2, d3, d4, d5, m1, m2, m3 |
+| 13 | `p1_c1_t1` | 46.598 | 43.962 | -0.176 | 31.585 | 69.037 | 47.564 | 1554 | 3202 | 3 | 52.617 | 51.324 | 855 | d1, d2, d3, d4, d5, m1, m2, m3 |
+
+各候选相对 `tt_mot_fixed` 的 D 池差距（描述性）：
+
+| tag | ΔHOTA vs tt | ΔAssA vs tt | ΔIDF1 vs tt | ΔIDSW vs tt | ΔFrag vs tt |
+|---|---:|---:|---:|---:|---:|
+| `p2_c1_t0` | -1.754 | -1.582 | -1.087 | +155 | +713 |
+| `p2_c0_t0` | -1.720 | -1.560 | -1.079 | +146 | +697 |
+| `p2_c0_t1` | -1.763 | -1.586 | -1.171 | +205 | +760 |
+| `p2_c1_t1` | -1.873 | -1.731 | -1.369 | +224 | +771 |
+| `p0_c0_t1` | -1.665 | -1.470 | -1.429 | +101 | +471 |
+| `p0_c1_t0` | -1.645 | -1.416 | -1.219 | +60 | +445 |
+| `p0_c0_t0` | -1.637 | -1.430 | -1.277 | +52 | +437 |
+| `p0_c1_t1` | -1.700 | -1.473 | -1.485 | +107 | +481 |
+| `p1_c0_t0` | -1.904 | -1.716 | -1.014 | +97 | +497 |
+| `p1_c1_t0` | -1.927 | -1.773 | -1.018 | +101 | +503 |
+| `cm_qfix_z1` | -1.774 | -1.679 | -1.617 | +119 | +486 |
+| `p1_c0_t1` | -2.109 | -1.994 | -1.380 | +148 | +542 |
+| `p1_c1_t1` | -2.194 | -2.113 | -1.429 | +153 | +546 |
+
+三因子描述性主效应均值（仅在 12 个 `min_track_len=3` 候选内按水平平均，不参与门控）：
+
+| 因子水平 | 格数 | D 等权 HOTA | D COMBINED HOTA | D AssA | D DetA | D IDF1 | D IDSW | D Frag | M mean HOTA | M minA2 | M IDSW |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `mature_pool_mode=inherit` | 4 | 44.275 | 47.130 | 32.251 | 69.171 | 47.641 | 1481.0 | 3114.5 | 52.9363 | 51.565 | 778.2 |
+| `mature_pool_mode=active_first` | 4 | 44.079 | 46.758 | 31.799 | 69.037 | 47.783 | 1525.8 | 3178.0 | 52.6346 | 51.116 | 794.8 |
+| `mature_pool_mode=active_first_low_app` | 4 | 44.434 | 47.014 | 32.083 | 69.201 | 47.816 | 1583.5 | 3391.2 | 52.7035 | 51.085 | 812.0 |
+| `confirm_mode=inherit` | 6 | 44.272 | 46.992 | 32.072 | 69.147 | 47.768 | 1525.8 | 3223.3 | 52.7674 | 51.238 | 781.8 |
+| `confirm_mode=windowed` | 6 | 44.253 | 46.943 | 32.017 | 69.126 | 47.725 | 1534.3 | 3232.5 | 52.7488 | 51.273 | 808.2 |
+| `tentative_low_match=False` | 6 | 44.307 | 47.028 | 32.119 | 69.146 | 47.877 | 1502.8 | 3204.7 | 52.7992 | 51.067 | 742.0 |
+| `tentative_low_match=True` | 6 | 44.218 | 46.908 | 31.970 | 69.127 | 47.616 | 1557.3 | 3251.2 | 52.7171 | 51.444 | 848.0 |
+
+产物 SHA-256：
+- `selection.json`：`F5C447E93D79CA196839CDBE52243206E35B1F3A657132759A7BB5FB91A74850`
+- `ranking.json`：`138E09BC1B3A9758620EC5D89441D44B2CAC7A8E38CE23D5DC042B0E35C116A1`
+- `metrics_d.json`：`8D39ED6299AAACB83CA751E765CE95918EE0BA2B01590C03B9BA6AAD08752AA9`
+- `integrity_report.json`：`25779F37299308D98005F8F5C98F188737EF1876B0DCAF8DA7D12C55FB755D43`
+- `b_algo_report.md`：`8B45D096D81A49C4FAB51C1547F40540B43C176DD315C0AD8AE1363865E74682`
+
+### 14.5 正式预注册判定与深度机制归因
+
+- **正式判定**：12 个非锚点候选中 **0 / 12** 通过全部跨域硬门，`selection.json` 记录 **`"selected_tag": null`**，`blind_worthy_count=0`，`post_b_routing="STOP_NO_AUTO_MORE_DEV_GRID_REPORT_TO_USER"`。盲测 20 序列继续保持 100% 零暴露，P3 产品落地不触发。按 `no_escape` 条款**未追加任何网格、未换底参、未放宽硬门，已停止自动 dev 迭代**。
+- **表面最接近的候选也未过 5 道门**：第 1 名 `p2_c1_t0`（`active_first_low_app` + `windowed` + `t0`，`l3`）D 等权 HOTA `44.505`（比锚点 **+0.368**，过 `d1`）、D IDF1 `47.906`（把对 `tt_mot_fixed` 的 IDF1 差距从锚点的 −1.617 缩到 **−1.087**；上轮 `lin_l3_w05` 曾缩到 −0.409，但也未过门），但它挂在 `d2`（折胜仅 **2/5**）、`d3`（D IDSW **1556** 比锚点 1520 更多）、`d4`（D Frag **3369** 比锚点 3142 多 227）、`m1`（M mean HOTA **52.729**，比锚点低 **0.381**）、`m3`（M minA2 **50.988**，比锚点低 **0.766**）。`p2_c0_t0` 同样挂在 `d2, d3, d4, m1, m3`。这说明它用更高的身份切换和碎裂换来了局部 IDF1/等权均值上涨。
+
+主效应与跨机制归因：
+
+1. **“Active/Lost 池隔离能保护 Active 并提升跨域 HOTA”假设被证伪（且揭示反向问题）**：纯池隔离 `active_first`（`p1`）相对 `inherit`（`p0`，同为 `min_track_len=3`）在 4 格均值上全面变差：D 等权 HOTA `44.275 → 44.079`，D AssA `32.251 → 31.799`，D IDSW `1481.0 → 1525.8`，**M mean HOTA `52.9363 → 52.6346`（−0.30）**，M minA2 `51.565 → 51.116`（−0.45）。机制解释：在 `no_app_on_low=True` 下低分列是**纯几何 + 置信趋势代价**（无 ReID），让 Active 池对全部高+低分“先挑先配”并不等于让真正的主人在先——当某 Active 轨的目标暂时遮挡或漂移时，它仍会在 `init_match_thr=0.7` 内**按纯几何 IoU 抓走本应属于重现身 Lost 轨的低分或剩余高分**，而真正的 Lost 轨在 Stage L 只能捡 Active 挑剩的框。“Lost 抢 Active”只是单向直觉；**在低列无外观的前提下，无论谁排前面先配，先配的一池都会按几何抢配并损害另一池的找回**。这解释了为何 TrackTrack 不把 Active/Lost 拆成先后两池，而是放在同一矩阵用全列外观解决竞争。
+2. **“Lost 池单独开启低分外观能既降 IDSW 又涨 HOTA”只兑现了一半（IDF1 升但 IDSW/Frag 大涨、M 掉点）**：`active_first_low_app`（`p2`）在 `min_track_len=3` 内部把 D 等权 HOTA 拉到 `44.434`（三档池模式均值最高）、D IDF1 拉到 `47.816`（三档池模式最高），证明 ReID 在 Lost 低分找回里确实提供了几何没有的身份信息；但代价是 D IDSW 均值冲到 **`1583.5`**（比 `p0` 高 **+102.5**），D Frag 均值冲到 **`3391.2`**（比 `p0` 高 **+276.7**），M 总 IDSW 均值升到 `812.0`（高于 `p0` 的 778.2 和锚点的 805）。归因：`_ProtoBank` 原型库默认 `proto_lr_scale=4.0, proto_ema_base=0.95` 使原型 EMA 学习率高达约 `0.18~0.2`/帧（远快于 TrackTrack `beta≈0.95` 的约 0.05/帧慢 EMA），且匹配相似度还乘 `proto_age_decay` 时间衰减；把这种噪声更大的特征在 Lost 低分（位置漂移、外观半遮挡）上以 `w_app=0.35` 线性放开后，**提高了 Lost 低分框的“敢配率”，却没有提供足够纯度**，把本应保持 Lost 或重生的低分框吸进旧轨。
+3. **“放宽首 miss 即删（有界窗口确认）能救回 `min_track_len=3` 的早期 HOTA”被证伪**：`windowed`（`c1`）相对 `inherit`（`c0`）主效应近乎为零且略偏负：D 等权 HOTA `44.272 → 44.253`、M mean HOTA `52.7674 → 52.7488`，而 **M 总 IDSW 均值从 `781.8` 升到 `808.2`（+26.4）**。允许“非连续命中凑满 3 次”反而让一部分本应淘汰的伪新生轨多活 1 帧并撞上后续高分框完成确认。TrackTrack 官方对 `New` 轨“只配高分、未匹配立即删”的严格策略被反复验证是在保护 AssA/IDF1 与 IDSW。
+4. **“新生轨补配剩余低分（`tentative_low_match=True`）能提升确认召回”被证伪**：`t1` 相对 `t0` D IDSW 均值 `1502.8 → 1557.3`（+54.5），**M 总 IDSW 均值 `742.0 → 848.0`（+106，+14.3%）**，D 等权 HOTA −0.089、M mean HOTA −0.082。提前吸低分框促使更多低纯度新生轨达到 `min_track_len=3` 进入输出，增加后续身份冲突。
+5. **五轮 dev 预注册的统一教训**：围绕 `cm_qfix_z1`（`no_app_on_low=True` + 当前 `_ProtoBank` + `consensus_peel`）做的代价折扣、TAI 放宽、非对称外观、混池低分线性外观、`two_stage`/`strict_new_removal`、Active/Lost 分池、窗口确认与新生低分补配**均未同时过双域硬门**。跨轮证据一致指向：低分代价结构长期关闭外观使低分关联退化为几何匹配，而局部修补存活率或分池优先级只是在几何误差上重新分配错误；**继续在当前开关组合上追加局部网格的预期收益低、dev 过拟合风险高**，因此严格执行停止线。
+
+### 14.6 维护指南与后续纪律
+
+- **默认值锁定**：`mature_pool_mode="inherit"`、`confirm_mode="inherit"`、`tentative_low_match=False`、`no_app_on_low_override=None` 必须保持默认不变；上述新机制与 `min_only`/`gated_min` 一样**只作沙箱对照复现与负结果存档，禁止设为默认或未经新预注册拿去跑盲测/已暴露集（`half_val`、MOT20、DanceTrack `val`）**。
+- **产品边界**：`ai/`、`rust/omintrack`、既有 golden 零改动，P3 从未触发；未来 clean-room 落地严禁带入沙箱 `ScaleDampedKalman` legacy `Q[2:4]` 量纲 bug，并须遵守 `docs/rust-tracker-core.md` §3 双实现契约。
+- **下一步必须用户拍板**：`先 A，若 0 过门自动转 B-算法` 授权链已完整执行并终止。后续任何新实验方向（重审统一高低分身份代价与外观记忆/相似度机制，或转向赛道 B 系统级“检测器/ReID 训练 + 离线关联后处理”）都必须由用户明确选定方向、另写全新 `open('x')` 预注册后才可执行；任何官方上传必须事先获得用户明确授权。

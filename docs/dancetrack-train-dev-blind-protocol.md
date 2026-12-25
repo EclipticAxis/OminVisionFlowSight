@@ -1,8 +1,8 @@
 # DanceTrack train 隔离 dev / 盲测阵地与官方 test 渠道契约
 
-> **版本**：1.3.0（2026-12-25）
-> **范围**：DanceTrack `train` 隔离 dev / 盲测阵地与官方渠道契约；第二轮 `train_dev` 2×2×2×2 dev 消融；第三轮方向 1 双 dev 联合消融（`low_app_fusion_mode`）；第四轮（第七次交接决策点**选项 A**）双 dev 既有结构开关 2×2×2 消融（`low_conf_mode` × `min_track_len` × `strict_new_removal`，模型代码零改动，见 §8）。脚本与数据产物在仓库外 `G:\基准测试\`；`ai/`、`rust/` 与既有 golden 零改动。
-> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2249 passed, 2 skipped**；首轮提名门、第二至第四轮 dev 晋升门均已按各自预注册完成——**前四轮 dev 均未过门：`blind_candidate=null`（首轮）、`selected_tag=null`（第二、三、四轮分别为 0/15、0/15、0/7 个过门）**；20 条 `blind_reserved` 序列至今零跟踪、零 TrackEval、GT 零明文落盘，P3 产品落地不触发。用户在第七次交接停住点拍板 **`先 A，若 0 过门自动转 B-算法`**：选项 A 已确认 `selected_tag=null`，按预授权自动进入 B-算法（关联池隔离与确认机制重构），B-算法契约与结果另节续记）。
+> **版本**：1.4.0（2026-12-25）
+> **范围**：DanceTrack `train` 隔离 dev / 盲测阵地与官方渠道契约；第二轮 `train_dev` 2⁴ 全因子；第三轮低分外观融合×确认严格度；第四轮选项 A 既有结构开关 2×2×2（§8，模型代码零改动）；第五轮 B-算法关联结构重构（§9：`consensus_tracker.py` 新增默认 `"inherit"`/`False` 的 `mature_pool_mode`、`confirm_mode`、`tentative_low_match` 等开关，默认逐位等价，新增 `tests/test_mot_v2_struct_isolation.py` 10 项）。脚本与数据产物在仓库外 `G:\基准测试\`；`ai/`、`rust/` 与既有 golden 零改动。
+> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2259 passed, 2 skipped**；**五轮 dev 预注册全部未产出过门候选**：首轮 `blind_candidate=null`，第二至第五轮分别 0/15、0/15、0/7、0/12 过门、`selected_tag=null`。20 条 `blind_reserved` 至今零跟踪、零 TrackEval、GT 零明文落盘，P3 产品落地不触发。用户拍板的 `先 A，若 0 过门自动转 B-算法` 已完整执行完毕，B-算法 0/12 后已按 `no_escape` 契约**停止自动追加 dev 网格**，等待用户决定下一步方向）。
 
 ---
 
@@ -524,3 +524,106 @@
 
 - **一次性纪律**：Option A 的 8 格网格、底参 `cm_qfix_z1` 与 `second_iou_min=0.5` 均已封存于预注册与不可覆盖运行目录；**禁止事后换底参（如改加 `w_angle=0.05`）重跑或追加 Option A 网格**，禁止拿 `mp_l3_s1` 等任何本轮配置去跑盲测池或已暴露集（`mp_l3_s1` 本身在本轮就是明确未过门配置）。
 - **预授权自动路由**：用户已明确选择 **`先 A，若 0 过门自动转 B-算法`**。因本轮 `selected_tag=null`（0 过门），按授权**自动转入 B-算法**（Active/Lost 竞争池隔离与有界确认机制重构）：新开关在 `benchmark/mot_v2_proto/consensus_tracker.py` 中默认 `"inherit"` / `False` 逐位保持历史（`np.array_equal` 单测 + 锚点 txt SHA-256 验证），先写清数学/行为契约与单测并跑全套件全绿，再写全新的 `open('x')` 双 dev 预注册（同样严格的双域硬门，禁止放宽）验证。B-算法若仍 0 过门，**不再自动追加 dev 网格**，向用户如实汇报并交由用户决定下一步；即使 B-算法过门，也只获得候选冻结资格，跑盲测仍须另写独立盲测预注册并征得用户明确同意。
+
+---
+
+## 9. 第五轮：B-算法关联结构重构——Active/Lost 池隔离 × 有界窗口确认 × 新生低分补配（1.4.0）
+
+> 本节字段数学/行为契约与设计文档 0.6.0 §14.2 完全一致，此处给出预注册执行与双 dev 硬门实测的完整档案；两文档共同构成该机制的事实来源。
+
+### 9.1 目标与机制假设（针对 §7/§8 已证伪根因）
+
+- **H-B1（池隔离保护 Active）**：把 `mature` 按 `misses==0`（Active）与 `misses>0`（Lost）拆成两个先后池，Lost 不与 Active 在同一张互最近邻矩阵里争 `argmin`，同时 Lost 池保留剩余高+低双通道找回（`active_first`）；进一步在 Lost 池单独放开低分 ReID（`active_first_low_app`）看能否在不干扰 Active 的前提下找回丢失身份。
+- **H-B2（有界窗口累计确认）**：用 `confirm_mode="windowed"`（`tentative_max_misses=1`、`tentative_window=4` 写死）替代 `strict_new_removal=True` 的首 miss 即删，允许非连续累计命中确认，同时严格避免 `strict_new_removal=False` 的无 `track_buffer` 过期鬼影滞留。
+- **H-B3（新生轨独立低分补配）**：`tentative_low_match=True` 让 `new_pool` 先配剩余高分（T1）再配剩余低分（T2，`penalty_low` 生效），解除新生轨只能配高分导致的低分帧确认失败。
+
+### 9.2 预注册、固定先验、pin 与完整性铁证
+
+- **预注册文件**：`G:\基准测试\_mot_v2_runs\specs\dual_dev_b_algo_struct_prereg.json`（`open('x')` 排他创建，创建时刻运行目录不存在），UTC `2026-12-25T04:03:27Z`，SHA-256 `9C1F3851CB204E327AD75F2D8CF6A7AEF8A19A86D0347BC4111DA4F71C9D42FF`。
+- **运行目录**：`G:\基准测试\_mot_v2_runs\dual_dev_b_algo_struct\`（运行脚本位于独立脚本目录 `G:\基准测试\_mot_v2_runs\b_algo_struct_grid_scripts\run_dual_dev_b_algo.py`，SHA-256 已 pin 入预注册；脚本核验运行目录不存在后 `mkdir(exist_ok=False)` 排他创建，顶层文件全部 `open('x')` 拒绝覆盖）。全程**退出码 `0`**，总耗时 **222.9s**（715 个独立序列任务跟踪 138.2s + 两池 TrackEval）。
+- **代码与测试 pin**：`consensus_tracker.py` SHA-256 `CB41625500843AE327A47670A4B1E58B0637C6C0573CF03433348CC031F498BC`；`tests/test_mot_v2_struct_isolation.py` SHA-256 `1DC7CA5AA464B766F0DE1CCD7AF8983E21DC41B674E8B4F4B2A901DF75C4CB1C`；`kalman.py`（`A55A3BAC...88716B`）等其余文件哈希见预注册。预注册前全套件 **2259 passed, 2 skipped**（61.33s），另有 200 组随机 legacy 配置 **12,000 帧**跨模块对拍零位差，以及 12 格合成场景两两非退化单测锁定。
+- **四束历史参照逐字节核验（先于排名）**：`cm_qfix_z1` 对（首轮 `cm_qfix_z1` + `q1r030_s00_z1`）与（选项 A `mp_l2_s1`）两束、`p0_c0_t0` 对（选项 A `mp_l3_s1`）与（第三轮 `off_l3_w00`）两束，合计 **220 次 txt SHA-256 比对全部一致**，8 组指标字典精确相等（`max_abs_diff=0.0`），`integrity_report.json` 记录 `passed=true`。
+- **盲测保护核验**：运行前后盲测缓存 41 文件哈希、封存清单哈希（`12DBC12A...50A14`）与密封 GT zip 容器哈希（`A214D172...96A`）完全一致；脚本只哈希 zip 容器、不打开 zip、不读 GT seal_manifest 条目；明文盲测输入 `gt.txt` 与 `gt/` 目录均为 0。主会话在运行结束后另用原生 PowerShell `Get-FileHash` 独立复核一致。`blind_tracking_executed=False`、`blind_trackeval_executed=False`、`blind_gt_read=False`。
+
+### 9.3 固定网格与跨域晋升硬门（不放宽、不换底参）
+
+- 公共底参 `cm_qfix_z1` 17 键不动，固定 `low_conf_mode="mixed_penalty"`、`second_iou_min=0.5`、`no_app_on_low=True`、`low_app_fusion_mode="inherit"`、`w_angle=0.0`。
+- **硬门锚点 `anchor_tag = "cm_qfix_z1"`**（`min_track_len=2`，所有新开关保持默认；不参选）。12 个候选统一固定 **`min_track_len=3`**，交叉：
+  - `mature_pool_mode`：`p0`=`"inherit"`、`p1`=`"active_first"`、`p2`=`"active_first_low_app"`（3 水平）；
+  - `confirm_mode`：`c0`=`"inherit"`、`c1`=`"windowed"`（`tentative_max_misses=1, tentative_window=4` 固定不扫）；
+  - `tentative_low_match`：`t0`=`False`、`t1`=`True`。
+- **8 条跨域晋升硬门**（全部相对 `cm_qfix_z1` 锚点，比较用 `round(diff, 12)`）：`d1` D 等权 HOTA 增益 `>= +0.30`；`d2` D ≥4/5 折均值 HOTA 严格胜锚点；`d3` D COMBINED IDSW 严格小于锚点；`d4` D Frag `<=` 锚点；`d5` D COMBINED HOTA/AssA/IDF1 均 `>=` 锚点；`m1` M 五条件 mean HOTA `>=` 锚点；`m2` M 五条件总 IDSW `<=` 锚点；`m3` M min A2 HOTA `>=` 锚点。
+- 机选：全过非锚点按 `(-round(d_mean_seq_HOTA_gain, 12), int(d_IDSW), int(m_total_IDSW), tag)` 取第一；0 个过门写 JSON `null`。
+
+### 9.4 实测结果
+
+**全部 13 配置双域结果（按 D 等权 HOTA 降序）**：
+
+| 排名 | tag | D HOTA | D 等权 HOTA | ΔD 等权 | D AssA | D DetA | D IDF1 | D IDSW | D Frag | D 折胜(/5) | M mean HOTA | M minA2 | M IDSW | 未过门编号 |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 1 | `p2_c1_t0` | 47.038 | 44.505 | +0.368 | 32.116 | 69.195 | 47.906 | 1556 | 3369 | 2 | 52.729 | 50.988 | 779 | d2, d3, d4, m1, m3 |
+| 2 | `p2_c0_t0` | 47.072 | 44.453 | +0.315 | 32.138 | 69.247 | 47.914 | 1547 | 3353 | 2 | 52.756 | 50.913 | 755 | d2, d3, d4, m1, m3 |
+| 3 | `p2_c0_t1` | 47.029 | 44.430 | +0.292 | 32.112 | 69.183 | 47.822 | 1606 | 3416 | 2 | 52.674 | 51.216 | 846 | d1, d2, d3, d4, m1, m2, m3 |
+| 4 | `p2_c1_t1` | 46.919 | 44.349 | +0.211 | 31.967 | 69.180 | 47.624 | 1625 | 3427 | 2 | 52.655 | 51.225 | 868 | d1, d2, d3, d4, d5, m1, m2, m3 |
+| 5 | `p0_c0_t1` | 47.127 | 44.287 | +0.150 | 32.228 | 69.217 | 47.564 | 1502 | 3127 | 1 | 52.881 | 51.786 | 827 | d1, d2, m1, m2 |
+| 6 | `p0_c1_t0` | 47.147 | 44.277 | +0.139 | 32.282 | 69.147 | 47.774 | 1461 | 3101 | 2 | 53.000 | 51.365 | 720 | d1, d2, m1, m3 |
+| 7 | `p0_c0_t0` | 47.155 | 44.273 | +0.136 | 32.268 | 69.198 | 47.716 | 1453 | 3093 | 2 | 53.013 | 51.311 | 701 | d1, d2, m1, m3 |
+| 8 | `p0_c1_t1` | 47.092 | 44.265 | +0.127 | 32.225 | 69.121 | 47.508 | 1508 | 3137 | 1 | 52.851 | 51.796 | 865 | d1, d2, m1, m2 |
+| 9 | `p1_c0_t0` | 46.888 | 44.173 | +0.036 | 31.982 | 69.015 | 47.979 | 1498 | 3153 | 3 | 52.656 | 50.884 | 735 | d1, d2, d4, d5, m1, m3 |
+| 10 | `p1_c1_t0` | 46.865 | 44.163 | +0.026 | 31.925 | 69.074 | 47.975 | 1502 | 3159 | 3 | 52.641 | 50.941 | 762 | d1, d2, d4, d5, m1, m3 |
+| 11 | `cm_qfix_z1` | 47.018 | 44.137 | +0.000 | 32.019 | 69.358 | 47.376 | 1520 | 3142 | 0 | 53.110 | 51.754 | 805 | 锚点（不参选） |
+| 12 | `p1_c0_t1` | 46.683 | 44.018 | -0.119 | 31.704 | 69.024 | 47.613 | 1549 | 3198 | 3 | 52.625 | 51.315 | 827 | d1, d2, d3, d4, d5, m1, m2, m3 |
+| 13 | `p1_c1_t1` | 46.598 | 43.962 | -0.176 | 31.585 | 69.037 | 47.564 | 1554 | 3202 | 3 | 52.617 | 51.324 | 855 | d1, d2, d3, d4, d5, m1, m2, m3 |
+
+**各候选相对 `tt_mot_fixed` 的 D 池差距（描述性）**：
+
+| tag | ΔHOTA vs tt | ΔAssA vs tt | ΔIDF1 vs tt | ΔIDSW vs tt | ΔFrag vs tt |
+|---|---:|---:|---:|---:|---:|
+| `p2_c1_t0` | -1.754 | -1.582 | -1.087 | +155 | +713 |
+| `p2_c0_t0` | -1.720 | -1.560 | -1.079 | +146 | +697 |
+| `p2_c0_t1` | -1.763 | -1.586 | -1.171 | +205 | +760 |
+| `p2_c1_t1` | -1.873 | -1.731 | -1.369 | +224 | +771 |
+| `p0_c0_t1` | -1.665 | -1.470 | -1.429 | +101 | +471 |
+| `p0_c1_t0` | -1.645 | -1.416 | -1.219 | +60 | +445 |
+| `p0_c0_t0` | -1.637 | -1.430 | -1.277 | +52 | +437 |
+| `p0_c1_t1` | -1.700 | -1.473 | -1.485 | +107 | +481 |
+| `p1_c0_t0` | -1.904 | -1.716 | -1.014 | +97 | +497 |
+| `p1_c1_t0` | -1.927 | -1.773 | -1.018 | +101 | +503 |
+| `cm_qfix_z1` | -1.774 | -1.679 | -1.617 | +119 | +486 |
+| `p1_c0_t1` | -2.109 | -1.994 | -1.380 | +148 | +542 |
+| `p1_c1_t1` | -2.194 | -2.113 | -1.429 | +153 | +546 |
+
+**三因子描述性主效应均值（仅在 12 个 `min_track_len=3` 候选内平均，不参与门控）**：
+
+| 因子水平 | 格数 | D 等权 HOTA | D COMBINED HOTA | D AssA | D DetA | D IDF1 | D IDSW | D Frag | M mean HOTA | M minA2 | M IDSW |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `mature_pool_mode=inherit` | 4 | 44.275 | 47.130 | 32.251 | 69.171 | 47.641 | 1481.0 | 3114.5 | 52.9363 | 51.565 | 778.2 |
+| `mature_pool_mode=active_first` | 4 | 44.079 | 46.758 | 31.799 | 69.037 | 47.783 | 1525.8 | 3178.0 | 52.6346 | 51.116 | 794.8 |
+| `mature_pool_mode=active_first_low_app` | 4 | 44.434 | 47.014 | 32.083 | 69.201 | 47.816 | 1583.5 | 3391.2 | 52.7035 | 51.085 | 812.0 |
+| `confirm_mode=inherit` | 6 | 44.272 | 46.992 | 32.072 | 69.147 | 47.768 | 1525.8 | 3223.3 | 52.7674 | 51.238 | 781.8 |
+| `confirm_mode=windowed` | 6 | 44.253 | 46.943 | 32.017 | 69.126 | 47.725 | 1534.3 | 3232.5 | 52.7488 | 51.273 | 808.2 |
+| `tentative_low_match=False` | 6 | 44.307 | 47.028 | 32.119 | 69.146 | 47.877 | 1502.8 | 3204.7 | 52.7992 | 51.067 | 742.0 |
+| `tentative_low_match=True` | 6 | 44.218 | 46.908 | 31.970 | 69.127 | 47.616 | 1557.3 | 3251.2 | 52.7171 | 51.444 | 848.0 |
+
+产物 SHA-256：
+- `selection.json`：`F5C447E93D79CA196839CDBE52243206E35B1F3A657132759A7BB5FB91A74850`
+- `ranking.json`：`138E09BC1B3A9758620EC5D89441D44B2CAC7A8E38CE23D5DC042B0E35C116A1`
+- `metrics_d.json`：`8D39ED6299AAACB83CA751E765CE95918EE0BA2B01590C03B9BA6AAD08752AA9`
+- `integrity_report.json`：`25779F37299308D98005F8F5C98F188737EF1876B0DCAF8DA7D12C55FB755D43`
+- `b_algo_report.md`：`8B45D096D81A49C4FAB51C1547F40540B43C176DD315C0AD8AE1363865E74682`
+
+### 9.5 正式判定与机制结论（如实归档，防后续误用）
+
+- **正式预注册判定**：**0 / 12** 非锚点通过，**`"selected_tag": null`**，`blind_worthy_count=0`；`selection.json` 路由码 `STOP_NO_AUTO_MORE_DEV_GRID_REPORT_TO_USER`。20 条 `blind_reserved` 继续 100% 零暴露，P3 不触发。
+- **三个新机制方向的净结论（全部未获支持）**：
+  1. **纯 Active/Lost 分池（`p1` = `active_first`）跨域伤 HOTA 与 AssA**：在 `no_app_on_low=True` 下低分关联无 ReID，Active 先配全部高+低分反而按几何抢走了部分本应属于重现身 Lost 轨的检测，使 Lost 饥饿——M mean HOTA 从 `p0` 均值 `52.9363` 掉到 `52.6346`（−0.30），M minA2 从 `51.565` 掉到 `51.116`，D 等权 HOTA 与 AssA 同降。这与 TrackTrack 官方保持 `Tracked ∪ Lost` 同池并用全列 `cos_dist` 的结构事实相互印证。
+  2. **Lost 池低分开外观（`p2` = `active_first_low_app`）涨 D IDF1/等权 HOTA 但推高 IDSW/Frag 且 M 掉点**：`p2_c1_t0` D IDF1 `47.906`（对 `tt_mot_fixed` IDF1 差距缩到 −1.087）、D 等权 HOTA +0.368（过 `d1`），但 D IDSW `1556`（>1520）、D Frag `3369`（>3142）、折胜 2/5、M mean HOTA −0.381、M minA2 −0.766。说明在现有 `_ProtoBank` 快 EMA（学习率 ~0.18/帧）与时间衰减相似度下，放开 Lost 低分外观提高了低分“敢配率”而非足够纯的身份找回。
+  3. **有界窗口确认（`c1`）主效应≈0 且 M IDSW 微升（781.8→808.2），新生低分补配（`t1`）明确推高双域 IDSW（D +54.5、M +106）**：结合选项 A 的 `strict_new_removal=False` 无界滞留同样推升 IDSW，五轮证据一致表明**严格的新生轨出生确认与高分门槛是资产而非包袱**，放松确认只会引入更多低纯度确认轨。
+
+### 9.6 维护指南与停止线（防 dev 过拟合硬纪律）
+
+- **代码默认值**：`mature_pool_mode="inherit"`、`confirm_mode="inherit"`、`tentative_low_match=False`、`no_app_on_low_override=None` 必须保持默认；它们与 `min_only`/`gated_min` 一样**只作对照复现存档，严禁作为默认或未经新预注册拿去跑盲测/已暴露集**。
+- **自动迭代停止线**：用户的 `先 A，若 0 过门自动转 B-算法` 授权链已在 B-算法 `0/12` 处终止。从现在起，**任何人不得在未获得用户新明确指令前追加 dev 网格、扫描 `tentative_window`/`tentative_max_misses`、更换底参重跑或放宽硬门**，也不得拿上述任何未过门配置去触碰 `blind_reserved` 20 条、`half_val`、MOT20 train 或旧 DanceTrack `val`。
+- **交由用户拍板的后续方向（互不混淆口径）**：
+  1. **继续赛道 A（纯在线同输入算法研究），但需换底层机制假设**：五轮证据指向低分列长期关闭外观（`no_app_on_low=True`）使低分匹配退化为几何、而现有 `_ProtoBank` 快 EMA 原型相似度纯度不足。若继续算法攻关，应另立全新机制契约（例如统一高低分身份外观代价 + 慢 EMA 外观记忆/相似度重构、单池多线索代价结构 clean-room 重构），默认关闭逐位等价并写新 `open('x')` 双 dev 预注册；同时清醒认识继续在同一 dev 池迭代的选参偏差。
+  2. **转向赛道 B（系统级完全体冲榜）**：另立“系统完全体”协议（检测器权重与训练、分辨率与置信阈值、TrackTrack `dets_95` 候选池来源、ReID 训练来源、离线 AFLink / `gb_interpolation` 后处理），目标 CodaBench `14885`（DanceTrack）/ `10050`（MOT20），与 tracker-only 严格分开报告；任何上传必须事先获用户明确授权并遵守竞赛额度/间隔规则，绝不拿返回分数回头调参。
