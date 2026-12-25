@@ -1,8 +1,8 @@
 # 赛道 B 系统级 SOTA 冲榜协议与官方渠道契约（MOT17 / MOT20 / DanceTrack）
 
-> **版本**：1.1.5（2026-12-25）
+> **版本**：1.1.6（2026-12-25）
 > **范围**：赛道 B（系统级完全体冲榜）的目标与口径分离契约、官方 test 渠道与两档目标水位、训练与下载/上传纪律；§6 首轮模块与 B2 初筛、§8 方案甲下载物化与 S1 SAM2 沙箱、§9 S2 `io_workers` 与训练前契约，以及 §10 工程推进记录（S2 MOT17 `last.pt` 完成与 DanceTrack 启动前 `str==Path` 事故及不可变 manifest v2 替代；S3 零验证 `last.pt` 检测训练模块、三域 YOLO 训练数据集与资源预算链式预注册；S4 `SystemMotTracker` 默认关闭 `mask_mix` 接入与改前快照 1,200 次逐位对拍、SAM2 动态移除/重生因果 smoke、当前 PyTorch 未编 FlashAttention 导致必须开 BF16 autocast 的实测结论、YOLO26 `end2end` 与 NMS 原地改写坑）；全部 clean-room，`ai/`、`rust/`、golden 零改动。
-> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2303 passed, 2 skipped**；P3 产品落地**仍未触发**，20 条 `blind_reserved` 连图像也 100% 封存未动，未做任何官方上传。S2 MOT17 ReID `last.pt` 已完成，DanceTrack ReID 正按 manifest v2（SHA `2AFA3689…A1B0`）由 runner v2 在后台训练中（2026-12-25 15:28:59 启动、15:28:59 预检全过）；S3/S4 模块与打包器已落地（§10.5）；四级后台串行 GPU 队列（S2 resume → S2b MOT20 ReID → S3 三检测器 → Post-S3 的 S3 dev 双 NMS 缓存与 S4 全量掩码线索）已布防完毕自动衔接。）
+> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2303 passed, 2 skipped**；P3 产品落地**仍未触发**，20 条 `blind_reserved` 连图像也 100% 封存未动，未做任何官方上传。S2 MOT17 与 DanceTrack 两个 ReID `last.pt` 均已完成固定 30 轮训练与 12 份重嵌入；S2 跨域身份不相交 ReID 双 dev 预注册已执行完毕并全量通过 B2 锚点铁证，结果 **0/4 过门、`selected_tag=null`**（如实归档，机制与正向后沿信号见 §10.6），S2b MOT20 ReID 正在自动接力训练，后续 S3 三检测器与 Post-S3 双 NMS dev 缓存/S4 掩码线索链继续按队列自动推进。）
 
 ---
 
@@ -572,6 +572,53 @@ CodaBench 公开页混合了在线/离线、不同检测器、不同训练数据
   - 运行中：S2 resume 编排器（DanceTrack ReID v2 训练 → 12 份重嵌入 → 写规范 `track_b_s2_reembed_completion.json`；MOT17 `last.pt` 只读复用未重训）。
   - 守候中（按顺序自动接力，绝不并发抢 GPU）：S2b MOT20 ReID 链（等 S2 标记 → 训 MOT20 ReID `last.pt` + 6 份跨域重嵌入）→ S3 检测器链（等 S2b 标记与 S2/S2b 进程退出 → 合成微基准按预注册显存/墙钟规则定 `batch`/`epochs` → 顺序训三域 `yolo26l` 检测器 `last.pt`）→ Post-S3 总队列（等 S3 标记与 S3 进程退出 → Stage A 构建 S3 允许 dev 双 NMS 缓存 → Stage B0 跑 S4 35 帧冒烟 fail-fast → Stage B1-D 跑全量 `train_dev` 20 序列 S4 掩码线索 → Stage B1-M 跑全量 `half_dev` 7 序列前 H 帧 S4 掩码线索，全部独立子进程与 pin 哈希自验）。
   - **操作纪律**：后续接管者先查 `Get-CimInstance Win32_Process` 与 G: `specs` 标记文件再行动，**严禁重复启动上述链**；冻结 `mot_v2_reid.py`、`mot_v2_cache.py`、`mot_v2_types.py`、`mot_v2_det_train.py`、`system_tracker.py` 直到引用它们的 pin 运行全部完成；受控树改动后立即测试提交保持 `dirty == ""`（S3 每域子进程启动时断言受控树干净）。
+
+### 10.6 S2 ReID 训练全完成与跨域配对双 dev 预注册实测结果（1.1.6，如实归档）
+
+- **两个目标域 ReID `last.pt` 与 12 份重嵌入全部完成**：
+  - DanceTrack `train_dev` ReID `last.pt`（v2 runner + manifest v2，commit `d8d4eb72d7675f9b574db7637d0bcf68ff1b11a6`）：路径 `G:\基准测试\_models_trackb\reid_dancetrack_train_dev_rn50_e30_p32k4_b80_s20261225\last.pt`，SHA-256 **`D6DA093525B231483A7D0ACDA48AFB510F2536C9D1C1A06E0AFD874487AFE1B2`**；固定 30 epochs / 2,400 steps，耗时 `1,644.62s`（约 27.4 分钟），`best.pt` 不存在、训练中零跟踪/TrackEval；train CE/triplet 首末轮为 `4.603/0.370 → 0.216/0.104`（仅训练损失记录）。
+  - manifest v2 SHA `2AFA368958A23BB3BDC618F471CCFEFB51BEC686264E6B12950A9564A861A1B0`（`supersedes` 原 `562F47DA…`）；resume 编排器耗时 `3,170.8s` 完成 DanceTrack 训练与全部 **12 份重嵌入**并写出规范标记 `G:\基准测试\_mot_v2_runs\specs\track_b_s2_reembed_completion.json`（16:21:49 落盘，原守候的 S2b MOT20 ReID 链在 `16:22:01` 被自动唤醒并于 `16:22:03` 通过预检开始 MOT20 固定 30 轮训练，全程 GPU 串行无重叠）。
+  - 重嵌入规模：D `train_dev` 每变体 `296,740` 个检测行全部获得 L2 归一 2048 维非零特征（MOT17 ReID 特征目录 `reid_mot17_rn50`、DanceTrack ReID 特征目录 `reid_dt_traindev_rn50` 均在 `G:\基准测试\_mot_v2_cache_trackb\reid_s2\` 下，排他创建）；M `half_dev` 的 4 个 A2 条件各 `113,689` 行、`A1_orig` 公开检测池 `36,836` 行；全部通过 `xyxy/conf/frame_offsets/feat_p3/gmc` 与源缓存逐位相等写后校验。
+- **S2 ReID 双 dev 预注册（先写预注册后跑、一次性运行）**：
+  - 预注册 `G:\基准测试\_mot_v2_runs\specs\track_b_s2_reid_dev_prereg.json`（`open('x')`，SHA-256 `95FAE9A9F9B217CA4DC187072AA2157B8D6E254A98368EE8F884AF8AD61F3162`）；运行目录 `G:\基准测试\_mot_v2_runs\track_b_s2_reid_dev`（排他创建，总耗时 `387.22s`，退出码 `0`）。
+  - **完整性铁证全过**：旧 OSNet 特征上的真实锚点 `anchor_cm_qfix_z1` 的 **55 个序列×条件输出 txt SHA-256 与 B2 历史逐字节一致**（D 20 + M 35），`combined` 与 `per_sequence` 指标最大绝对差 **`0.0`**；盲测 41 缓存文件/封存清单/密封 GT zip 容器哈希前后不变，代码/参考 pin 哈希前后不变（`integrity_report.json` SHA `8E0779AB185416A20144493FBE2A4D7E89CD6A4B2D0723AE2A7E953953442AC6`）。
+  - **产物哈希**：`selection.json`（`"selected_tag": null`）SHA-256 **`29814D2BD3562BCCD23CB610D675964470B5F49121B62C037F31BA27365A04BB`**；`ranking.json` SHA `B220127972553C1ED6432A1C4C8AD6C8B8EEF42510C82D6B796F514E071EFEA3`；`metrics_d.json` SHA `5D6D2787ABEB03DD865B0631D7C8CC8D312BC83F3BCE55290B90E1C5BD2DE617`；`s2_reid_dev_report.md` SHA `D1D48CEA34AF2AFEA9546078E401B3904B3A4D0A3E13C18F6D189D0B322AD260`。
+
+**（A）跨域身份不相交配对主门结果（D 用 MOT17 ReID、M 用 DanceTrack ReID，与同 `sys_tag` 的 `old_osnet512` 配对）：0 / 4 通过，`selected_tag = null`。**
+
+| `sys_tag` | D COMBINED HOTA old→cross | D meanSeqHOTA old→cross (Δ) | D 5 折逐折 Δ | D AssA Δ | D IDF1 Δ | D IDSW old→cross | D Frag old→cross | M meanHOTA5 Δ | M minA2 Δ | M IDF1_5 Δ | M 总 IDSW old→cross | M 总 Frag Δ | 未过门编号 |
+|---|---:|---:|---|---:|---:|---:|---|---:|---:|---:|---|---:|---|
+| `l1_w00_n0_m3` | 47.097→47.613 | 44.575→44.944 (+0.368) | +0.30, −0.22, +0.65, +2.01, −0.90 | +0.674 | +0.636 | 1579→1542 (−37) | 3057→3078 | +0.366 | +0.341 | +0.670 | 764→695 (−69) | −107 | d2, d4 |
+| `l1_w00_n1_m3` | 46.914→47.528 | 44.419→45.156 (+0.737) | −3.68, −0.75, +1.26, +5.96, +0.89 | +0.947 | +1.074 | 1666→1597 (−69) | 3161→3122 | +0.162 | −0.248 | +0.352 | 766→759 (−7) | −9 | d2, m3 |
+| `l1_w00_n1_m2` | 46.804→47.483 | 44.336→44.845 (+0.510) | −3.02, +0.43, +1.15, +3.79, +0.21 | +0.987 | +1.330 | 1740→1671 (−69) | 3241→3186 | +0.013 | −0.273 | +0.164 | 860→843 (−17) | −15 | m3 |
+| `l0_w00_n1_m3` | 47.178→**47.904** | 43.902→44.968 (+1.066) | +0.44, +0.54, −0.47, +3.29, +1.53 | +0.884 | +1.039 | 1462→1448 (−14) | 3116→3112 | +0.084 | +0.053 | +0.220 | 693→712 (+19) | −39 | m2 |
+
+（门编号：`d2` = 5 折折均值 HOTA 胜旧特征 ≥4/5；`d4` = D Frag 不增；`m2` = M 五条件总 IDSW 不增；`m3` = M 的 A2 四条件最小 HOTA（`min_A2_HOTA`）不降。）
+
+**（B）同域 `in` 结果（非晋升依据，仅作身份记忆通胀的实证警示，绝不作为跨域泛化证据）**：
+
+| `sys_tag` | D COMBINED HOTA (in) | D IDF1 (in) | D meanSeqHOTA Δ(in−old) | D IDF1 Δ(in−old) | D IDSW Δ(in−old) |
+|---|---:|---:|---:|---:|---:|
+| `l1_w00_n0_m3` | 53.210 | 56.289 | +6.141 | +7.460 | −316 |
+| `l1_w00_n1_m3` | 53.142 | 55.842 | +6.258 | +7.769 | −355 |
+| `l1_w00_n1_m2` | 52.957 | 55.345 | +6.177 | +7.716 | −401 |
+| `l0_w00_n1_m3` | 50.802 | 52.810 | +3.967 | +4.356 | −165 |
+
+- **诚实结论与机制分析（可作论文方法论/消融讨论素材）**：
+  1. **跨域泛化方向一致正向**：即使跨域 ReID 在目标池上没有见过任何目标序列身份（零身份记忆混杂），4 个固定 `SystemMotTracker` 配置在 D 池上 `mean_seq_HOTA`、`AssA`、`IDF1` 和 **D IDSW 下降**四项**全部同时向好**（D COMBINED HOTA 也 4/4 上升 +0.5~0.73），在 M 池上 `mean_cond_HOTA_5`、`mean_IDF1_5`、`total_Frag` 三项也 **4/4 全部向好**（M Frag 全部下降）。这说明 ResNet50 `last.pt` 训练出的外观特征比 OSNet-x0.25 具有更好的跨域身份区分力，`l0_w00_n1_m3` 跨域 D HOTA 达 `47.904`（比旧 OSNet 同格 `47.178` 高 `+0.726`、比 B2 锚点 `47.018` 高 `+0.886`，但仍低于 `tt_mot_fixed` `48.792`）。
+  2. **严格 8 门未过（0/4）的原因**：严格 Pareto 门要求 5 折中 ≥4 折胜、IDSW/Frag/M `min_A2` 全部同时不降。未过集中在三点：① **折间方差大**（部分配置有单折 −3.0~−3.7 而另一折 +3.3~+6.0，折胜仅 3/5）；② 对 M 的 **分数幂次变换条件 `pow18` 敏感**（如 `l1_w00_n0_m3` 在 M 的 `pow18` 条件 −0.203、`A2_orig` −0.253，而 `pow06` +1.776、`lin06` +0.332——新 ReID 余弦相似度分布尺度/锐度与旧 OSNet 不同，固定 `w_app=0.5`/`w_conf=0.1`/`init_match_thr` 未对新特征分布重新校准，在不同分数缩放/置信阈值组合下表现不均）；③ 个别格在 M `minA2`（−0.25 左右）或 M 总 IDSW（+19）上出现小幅权衡。
+  3. **核心方法论警示（务必写进论文防自欺）**：**在 ReID 训练所用的同一批 train 序列上直接测跟踪/IDF1（同域 `in` 行），会因身份分类/特征学习记住了序列内身份而严重虚高（D HOTA 虚涨达 +6.1、IDF1 虚涨 +7.7，而真实跨域身份泛化增益只有 +0.4~1.1）**。同域 train 序列 dev 分数不能外推到官方未见 test 序列；**评估目标域 ReID 对官方 test 的迁移收益，必须以身份不相交跨域对或官方 test 一次性冻结验收为准**。后续 S3（同 ReID 下换强检测框）与 S4（同输入下同参数下只切 `mask_mix`）将继续严格预注册在允许 dev 验证，绝不把 `in` 虚高数字或任何未过门配置拿去试跑盲测/已暴露集。
+  4. **当前路由状态**：按本预注册规则 `selected_tag=null`（S2 单独换 ReID 不直接晋升冻结里程碑）。这不阻塞已获用户批准的 Track B 系统路线 S3（强检测器 `last.pt` 与双 NMS `extra_dets`）与 S4（因果 SAM2 掩码记忆）各自的预注册 dev 实验；所有后续实验继续固定小网格、预先写门、不过门如实记 `null`。`l1_w00_n0_m3`/`l0_w00_n1_m3` 等未过门配置同样严禁直接拿去跑 `blind_reserved`、`half_val`、MOT20 train 或旧 DanceTrack `val`。
+
+### 10.7 后续 S3/S4 双 dev 预注册的标准一键执行路径（脚本均已备好并 AST/预检验证）
+
+- **统一运行器**：`G:\基准测试\_mot_v2_runs\unified_dev_scripts\run_unified_dev_ablation.py`（支持任意候选各自的 `main` 缓存、`extra` 候选池缓存与 `dedup_iou_thr`、预计算因果 SAM2 掩码线索 `.npz` 目录；`extra` 与 `mask` 均无候选直接委托 `run_tracker_sequence` 保证逐位一致；带 `--validate-only` 预检模式已在真实元数据上实测 1.77s 全过且不创建 `run_dir`）。任何完整运行都强制：55 个 B2 旧特征锚点 txt SHA-256 与 B2 历史逐字节一致且指标差 `0.0`、pin 文件前后哈希不变、blind 封存前后核验、运行目录事先不存在、顶层产物 `open('x')`；`selection.json` 无过门写 `selected_tag=null`。
+- **S3 检测器消融（当 `track_b_s3_dev_dual_nms_caches_manifest.json` 出现后执行，全程纯 CPU）**：
+  1. 运行 `python -B -X utf8 G:\基准测试\_mot_v2_runs\unified_dev_scripts\build_s3_det_dev_prereg.py`（`open('x')` 写 `track_b_s3_det_dev_prereg.json`：4 个固定 `SystemMotTracker` × `oldboxes / newdet_only / newdet_plus_extra` + B2 锚点共 13 tag；`newdet_only` 与同 ReID 的 `oldboxes` 配对隔离检测框升级贡献，`newdet_plus_extra` 为次要描述角色；预先固定晋升门 `D meanSeqHOTA ≥ +0.20`、`折胜 ≥3/5`、`M meanHOTA5 ≥ +0.10`、`D IDSW 增幅 ≤2%`，`blind_nomination_allowed=False`）。
+  2. 用 G: Python 读取 prereg SHA-256 后先运行统一运行器 `--validate-only`（全部缓存、`feat_reid` 维度一致、`run_dir` 不存在、pin 全过才允许正式跑），再运行完整模式。运行几分钟内不要改动其 `code_pin_sha256` 文件。
+- **S4 掩码线索消融（当 Post-S3 队列写出 `track_b_s4_cue_full_d_manifest.json` 与 `track_b_s4_cue_full_m_manifest.json` 后执行，全程纯 CPU）**：
+  1. 运行 `build_s4_mask_dev_prereg.py`（固定输入为 S3 新检测框+目标 ReID，固定两个 B2 配置 `l1_w00_n0_m3`、`l1_w00_n1_m3`，固定 `mask_mix ∈ {0.25, 0.40}` 对各自 `mask_mix=0` 配对比较共 7 tag，pin 全部 45 个 `.npz` 线索文件与摘要哈希；预先固定门 `D meanSeqHOTA ≥ +0.15`、`折胜 ≥3/5`、`M meanHOTA5 ≥ +0.08`、`D IDSW 增幅 ≤2%`）。
+  2. 同样先 `--validate-only` 再正式运行，如实记录 `selected_tag` 或 `null`。
 ---
 
 ## 9. S2 ReID 训练契约与预检记录（1.1.3，训练前锁定）
