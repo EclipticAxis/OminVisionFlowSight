@@ -1,4 +1,10 @@
-# 当前最新执行进展块（2026-12-25，协议 1.1.4：S2 MOT17 ReID 完成、S3 零验证训练模块、S4 掩码线索接入；先读此块再读下方历史块）
+# 当前最新执行进展块（2026-12-25，协议 1.1.5：DanceTrack ReID v2 训练中、四级 GPU 串行队列已布防、提交打包器就绪；先读此块再读下方历史块）
+
+> **1.1.5 时点快照（约 15:35，覆盖下方关于“DanceTrack 尚未启动/待运行构建器”的旧句）**：
+> - **已提交**：1.1.4 代码与模块提交 `d8d4eb7`（`d8d4eb72d7675f9b574db7637d0bcf68ff1b11a6`），DanceTrack v2 manifest 已生成（`track_b_reid_train_dancetrack_train_dev_manifest_v2.json`，SHA `2AFA368958A23BB3BDC618F471CCFEFB51BEC686264E6B12950A9564A861A1B0`）并于 **15:28:59 通过全部启动前检查开始训练**（runner `run_s2_reid_train_v2.py`，当前受控树干净 commit 之后只会有本 1.1.5 打包器提交——不影响已在跑的训练，其运行期 `verify_pins` 只核对 `mot_v2_reid.py` 等 4 个未改文件哈希）。
+> - **当前后台四个串行/守候会话（严禁重复启动）**：`13162` = S2 resume（正在跑 DanceTrack ReID 30 轮训练 → 12 份重嵌入 → 写 `track_b_s2_reembed_completion.json`）；`18572` = S2b MOT20 ReID 链（等 S2 标记）；`76406` = S3 三检测器链（等 S2b 标记）；`94442` = Post-S3 总队列（等 S3 标记与进程退出 → S3 dev 双 NMS 缓存 `build_s3_det_dev_caches.py` → S4 35 帧冒烟 → S4 全量 D 池 20 序列线索 → S4 全量 M 池 7 序列前 H 帧线索，全部写规范 manifest/标记到 `specs`）。接手时先用 `Get-CimInstance Win32_Process` 和 `G:\基准测试\_mot_v2_runs\specs\track_b_*completion*.json` / `track_b_s2_reembed_completion.json` 等标记文件判断推进到了哪一棒。
+> - **已完成可并行的 CPU 工作**：S2 ReID 双 dev 预注册脚本已备好在 `G:\基准测试\_mot_v2_runs\s2_reid_dev_scripts\`——一旦 S2 的 `track_b_s2_reembed_completion.json` 出现（预计 ~16:10 前后），主会话或下一棒即可**纯 CPU**先运行 `build_s2_reid_dev_prereg.py`（`open('x')` 写 dev 预注册）再运行 `run_s2_reid_dev_prereg.py`（825 个跟踪任务 + 分组 TrackEval，几分钟左右，结果写 `run_dir/s2_reid_dev_report.md` 与 `selection.json`，55 个 B2 锚点 txt 与指标 `diff=0.0` 硬核验失败则不产 ranking 并退出码 2）。注意运行该 runner 的几分钟内不要改动 `code_pin_sha256` 里的 `benchmark/` 文件（运行器会前后核对哈希）。
+> - **S5 打包器已就绪**：新增 `benchmark/mot_v2_submission_pack.py`（协议 §10.5），新增 4 项单测，全套件实测 **2303 passed, 2 skipped**（提交前最终树实测）。上传候选包必须经 `prepare_upload_candidate_pack` 并绑定用户在已登录浏览器下载核对的公开提交 zip 的实测 SHA-256；打包器本身绝不执行上传。
 
 > **1.1.4 最新进展与关键执行状态（优先于下方所有时点描述；详见协议 1.1.4 §10）**：
 > - **S2 MOT17 ReID `last.pt` 已完成**：`G:\基准测试\_models_trackb\reid_mot17_rn50_e30_p32k4_b80_s20261225\last.pt`，SHA-256 `5449023C82BC7CB49044F8E3A33D77A795902D4FCCEA10A2CF5FE6C37DF4659D`（30 轮固定 2,400 步，`best.pt` 不存在，训练期零跟踪评测，blind 前后核验通过）。

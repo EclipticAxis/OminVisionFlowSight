@@ -1,8 +1,8 @@
 # 赛道 B 系统级 SOTA 冲榜协议与官方渠道契约（MOT17 / MOT20 / DanceTrack）
 
-> **版本**：1.1.4（2026-12-25）
+> **版本**：1.1.5（2026-12-25）
 > **范围**：赛道 B（系统级完全体冲榜）的目标与口径分离契约、官方 test 渠道与两档目标水位、训练与下载/上传纪律；§6 首轮模块与 B2 初筛、§8 方案甲下载物化与 S1 SAM2 沙箱、§9 S2 `io_workers` 与训练前契约，以及 §10 工程推进记录（S2 MOT17 `last.pt` 完成与 DanceTrack 启动前 `str==Path` 事故及不可变 manifest v2 替代；S3 零验证 `last.pt` 检测训练模块、三域 YOLO 训练数据集与资源预算链式预注册；S4 `SystemMotTracker` 默认关闭 `mask_mix` 接入与改前快照 1,200 次逐位对拍、SAM2 动态移除/重生因果 smoke、当前 PyTorch 未编 FlashAttention 导致必须开 BF16 autocast 的实测结论、YOLO26 `end2end` 与 NMS 原地改写坑）；全部 clean-room，`ai/`、`rust/`、golden 零改动。
-> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2299 passed, 2 skipped**；P3 产品落地**仍未触发**，20 条 `blind_reserved` 连图像也 100% 封存未动，未做任何官方上传。本地未 push 提交链：`28f29f0`→`2c47073`→`e78b550`→`9312446`→`abf4303`→本 1.1.4 提交。S2 MOT17 ReID `last.pt` 已完成 30 轮固定训练（§10.1），DanceTrack 训练按同参数 manifest v2 以 runner v2 启动；S3/S4 代码模块与 16 项新单测全部落地（全套件 2299 绿）；后台已布好依赖串行的 S2b（MOT20 ReID `last.pt`）→ S3（三域 `yolo26l` 检测器 `last.pt`）自动接力链，零 GPU 抢占冲突。）
+> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2303 passed, 2 skipped**；P3 产品落地**仍未触发**，20 条 `blind_reserved` 连图像也 100% 封存未动，未做任何官方上传。S2 MOT17 ReID `last.pt` 已完成，DanceTrack ReID 正按 manifest v2（SHA `2AFA3689…A1B0`）由 runner v2 在后台训练中（2026-12-25 15:28:59 启动、15:28:59 预检全过）；S3/S4 模块与打包器已落地（§10.5）；四级后台串行 GPU 队列（S2 resume → S2b MOT20 ReID → S3 三检测器 → Post-S3 的 S3 dev 双 NMS 缓存与 S4 全量掩码线索）已布防完毕自动衔接。）
 
 ---
 
@@ -560,6 +560,18 @@ CodaBench 公开页混合了在线/离线、不同检测器、不同训练数据
 - 预处理方法：官方 `LetterBox(new_shape=(imgsz,imgsz), auto=False, scaleup=True, stride=32)`（**方形居中 pad 114**，`auto=True` 只做 stride 对齐不补方形）+ BGR→RGB `/255` + `ops.scale_boxes` 还原到原图像素坐标并裁剪，保持 `w>=1,h>=1` 并按 `(-conf,x1,y1,x2,y2)` 规范排序。真实 MOT17 train 图（`yolo26s.pt` 验证）实测 `n80=109`、`n95=238`、`extra=129`（`238-109=129` 精确），extra 框置信度为被 0.80 NMS 抑制的 `0.66/0.63/0.60` 等中低分重叠候选。
 - S3 开发集缓存构建脚本 `G:\基准测试\_mot_v2_runs\s3_det_scripts\build_s3_det_dev_caches.py` 已备好（AST 通过）：**只跑允许 dev**（`half_dev` 前 H 帧与 `train_dev`），**绝不提前推理任何官方 test 图像**（官方 test 前向推理留到 B3 系统配置在 dev 冻结之后按预注册一次性执行）。新检测器池配目标域 ReID（MOT17 检测配 MOT17 ReID `last.pt`、DanceTrack 检测配 DanceTrack `train_dev` ReID `last.pt`），这样与 S2 已生成的“旧检测框 + 同一目标域 ReID”缓存对比可**单独隔离检测器框升级的贡献（ReID 模型保持完全一致）**；`A2` 四条件仅对 `conf` 按原公式变换而特征只重嵌入一次，`A1_orig` 沿用官方公开 FRCNN 框重嵌入同一 ReID 保持跨检测器第五条件；`pool95` 重嵌入也生成各条件对应 `conf` 变换版本供 `extra_dets` 同尺度消费。
 
+### 10.5 官方提交 zip 打包器与上传候选防呆门（1.1.5）
+
+- **仓库新模块 `benchmark/mot_v2_submission_pack.py`**（顶层纯 stdlib `hashlib/math/re/zipfile/pathlib` + 类型注解，无第三方重依赖；单测 `assert_import_clean` 锁定；测试 `tests/test_mot_v2_submission_pack.py` 4 项全过）：
+  - `format_and_validate_rows`：行按 `(frame, track_id)` 排序，显式执行 `min_box_area` 与 `max_aspect_wh` 过滤并分别计数（官方明文“所有行都会被计入”，过滤必须由我们在输出端完成）；输出行格式与 `benchmark.mot_v2_eval.write_mot_results` **逐字节一致**（单测直接调用 `write_mot_results` 对比 `bytes` 完全相等：`<frame>,<id>,<left:.2f>,<top:.2f>,<width:.2f>,<height:.2f>,<conf:.4f>,-1,-1,-1\n`）。
+  - `validate_mot10_text` 严格逐行校验：禁空行/空白行，恰好 10 列，`frame`/`id` 非负整数字面量且 ≥1，坐标/conf 全部 `math.isfinite`，宽高 >0（含格式化到 `.2f` 后不得变成 0），尾三列精确等于 `-1,-1,-1`，`frame` 升序非降。
+  - `build_submission_zip`：排他 `open('xb')` 拒绝覆盖；`expected_real_members` 与输入真实结果键集合必须精确相等，`expected_real_members` 与 `expected_dummy_members` 必须无交集无重复且全部为根目录纯 `.txt` 文件名（禁 `/`、`\`、`.` 前缀、`..`）；成员集合与输入不完全匹配时**在创建 zip 文件之前**抛 `ValueError`；成员按字典序固定顺序写入并固定 `ZipInfo.date_time=(2026,1,1,0,0,0)`、`create_system=3`、`external_attr` 与压缩参数——**同一输入两次打包 zip 文件字节完全相同、SHA-256 完全相同**（单测验证）；写后重新只读打开 zip 做 `namelist` 集合/数量/无重复核验、`testzip()` CRC 校验、逐成员字节回读全等与逐成员 `validate_mot10_text` 复检，输出 `zip_sha256`、`expected_members_sha256` 与逐成员统计报告。
+  - 成员清单助手（仍需以上传前真实参考包核验后 pin 进上传预注册）：`mot17_member_names` 支持 `42_all_suffixes`（21 个 test 编号三后缀 real + 21 个非 test 编号 dummy）、`21_test_ids_all_suffixes`（21 个 test 三后缀）、`7_frcnn_only`；`mot20_member_names` 支持 `8_all`（`04/06/07/08` real + `01/02/03/05` dummy）与 `4_test_only`；DanceTrack 直接传 35 个 test `seq_name + ".txt"` 作为 `expected_real_members`、`expected_dummy_members=[]`。
+  - **`prepare_upload_candidate_pack` 上传候选防呆门**（本函数也绝不执行上传）：强制要求 `dummy_rule_verified_from_public_reference=True`，强制要求提供 `public_reference_zip_path` 且实测文件 SHA-256 == `public_reference_zip_sha256`（用户从已登录浏览器 `结果` 页下载并只读核对过的公开预测提交 zip；只读其成员名列表，不绕过鉴权、不解压外泄、绝不含 GT），并把参考 zip 路径/SHA/成员数/成员名集合哈希写进报告；返回报告显式写 `upload_performed=False` 与 `upload_authorized_by_this_function=False`，提示下一步还须写 `open('x')` 上传预注册并取得用户对该次上传的单独明确同意。
+- **四级后台 GPU 队列与守护会话状态（记录时点 2026-12-25 ~15:35）**：
+  - 运行中：S2 resume 编排器（DanceTrack ReID v2 训练 → 12 份重嵌入 → 写规范 `track_b_s2_reembed_completion.json`；MOT17 `last.pt` 只读复用未重训）。
+  - 守候中（按顺序自动接力，绝不并发抢 GPU）：S2b MOT20 ReID 链（等 S2 标记 → 训 MOT20 ReID `last.pt` + 6 份跨域重嵌入）→ S3 检测器链（等 S2b 标记与 S2/S2b 进程退出 → 合成微基准按预注册显存/墙钟规则定 `batch`/`epochs` → 顺序训三域 `yolo26l` 检测器 `last.pt`）→ Post-S3 总队列（等 S3 标记与 S3 进程退出 → Stage A 构建 S3 允许 dev 双 NMS 缓存 → Stage B0 跑 S4 35 帧冒烟 fail-fast → Stage B1-D 跑全量 `train_dev` 20 序列 S4 掩码线索 → Stage B1-M 跑全量 `half_dev` 7 序列前 H 帧 S4 掩码线索，全部独立子进程与 pin 哈希自验）。
+  - **操作纪律**：后续接管者先查 `Get-CimInstance Win32_Process` 与 G: `specs` 标记文件再行动，**严禁重复启动上述链**；冻结 `mot_v2_reid.py`、`mot_v2_cache.py`、`mot_v2_types.py`、`mot_v2_det_train.py`、`system_tracker.py` 直到引用它们的 pin 运行全部完成；受控树改动后立即测试提交保持 `dirty == ""`（S3 每域子进程启动时断言受控树干净）。
 ---
 
 ## 9. S2 ReID 训练契约与预检记录（1.1.3，训练前锁定）
