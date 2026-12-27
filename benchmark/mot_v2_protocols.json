@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "protocols": {
+    "mot17_train_frcnn_full": {
+      "dataset": "mot17",
+      "benchmark": "MOT17",
+      "split": "train",
+      "mode": "full",
+      "seqs": [
+        "MOT17-02-FRCNN",
+        "MOT17-04-FRCNN",
+        "MOT17-05-FRCNN",
+        "MOT17-09-FRCNN",
+        "MOT17-10-FRCNN",
+        "MOT17-11-FRCNN",
+        "MOT17-13-FRCNN"
+      ],
+      "tuning_allowed": false,
+      "description": "MOT17 train 7 个 FRCNN 序列全量，与历史报告可比（固定协议，防过拟合基准）"
+    },
+    "mot17_train_frcnn_half_dev": {
+      "dataset": "mot17",
+      "benchmark": "MOT17",
+      "split": "train",
+      "mode": "half_dev",
+      "seqs": [
+        "MOT17-02-FRCNN",
+        "MOT17-04-FRCNN",
+        "MOT17-05-FRCNN",
+        "MOT17-09-FRCNN",
+        "MOT17-10-FRCNN",
+        "MOT17-11-FRCNN",
+        "MOT17-13-FRCNN"
+      ],
+      "tuning_allowed": true,
+      "description": "MOT17 train FRCNN 前半段（H=L//2）：唯一允许调参的划分"
+    },
+    "mot17_train_frcnn_half_val": {
+      "dataset": "mot17",
+      "benchmark": "MOT17",
+      "split": "train",
+      "mode": "half_val",
+      "seqs": [
+        "MOT17-02-FRCNN",
+        "MOT17-04-FRCNN",
+        "MOT17-05-FRCNN",
+        "MOT17-09-FRCNN",
+        "MOT17-10-FRCNN",
+        "MOT17-11-FRCNN",
+        "MOT17-13-FRCNN"
+      ],
+      "tuning_allowed": false,
+      "description": "MOT17 train FRCNN 后半段：调参冻结后的验收划分（tracker 全程从第 1 帧连续跑，评测时同步裁切）"
+    },
+    "mot20_train_full": {
+      "dataset": "mot20",
+      "benchmark": "MOT20",
+      "split": "train",
+      "mode": "full",
+      "seqs": "auto_all",
+      "tuning_allowed": false,
+      "description": "MOT20 train 全量序列（seqs=auto_all：评测时从缓存 meta.json sequences 自动发现；MOT20 数据落地后由主会话核对）",
+      "note_mot20_train": "运行时从缓存 meta 自动发现；已核实真实 MOT20 train 序列为 MOT20-01(429帧,25fps), MOT20-02(2782), MOT20-03(2405), MOT20-05(3315)"
+    },
+    "mot20_train_half_dev": {
+      "dataset": "mot20",
+      "benchmark": "MOT20",
+      "split": "train",
+      "mode": "half_dev",
+      "seqs": "auto_all",
+      "tuning_allowed": true,
+      "description": "MOT20 train 前半段（MOT20 数据落地后按 seqinfo.ini 自动解析序列集合填入，不硬猜序列编号）",
+      "note_mot20_train": "运行时从缓存 meta 自动发现；已核实真实 MOT20 train 序列为 MOT20-01(429帧,25fps), MOT20-02(2782), MOT20-03(2405), MOT20-05(3315)"
+    },
+    "mot20_train_half_val": {
+      "dataset": "mot20",
+      "benchmark": "MOT20",
+      "split": "train",
+      "mode": "half_val",
+      "seqs": "auto_all",
+      "tuning_allowed": false,
+      "description": "MOT20 train 后半段：仅作验收（MOT20 数据落地后核对）",
+      "note_mot20_train": "运行时从缓存 meta 自动发现；已核实真实 MOT20 train 序列为 MOT20-01(429帧,25fps), MOT20-02(2782), MOT20-03(2405), MOT20-05(3315)"
+    },
+    "dancetrack_val_full": {
+      "dataset": "dancetrack",
+      "benchmark": "DanceTrack",
+      "split": "val",
+      "mode": "full",
+      "seqs": "auto_all",
+      "tuning_allowed": false,
+      "description": "DanceTrack val 25 条全量：仅作泛化验收，不在上面调参（seqs=auto_all 从缓存 meta 自动发现）"
+    }
+  }
+}

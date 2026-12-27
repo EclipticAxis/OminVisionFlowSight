@@ -102,13 +102,9 @@ def test_squircle_asset_url():
 
 
 @pytest.fixture(scope="module")
-def qapp():
-    try:
-        from PyQt6.QtGui import QGuiApplication
-        app = QGuiApplication([])
-    except Exception as exc:  # 无显示环境等
-        pytest.skip(f"无法创建 QGuiApplication: {exc}")
-    yield app
+def qapp(_shared_qapp):
+    # 复用 conftest 的 session 级共享 QApplication，不在本模块结束时析构 Qt 应用。
+    return _shared_qapp
 
 
 def test_squircle_tile_smoke(qapp, tmp_path):

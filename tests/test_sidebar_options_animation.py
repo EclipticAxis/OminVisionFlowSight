@@ -15,16 +15,15 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
 @pytest.fixture(scope="module")
-def qapp():
-    from PyQt6.QtWidgets import QApplication
-
-    app = QApplication.instance() or QApplication([])
-    yield app
+def qapp(_shared_qapp):
+    # 复用 conftest 的 session 级共享 QApplication，避免模块结束中途销毁原生 Qt 状态。
+    return _shared_qapp
 
 
 @pytest.fixture(scope="module")
 def window(qapp):
     """共享 MainWindow；不启动 InferWorker 线程（动画契约与推理无关，避免模型加载拖慢套件）。"""
+    from PyQt6.QtCore import QCoreApplication, QEvent
     from gui import main_window as mw
 
     with pytest.MonkeyPatch.context() as mp:
@@ -33,6 +32,9 @@ def window(qapp):
     yield win
     win.close()
     win.deleteLater()
+    # 在本模块内同步冲刷 DeferredDelete，不把延迟销毁的 MainWindow 留给后续测试的事件循环。
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    qapp.processEvents()
 
 
 def _settle(ms: int = 400) -> None:
@@ -147,3 +149,58 @@ def test_expand_not_squeezed_by_stale_parent_clamp(window) -> None:
     window._set_rectangle_options_visible(False, animated=False)
     window._animate_ai_feature_panel(False)
     _settle()
+
+
+def test_animation_callbacks_safe_after_cpp_destroy(qapp) -> None:
+    """动画清理/延迟启动回调在底层 C++ 对象析构后必须安全 no-op（不碰悬垂指针）。"""
+    from PyQt6 import sip
+    from PyQt6.QtCore import QAbstractAnimation, QCoreApplication, QEvent
+    from PyQt6.QtWidgets import QWidget
+    from gui.animations import (
+        AnimationHelper,
+        _clear_opacity_effect,
+        _reverse_and_restart_if_alive,
+        _set_label_text_if_alive,
+        _start_animation_if_alive,
+        apply_hover_scale,
+    )
+
+    # 1) 存活路径契约不变：_clear_opacity_effect 恢复 1.0 并移除 graphicsEffect
+    alive_w = QWidget()
+    fade = AnimationHelper.fade_in(alive_w, duration=1000)
+    eff = alive_w.graphicsEffect()
+    assert eff is not None and fade is not None
+    _clear_opacity_effect(eff, alive_w)
+    assert alive_w.graphicsEffect() is None
+    assert sip.isdeleted(eff)  # Qt setGraphicsEffect(None) 接管并删除旧 effect
+    alive_w.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    # 2) 先销毁 C++ 控件与 effect（Python 闭包仍持有包装器引用），再调清理函数
+    w = QWidget()
+    a = AnimationHelper.fade_in(w, duration=5000)
+    e = w.graphicsEffect()
+    sip.delete(w)
+    assert sip.isdeleted(w) and sip.isdeleted(e) and sip.isdeleted(a)
+    _clear_opacity_effect(e, w)
+    _set_label_text_if_alive(w, "after-delete")
+    _start_animation_if_alive(a, w)
+
+    # 3) 悬停缩放值回调在目标销毁后也不应触碰 widget
+    w2 = QWidget()
+    enter_anim, _leave_anim = apply_hover_scale(w2)
+    sip.delete(w2)
+    assert sip.isdeleted(enter_anim)  # parent 为 w2，随子对象一起析构
+    _reverse_and_restart_if_alive(enter_anim, w2)
+
+    # 4) 端到端：staggered 延迟启动排入事件队列后立即销毁父控件并推进时间，
+    #    延迟定时器到期时只能命中存活守卫（旧实现会 start 已析构动画/触发 _cleanup 崩溃）
+    from PyQt6.QtTest import QTest
+
+    holder = QWidget()
+    children = [QWidget(holder) for _ in range(4)]
+    AnimationHelper.staggered_slide_in(children, base_duration=80, stagger_delay=30)
+    AnimationHelper.staggered_fade_in(children, base_duration=80, stagger_delay=20)
+    holder.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    QTest.qWait(150)
