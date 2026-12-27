@@ -1,4 +1,9 @@
-# 当前最新执行进展块（2026-12-27，协议 1.1.14：B3 DanceTrack 双候选 zip 已完成自检、dev 逐字节复现门 100% 过，等待用户指定单次上传授权；先读此块再读下方历史块）
+# 当前最新执行进展块（2026-12-27，协议 1.1.15：DanceTrack 首次官方提交已完成 ID 1194565 排队待分，已消耗一次 test 评估且严禁拿返回分调参；先读此块再读下方历史块）
+
+> **1.1.15 最新时点（2026-12-27 约 17:05，优先于下方所有时点块；协议 §10.16）**：
+> - **已发生真实官方上传（用户逐次明确授权“`同意提交 full_system_link 这一次`”）**：上传预注册 `track_b_submission_dancetrack_b3_full_system_link_20261227_01.json`（SHA `9B8CC36E…0DD74`）已 pin 全部证据；自动选文件被扩展权限拦住（未发生上传，原预注册未动）后，**用户手动在原生对话框选了该 zip 完成上传**。只读确认 CodaBench **Submission ID # `1194565`**，文件 `dancetrack_b3_full_system_link_v1.zip`（SHA `3820C724B3C243897C30066429EA0633C069B68902D814693D4594B2A2C029FA`），时间 `2026-12-27 16:48`，额度 **今日 1/3、累计 1/100**。初始回执在 `G:\基准测试\_mot_v2_runs\official_submissions\dancetrack_1194565\initial_submission_receipt.json`（SHA `38F15CFEF1…`）。
+> - **当前状态**：截至约 17:03 经刷新核实服务端状态仍为 **`Submitted / 提交`（默认队列排队中）**——平台横幅明示队列负载重、请勿取消。**尚未拿到官方 test 分数**。出分后下一棒须只读记录原始指标（`评分` 与详细结果）+ SHA 到同目录 `final_score_record.json`（`open('x')`），并标记 `consumed_official_test_evaluation=True`。
+> - **硬红线**：① **绝不取消 `1194565`、绝不重传**；② **官方返回分数绝不用于任何参数/权重/checkpoint 调整或决定是否补传 `online_only`**（`online_only` 不在本次授权内）；③ 任何第二次上传都必须新写 `open('x')` 上传预注册并取得用户**新的单独明确同意**（DanceTrack 今日上限 3 次，剩余 2 次，但须守“不按 test 分挑配置”原则）；④ MOT17/MOT20 仍待审核、未授权任何上传；20 条 `blind_reserved` 继续 100% 封存。
 
 > **1.1.14 最新时点（2026-12-27 16:30，优先于下方所有时点块；协议 §10.15）**：
 > - **B3 已于 16:24:37 全部正常完成（退出码 0，无后台进程）**：dev 4 序列全链逐字节复现门 100% 过（框/conf/feat_reid/GMC 全等，online txt 与 S3z、link txt 与 A2 逐字节 SHA 相同），随后完成 DanceTrack 官方 `test_input` 35 序列 0 GT 前向并打出 2 个根目录平铺 35 成员自检 zip。完成报告 `G:\基准测试\_mot_v2_runs\b3_dancetrack_freeze\b3_freeze_report.json`（SHA `A6B80C0E…1E51E`），B3 v2 预注册 SHA `587CB166…39F8`。

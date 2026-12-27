@@ -1,6 +1,6 @@
 # 赛道 B 系统级 SOTA 冲榜协议与官方渠道契约（MOT17 / MOT20 / DanceTrack）
 
-> **版本**：1.1.14（2026-12-27）
+> **版本**：1.1.15（2026-12-27）
 > **范围**：赛道 B（系统级完全体冲榜）的目标与口径分离契约、官方 test 渠道与两档目标水位、训练与下载/上传纪律；§6 首轮模块与 B2 初筛、§8 方案甲下载物化与 S1 SAM2 沙箱、§9 S2 `io_workers` 与训练前契约，以及 §10 工程推进记录（S2 MOT17 `last.pt` 完成与 DanceTrack 启动前 `str==Path` 事故及不可变 manifest v2 替代；S3 零验证 `last.pt` 检测训练模块、三域 YOLO 训练数据集与资源预算链式预注册；S4 `SystemMotTracker` 默认关闭 `mask_mix` 接入与改前快照 1,200 次逐位对拍、SAM2 动态移除/重生因果 smoke、当前 PyTorch 未编 FlashAttention 导致必须开 BF16 autocast 的实测结论、YOLO26 `end2end` 与 NMS 原地改写坑）；全部 clean-room，`ai/`、`rust/`、golden 零改动。
 > **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2303 passed, 2 skipped**；P3 产品落地**仍未触发**，20 条 `blind_reserved` 连图像也 100% 封存未动，未做任何官方上传。三个域（MOT17、DanceTrack、MOT20）的 ReID `last.pt` 均已完成固定 30 轮训练，**18 份 2048 维重嵌入缓存**全部生成并校验（S2 12 份 + S2b MOT20 6 份，§10.9）；S3 三域 `yolo26l` 检测器微调链 v2 先后经历两次外部中断：① 12-25 17:36:58 开始菜单关机（第 1 轮 ~4 分钟处，0 checkpoint，见 §10.10）；② 恢复后 12-25 22:19:29 **Windows 主机提交内存（commit）上限耗尽**导致 OpenCV `cv2.imdecode` 分配失败（第 2 轮第 522 步，仅完成第 1 轮且零验证指标，见 §10.11）。第二次中断残留已隔离归档，经用户批准将页面文件固定为 `C: 8 GB + F: 32 GB`（内置 NVMe，总 commit 上限由 ~40.62 GB 提至 ~72 GB，**不改任何预注册训练超参**），重启生效后将用原恢复链逐字节复用原链 v2 预注册与原 MOT17 manifest 重启三域训练，并原样重启 Post-S3 总队列。）
 
@@ -808,6 +808,21 @@ CodaBench 公开页混合了在线/离线、不同检测器、不同训练数据
 - **上传门禁状态（不变铁律）**：
   - DanceTrack `Submission Format` 页面原文（已 pin `codabench_pages_text.json` SHA）明确要求“`.txt` 直接放 zip 根目录（`Important`: not inside a subfolder）”，35 个真实 test 序列名直接来自本地 `test_input` 物化清单（SHA `B586F1CD…DD15`），DanceTrack **0 个 dummy 文件**。`prepare_upload_candidate_pack` 额外要求的“用户从已登录浏览器 `结果` 页下载的公开参考 zip”尚未取得；上传前可由用户决定是否补一份参考 zip 走该防呆门，或直接以官方页面格式哈希证据写 §3.4 上传预注册。
   - **必须取得用户对“哪一次、哪一个 zip”单独明确同意**后，写 `open('x')` 上传预注册（`track_b_submission_<name>.json`），在用户已登录浏览器 `我的投稿` 界面上传（不绕过登录/验证码直接 POST 接口），传后只读保存 submission id、原始返回指标与 zip SHA，标记为已消耗 test 评估，**分数绝不进入任何调参**。DanceTrack 对标已发表最高线 SAM2MOT `75.8`（公开页 90.50 异常线不作目标），MOT17/MOT20 审核未过前不上传。仓库代码自全套件 `2303 passed, 2 skipped` 后零改动。
+
+### 10.16 DanceTrack 首次官方提交已执行（Submission ID `1194565`：已消耗 1 次 test 评估，排队待分）（1.1.15）
+
+- **用户逐次授权与执行经过**：用户明确回复 **`同意提交 full_system_link 这一次`**（仅限 `full_system_link` 这一个 zip、这一次提交）。先写 `open('x')` §3.4 上传预注册 `track_b_submission_dancetrack_b3_full_system_link_20261227_01.json`（SHA **`9B8CC36E36207A07CDC772559C8E7E75E85DF8B53D5FE38128CE262650F0DD74`**，pin git `9db4fb3b3ca6c0324f924ffed1ffaf9aa122e35f`、全部权重/ReID manifest/L2/L3 配置/本地 dev 证据/zip 成员与自检 SHA/训练声明）。
+  - 浏览器自动化准备阶段：确认 Edge 已登录（账号“黄轴”），DanceTrack 投稿表原本 `0` 条、额度 `0/3` 与 `0/100`；将“提交方式如下”从误停的“`+ 添加新组织`”纠正为 **`你自己`（`None`）**。Playwright `chooser.setFiles` 因 ChatGPT Edge 扩展未开“允许访问文件网址”权限在设文件前失败（未改任何浏览器安全设置；失败后确认页面文件框为空、投稿数 0，已写未提交记录 `track_b_upload_attempt1_not_submitted_record.json` SHA `07DD44D7…`）。
+  - 随后**由用户在原生文件对话框手动选择该 zip 完成上传**（用户回告“我已经提交了”）。只读核验浏览器 `我的投稿` 表确认：新增且仅有 **1 条**投稿——**Submission ID # `1194565`**，文件名 **`dancetrack_b3_full_system_link_v1.zip`**，日期 `2026-12-27 16:48`，额度变为 **今日 `1/3`、累计 `1/100`**（无重复提交）。
+- **当前状态与证据**：
+  - 上传 zip：`dancetrack_b3_full_system_link_v1.zip`，字节 `4,864,390`，SHA-256 **`3820C724B3C243897C30066429EA0633C069B68902D814693D4594B2A2C029FA`**；模式 `full_system`（在线 `l1_w00_n0_m3` + 默认 `link_tracklets` 离线连接，**无插值**）。
+  - 初始回执 JSON（`open('x')`）：`G:\基准测试\_mot_v2_runs\official_submissions\dancetrack_1194565\initial_submission_receipt.json`（SHA **`38F15CFEF143B8307A12F4A3E67F05CA830FA3CA7042BB34BF8D0FD23A4A449A`**）。
+  - **状态**：提交后持续只读轮询并手动刷新表格至约 17:03，服务器状态仍为 **`Submitted` / `提交`（默认队列排队中）**。平台横幅明确提示“默认队列负载过重，意味着提交会显示在‘已提交’状态等待处理。**请不要取消您的投稿**”（竞赛 `execution_time_limit=600s` 为进入容器后的执行上限，排队时间另计）。`enable_detailed_results=True`、`show_detailed_results_in_submission_panel=True`（出分后可只读查看面板评分与详细结果文件）。
+- **硬纪律（下一棒必守）**：
+  1. **`1194565` 已是“已消耗的 test 评估”**：排队期间**严禁取消、严禁重新上传**；出分后必须把 `submission_id`、返回原始指标 JSON（或详细结果文件）与 SHA-256、时间戳、zip SHA 归档到 `official_submissions\dancetrack_1194565\`，并标记 `scores_consumed=True`。
+  2. **服务器返回分数绝不进入任何训练、早停、选参或权重选择逻辑**；即使本次分数未达预期，也只能回到本地允许 dev 做全新预注册实验，下一次上传还须再次取得用户单独明确同意并遵守冷却/每日限额（当前 DanceTrack 今日剩余 `2/3`）。
+  3. `online_only` zip（SHA `9F4AD837…`）**没有**被本次授权覆盖——未经用户新的单独明确同意不得上传，更不得拿 `full_system_link` 的 test 分数去决定要不要传 `online_only`“对比”。
+  4. MOT17（10049）/ MOT20（10050）仍为 `已申请待审核`（用户最后确认）；审核通过前不上传，MOT20 还需用户在 `我的投稿` 确认入口。20 条 `blind_reserved` 继续 100% 封存。
 
 ---
 
