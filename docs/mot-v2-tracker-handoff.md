@@ -1,4 +1,9 @@
-# 当前最新执行进展块（2026-12-27，协议 1.1.15：DanceTrack 首次官方提交已完成 ID 1194565 排队待分，已消耗一次 test 评估且严禁拿返回分调参；先读此块再读下方历史块）
+# 当前最新执行进展块（2026-12-27，协议 1.1.16：用户自看 1194565 不用定时查；S4 SAM2 掩码正交预实验已预注册启动；先读此块再读下方历史块）
+
+> **1.1.16 最新时点（2026-12-27 约 17:12，优先于下方所有时点块；协议 §10.17）**：
+> - **用户指令**：`不用定时查，我自己看着，要做 S4`——**禁止创建任何定时心跳/自动查分任务**。DanceTrack `1194565` 由用户本人查看（若用户主动让查，只读查询归档；出分绝不调参、绝不自动传第二次；`online_only` 不在授权内；`1194565` 严禁取消/重传）。
+> - **S4 正交预实验已预注册并启动**：执行预注册 `track_b_s4_zs_exec_prereg.json`（SHA **`9ADF024B9E1132D019127BC4429469C4292B51E9D66D5A5F18F93C3DD1DBC70A`**，`open('x')` 先于一切掩码/跟踪指标）。原样执行 12-25 15:30 预注册的 3 份 S4 job JSON（**一字未改**；M `half_dev` 仅前 H 帧 2,657 帧；G 盘 SAM2 venv 跑未改的 `run_s4_cue_precompute.py`）：B0 35 帧冒烟 → B1-D `train_dev` 21,597 帧 → B1-M `half_dev` 前 H 帧。完成后自动跑固定 7 tag `mask_mix` 面板（输入为 `zs_yolo26x` `zs_only` 主缓存；`mask_mix` 0 / 0.25 / 0.40 × `l1_w00_n0_m3` / `l1_w00_n1_m3` + B2 锚点），门禁为 §10.7 原值（`D meanSeqHOTA ≥+0.15, 折胜 ≥3/5, M mean5 ≥+0.08, D IDSW 增幅 ≤2%`），`blind_nomination_allowed=False`。
+> - **运行位置与脚本**：编排器 `G:\基准测试\_mot_v2_runs\s4_zs_scripts\run_s4_zs_full_pipeline.py`，日志在 `G:\基准测试\_mot_v2_runs\s4_zs_scripts\logs\`；完成标记 `track_b_s4_zs_pipeline_completion.json`（`open('x')`，含 `maskoff` 与 S3z `zs_only` 逐字节相等断言）。运行期间**不要改动仓库受控文件**（需要改文档须立即提交保持 `dirty == ""`，且严禁碰 4 个 pin 代码、`system_tracker.py`、`offline_link.py`、S4 脚本）。若 `1194565` 已出分，由用户告知后只读记录到 `official_submissions\dancetrack_1194565\final_score_record.json` 并把分数与 S4 结果分开汇报、绝不混用调参。未做任何新上传、未 push。
 
 > **1.1.15 最新时点（2026-12-27 约 17:05，优先于下方所有时点块；协议 §10.16）**：
 > - **已发生真实官方上传（用户逐次明确授权“`同意提交 full_system_link 这一次`”）**：上传预注册 `track_b_submission_dancetrack_b3_full_system_link_20261227_01.json`（SHA `9B8CC36E…0DD74`）已 pin 全部证据；自动选文件被扩展权限拦住（未发生上传，原预注册未动）后，**用户手动在原生对话框选了该 zip 完成上传**。只读确认 CodaBench **Submission ID # `1194565`**，文件 `dancetrack_b3_full_system_link_v1.zip`（SHA `3820C724B3C243897C30066429EA0633C069B68902D814693D4594B2A2C029FA`），时间 `2026-12-27 16:48`，额度 **今日 1/3、累计 1/100**。初始回执在 `G:\基准测试\_mot_v2_runs\official_submissions\dancetrack_1194565\initial_submission_receipt.json`（SHA `38F15CFEF1…`）。

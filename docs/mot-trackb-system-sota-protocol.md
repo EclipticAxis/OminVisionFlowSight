@@ -1,6 +1,6 @@
 # 赛道 B 系统级 SOTA 冲榜协议与官方渠道契约（MOT17 / MOT20 / DanceTrack）
 
-> **版本**：1.1.15（2026-12-27）
+> **版本**：1.1.16（2026-12-27）
 > **范围**：赛道 B（系统级完全体冲榜）的目标与口径分离契约、官方 test 渠道与两档目标水位、训练与下载/上传纪律；§6 首轮模块与 B2 初筛、§8 方案甲下载物化与 S1 SAM2 沙箱、§9 S2 `io_workers` 与训练前契约，以及 §10 工程推进记录（S2 MOT17 `last.pt` 完成与 DanceTrack 启动前 `str==Path` 事故及不可变 manifest v2 替代；S3 零验证 `last.pt` 检测训练模块、三域 YOLO 训练数据集与资源预算链式预注册；S4 `SystemMotTracker` 默认关闭 `mask_mix` 接入与改前快照 1,200 次逐位对拍、SAM2 动态移除/重生因果 smoke、当前 PyTorch 未编 FlashAttention 导致必须开 BF16 autocast 的实测结论、YOLO26 `end2end` 与 NMS 原地改写坑）；全部 clean-room，`ai/`、`rust/`、golden 零改动。
 > **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2303 passed, 2 skipped**；P3 产品落地**仍未触发**，20 条 `blind_reserved` 连图像也 100% 封存未动，未做任何官方上传。三个域（MOT17、DanceTrack、MOT20）的 ReID `last.pt` 均已完成固定 30 轮训练，**18 份 2048 维重嵌入缓存**全部生成并校验（S2 12 份 + S2b MOT20 6 份，§10.9）；S3 三域 `yolo26l` 检测器微调链 v2 先后经历两次外部中断：① 12-25 17:36:58 开始菜单关机（第 1 轮 ~4 分钟处，0 checkpoint，见 §10.10）；② 恢复后 12-25 22:19:29 **Windows 主机提交内存（commit）上限耗尽**导致 OpenCV `cv2.imdecode` 分配失败（第 2 轮第 522 步，仅完成第 1 轮且零验证指标，见 §10.11）。第二次中断残留已隔离归档，经用户批准将页面文件固定为 `C: 8 GB + F: 32 GB`（内置 NVMe，总 commit 上限由 ~40.62 GB 提至 ~72 GB，**不改任何预注册训练超参**），重启生效后将用原恢复链逐字节复用原链 v2 预注册与原 MOT17 manifest 重启三域训练，并原样重启 Post-S3 总队列。）
 
@@ -823,6 +823,22 @@ CodaBench 公开页混合了在线/离线、不同检测器、不同训练数据
   2. **服务器返回分数绝不进入任何训练、早停、选参或权重选择逻辑**；即使本次分数未达预期，也只能回到本地允许 dev 做全新预注册实验，下一次上传还须再次取得用户单独明确同意并遵守冷却/每日限额（当前 DanceTrack 今日剩余 `2/3`）。
   3. `online_only` zip（SHA `9F4AD837…`）**没有**被本次授权覆盖——未经用户新的单独明确同意不得上传，更不得拿 `full_system_link` 的 test 分数去决定要不要传 `online_only`“对比”。
   4. MOT17（10049）/ MOT20（10050）仍为 `已申请待审核`（用户最后确认）；审核通过前不上传，MOT20 还需用户在 `我的投稿` 确认入口。20 条 `blind_reserved` 继续 100% 封存。
+
+### 10.17 S4 SAM2 因果掩码线索在路线 1 `zs_yolo26x` 输入上的正交预实验（1.1.16：已预注册启动）
+
+- **用户最新决策**：`不用定时查，我自己看着，要做 S4`。
+  - **DanceTrack `1194565` 查分方式**：不设任何定时心跳或自动查分任务，由用户本人查看；后续仅在用户主动要求时做只读查询与归档（出分后仍严禁用返回指标调参或决定补传其他候选）。
+- **S4 正交性与复用契约（为什么在路线 1 下仍 100% 合规）**：
+  - S4 的三份掩码预计算 job 预注册（`track_b_s4_cue_smoke_job_prereg.json`、`track_b_s4_cue_full_d_job_prereg.json`、`track_b_s4_cue_full_m_job_prereg.json`）早在 **2026-12-25 15:30:46**（早于任何路线 1 结果与 S4 指标）就以 `open('x')` 写好，本次**原文件与 SHA 一字不改**直接执行（worker `run_s4_cue_precompute.py` 及其依赖脚本也保持原 pin SHA 不变，用 G 盘独立 SAM2 venv 运行）。
+  - 这三份 job 的参考轨迹来自冻结 `SystemMotTracker`（B2 `l1_w00_n1_m3`）在允许 dev 旧缓存上的因果轨迹，不依赖已暂停的 S3 微调检测器；M `half_dev` job 的 `seq_length` 就是 `H`（合计 2,657 帧），且 worker 只把第 `1..H` 张图像放入 `LazyFrameList`，物理上杜绝读取 `H+1` 之后的帧。所有 `.npz` 输出目录与摘要文件启动前均已核验不存在、以 `open('x')`/`exist_ok=False` 排他创建。
+  - 因果锚点契约（worker 代码断言）：每窗口 `W=30` 帧仅在窗口首帧 `t0` 用参考框做 prompt，帧 `t0+1..t0+W-1` 纯由 SAM2 记忆传播；**所有 `t % W == 0` 锚点帧强制 0 行掩码输出**（防止当帧自证）。BF16 autocast + TF32，参数 `window_len=30, max_cohort_objects=4, min_mask_area_px=16, keep_noncond=24`。
+- **预先锁定的 S4 执行预注册（先于任何掩码/跟踪指标 `open('x')` 写出）**：
+  - `G:\基准测试\_mot_v2_runs\specs\track_b_s4_zs_exec_prereg.json`（SHA-256 **`9ADF024B9E1132D019127BC4429469C4292B51E9D66D5A5F18F93C3DD1DBC70A`**），pin 编排器、预注册生成器、worker、统一运行器全部脚本 SHA 与所有输入/权重 SHA。
+  - **掩码消融面板**：固定输入缓存为路线 1 的 `zs_yolo26x` 零微调主框 + 目标域 S2 ReID 缓存（因 S3 微调检测器已按用户决定暂停、对应缓存不存在，仅把 `build_s4_mask_dev_prereg.py` 的输入缓存来源替换为 `track_b_s3z_zeroshot_caches_manifest.json` 中 `zs_yolo26x` 的 `main_cond_caches`/`d_main_cache`，其余面板结构逐行保留）：
+    - 固定 7 个 tag：1 个 B2 完整性锚点 + 2 个 B2 原配置（`l1_w00_n0_m3`、`l1_w00_n1_m3`）×（`mask_mix=0` 的 `maskoff` + `mask_mix=0.25` + `mask_mix=0.40`；开启格 `mask_assign_min_iou=0.05, mask_min_cue_score=0.0` 与 §10.7 原脚本一致）。
+    - **门禁完全沿用 §10.7 原 S4 门禁原值**：`D meanSeqHOTA ≥ +0.15`、`D 折胜 ≥ 3/5`、`M meanHOTA5 ≥ +0.08`、`D IDSW 增幅 ≤ 2%`；`selection_rule` 同原脚本（`required_pair_roles=["primary_mask_effect"]`，`blind_nomination_allowed=False`）。
+    - 额外完整性断言（跑完后独立核验，不改统一运行器）：`maskoff` 两组 tag 的所有 D/M 输出 txt 必须与 S3z 对应 `zs_only` 逐字节 SHA 相同且指标差 `0.0`；55 个 B2 锚点由统一运行器强制逐字节核对。
+  - 全流程编排器：先跑 Stage B0 35 帧冒烟 fail-fast → B1-D `train_dev` 全量 21,597 帧掩码预计算 → B1-M `half_dev` 前 H 帧 2,657 帧掩码预计算 → 写 `track_b_s4_zs_mask_dev_prereg.json`（断言门禁与执行预注册逐字相等）→ 原样 `run_unified_dev_ablation.py --validate-only` 再完整运行 → 写出 `track_b_s4_zs_pipeline_completion.json`（`open('x')`）。只在允许 dev 跑，不碰任何 test 图像或 `half_val`/MOT20 train/旧 DT `val`/盲测，不上传任何官方提交。
 
 ---
 
