@@ -1,6 +1,6 @@
 # 赛道 B 系统级 SOTA 冲榜协议与官方渠道契约（MOT17 / MOT20 / DanceTrack）
 
-> **版本**：1.1.10（2026-12-27）
+> **版本**：1.1.11（2026-12-27）
 > **范围**：赛道 B（系统级完全体冲榜）的目标与口径分离契约、官方 test 渠道与两档目标水位、训练与下载/上传纪律；§6 首轮模块与 B2 初筛、§8 方案甲下载物化与 S1 SAM2 沙箱、§9 S2 `io_workers` 与训练前契约，以及 §10 工程推进记录（S2 MOT17 `last.pt` 完成与 DanceTrack 启动前 `str==Path` 事故及不可变 manifest v2 替代；S3 零验证 `last.pt` 检测训练模块、三域 YOLO 训练数据集与资源预算链式预注册；S4 `SystemMotTracker` 默认关闭 `mask_mix` 接入与改前快照 1,200 次逐位对拍、SAM2 动态移除/重生因果 smoke、当前 PyTorch 未编 FlashAttention 导致必须开 BF16 autocast 的实测结论、YOLO26 `end2end` 与 NMS 原地改写坑）；全部 clean-room，`ai/`、`rust/`、golden 零改动。
 > **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2303 passed, 2 skipped**；P3 产品落地**仍未触发**，20 条 `blind_reserved` 连图像也 100% 封存未动，未做任何官方上传。三个域（MOT17、DanceTrack、MOT20）的 ReID `last.pt` 均已完成固定 30 轮训练，**18 份 2048 维重嵌入缓存**全部生成并校验（S2 12 份 + S2b MOT20 6 份，§10.9）；S3 三域 `yolo26l` 检测器微调链 v2 先后经历两次外部中断：① 12-25 17:36:58 开始菜单关机（第 1 轮 ~4 分钟处，0 checkpoint，见 §10.10）；② 恢复后 12-25 22:19:29 **Windows 主机提交内存（commit）上限耗尽**导致 OpenCV `cv2.imdecode` 分配失败（第 2 轮第 522 步，仅完成第 1 轮且零验证指标，见 §10.11）。第二次中断残留已隔离归档，经用户批准将页面文件固定为 `C: 8 GB + F: 32 GB`（内置 NVMe，总 commit 上限由 ~40.62 GB 提至 ~72 GB，**不改任何预注册训练超参**），重启生效后将用原恢复链逐字节复用原链 v2 预注册与原 MOT17 manifest 重启三域训练，并原样重启 Post-S3 总队列。）
 
@@ -704,6 +704,20 @@ CodaBench 公开页混合了在线/离线、不同检测器、不同训练数据
   - 预计重启生效后系统 commit 上限由 **40.62 GB → ~72 GB**（对比 ~47.7 GB 峰值需求留出 **24 GB+ 余量**）。**恢复训练保持 100% 原预注册超参**（`workers=6`、`batch=4`、`epochs=7/4/3`、所有 lr/seed/增强参数、原链 v2 预注册 `F655EC83…` 与原 MOT17 manifest `C4212A7F…` 逐字节复用），仍用 SHA 未变的原 runner `run_s3_one_det_train.py` 与恢复链脚本 `run_s3_det_chain_v2_resume_after_shutdown.py`（SHA `423F4328…`），Post-S3 队列仍原样运行 `run_post_s3_gpu_queue.py`（SHA `AAAE1524…`）。
   - **第一次重启验证补遗（12-27 12:50:56 开机实测）**：首次重启后 `C:\pagefile.sys` 8 GB 正常创建，但 `F:\pagefile.sys` **磁盘上并未创建**（`dir /a` 不存在、commit 上限反而因 C: 缩到 8 GB 变成 39.12 GiB，无事件 26/49 报错）。根因是 `Memory Management` 下非默认 DWORD 键 **`PagefileOnOsVolume = 1`**（`smss.exe` 内建“只允许系统卷建页面文件”开关，静默忽略非系统卷项）。已于 12:55:02 经第二次 UAC 提权脚本将 **`PagefileOnOsVolume` 改为 `0`** 并再次固定 `PagingFiles`（修改前整键备份 `MemoryManagement_before_osvol_fix_20261227_125502.reg` 与日志已归档 `pagefile_config_evidence/`，非提权进程独立复核 `PagefileOnOsVolume=0` 成功）。**需再重启一次**使 F: 32 GB 生效；预期 commit 上限 = 39.12 GiB + 32 GiB ≈ **71 GiB**。
   - **重启与运维纪律**：重启前必须确认受控工作树 `dirty == ""`（相关文档立即提交）；重启后先只读验证 C:/F: `pagefile.sys` 实际字节与系统 commit 上限、`G:` 盘符与盲测封存哈希未变再启动。训练期间保持插电（AC 空闲睡眠已设为 0）、**禁止合盖/按电源键/开始菜单睡眠或关机**。
+
+### 10.12 注册表 100% 恢复原值与用户改走路线 1（零微调强预训练检测器快速验证，暂停 S3 微调训练）（1.1.11）
+
+- **背景与用户决策（2026-12-27 午后）**：为避开主机 commit 上限 OOM 继续跑 S3 `yolo26l` 微调训练，前节曾通过两次 UAC 写入 `PagingFiles`（C:8GB+F:32GB）并将 `AutomaticManagedPagefile` 改 False、`PagefileOnOsVolume` 改 0。用户在第一次重启后发现 F 盘页文件被 `PagefileOnOsVolume=1` 静默跳过，在提出“终极目标是世界第一 SOTA 追踪器，这些是否必须”后决定：**① 注册表修改全部恢复原值；② 改用路线 1——不重启、不跑 S3 微调训练，先用本地方案甲已下载的 COCO 预训练 `yolo26x.pt` / `yolo26l.pt` 零微调强检测框 + 已完成自训 ReID，在允许 dev 上走两阶段锁定预注册验证，争取尽快冻结出可冲榜候选（MOT17/20 审核继续并行等待）。**
+- **注册表恢复核验（只写回本次改动的 3 个键值）**：已通过一次 UAC 执行恢复脚本（`restore_result_*.txt` 归档 `G:\基准测试\_mot_v2_runs\specs\pagefile_config_evidence\`），独立非提权进程复核并与首次改动前导出的 `MemoryManagement_backup_20261227_124732.reg` 逐项比对完全一致：
+  - `AutomaticManagedPagefile = True`（恢复系统托管）；
+  - `PagingFiles`（`REG_MULTI_SZ`）= **`["?:\pagefile.sys"]`**（与备份 hex 逐字节一致）；
+  - `PagefileOnOsVolume`（DWORD）= **`1`**（与备份 `dword:00000001` 一致）；
+  - `Win32_PageFileSetting` 实例数 = `0`（与原状态一致）。F: 盘从未生成过 `pagefile.sys`（`dir /a` 不存在），无任何文件残留。当前未重启会话的运行期活动页文件仍是上次开机的 C: 8 GB（系统稳定），下次任意自然重启后自动回到原托管状态；**本项目不再要求重启电脑**。
+- **路线 1 为什么合规且正交（不变红线）**：
+  1. 强 ReID 资产直接复用已完成的 S2 `last.pt`（MOT17 `5449023C…`、DanceTrack `D6DA0935…`，均固定 30 轮零验证 `last.pt`）与 S2 重嵌入旧框缓存（`oldboxes` 配对基线），**零重训**。
+  2. 检测框升级候选为零微调 COCO `yolo26x.pt`（SHA `9FDD44A3…E92`）与 `yolo26l.pt`（SHA `9FE3C544…26`），推理契约沿用 §10.3/§10.7 固定参数（`imgsz=1280, conf=0.03, NMS 0.80 main / 0.95 pool95, max_det=300, infer_batch=4, end2end=False, classes=[0] person, LetterBox(1280,auto=False,scaleup=True,stride=32), 每次 NMS 独立 clone, canonical sort (-conf,x1,y1,x2,y2)`）。纯 `inference_mode` 推理无 DataLoader worker 子进程，commit 占用远低于 40 GB 系统上限。
+  3. 严格只在**允许 dev**（DanceTrack `train_dev` 20 条全帧、MOT17 `half_dev` 7 条仅前 H 帧）跑推理与跟踪评测；M 五条件 `A2_orig/A2_pow18/A2_lin06/A2_pow06`（新框 conf 变换）+ `A1_orig`（公开 FRCNN 框配同 ReID）与 §10.7 完全一致；M `half_dev` 记录每序列最大读取帧号 `<= H` 作证据。**不碰 20 条盲测、不碰 `half_val`、MOT20 train、旧 DanceTrack `val`，本轮不跑任何官方 test 图像。**
+  4. **两阶段 `open('x')` 锁**：第一阶段在生成任何零微调缓存前写 `track_b_s3z_zeroshot_cache_build_prereg.json`，锁死检测器/ReID 权重 SHA、推理参数、脚本 SHA，并**内嵌锁死后续跟踪门禁与 11-tag 固定面板规则**；第二阶段生成缓存落盘 manifest 后写 `track_b_s3z_zeroshot_det_dev_prereg.json`（断言门禁与第一阶段逐字一致），用**原样未改的统一运行器 `run_unified_dev_ablation.py`** 先 `--validate-only` 再正式跑。门禁沿用 §10.7 原值（`D meanSeqHOTA ≥ +0.20`、`D 折胜 ≥3/5`、`M meanHOTA5 ≥ +0.10`、`D IDSW 增幅 ≤2%`），`selected_tag` 仅是本地 dev 里程碑候选，`blind_nomination_allowed=False`，未过门如实记 `null`，禁止逃逸改门重刷。
 
 ---
 
