@@ -1,6 +1,6 @@
 # 赛道 B 系统级 SOTA 冲榜协议与官方渠道契约（MOT17 / MOT20 / DanceTrack）
 
-> **版本**：1.1.13（2026-12-27）
+> **版本**：1.1.14（2026-12-27）
 > **范围**：赛道 B（系统级完全体冲榜）的目标与口径分离契约、官方 test 渠道与两档目标水位、训练与下载/上传纪律；§6 首轮模块与 B2 初筛、§8 方案甲下载物化与 S1 SAM2 沙箱、§9 S2 `io_workers` 与训练前契约，以及 §10 工程推进记录（S2 MOT17 `last.pt` 完成与 DanceTrack 启动前 `str==Path` 事故及不可变 manifest v2 替代；S3 零验证 `last.pt` 检测训练模块、三域 YOLO 训练数据集与资源预算链式预注册；S4 `SystemMotTracker` 默认关闭 `mask_mix` 接入与改前快照 1,200 次逐位对拍、SAM2 动态移除/重生因果 smoke、当前 PyTorch 未编 FlashAttention 导致必须开 BF16 autocast 的实测结论、YOLO26 `end2end` 与 NMS 原地改写坑）；全部 clean-room，`ai/`、`rust/`、golden 零改动。
 > **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2303 passed, 2 skipped**；P3 产品落地**仍未触发**，20 条 `blind_reserved` 连图像也 100% 封存未动，未做任何官方上传。三个域（MOT17、DanceTrack、MOT20）的 ReID `last.pt` 均已完成固定 30 轮训练，**18 份 2048 维重嵌入缓存**全部生成并校验（S2 12 份 + S2b MOT20 6 份，§10.9）；S3 三域 `yolo26l` 检测器微调链 v2 先后经历两次外部中断：① 12-25 17:36:58 开始菜单关机（第 1 轮 ~4 分钟处，0 checkpoint，见 §10.10）；② 恢复后 12-25 22:19:29 **Windows 主机提交内存（commit）上限耗尽**导致 OpenCV `cv2.imdecode` 分配失败（第 2 轮第 522 步，仅完成第 1 轮且零验证指标，见 §10.11）。第二次中断残留已隔离归档，经用户批准将页面文件固定为 `C: 8 GB + F: 32 GB`（内置 NVMe，总 commit 上限由 ~40.62 GB 提至 ~72 GB，**不改任何预注册训练超参**），重启生效后将用原恢复链逐字节复用原链 v2 预注册与原 MOT17 manifest 重启三域训练，并原样重启 Post-S3 总队列。）
 
@@ -793,6 +793,21 @@ CodaBench 公开页混合了在线/离线、不同检测器、不同训练数据
 - **机选与冻结决策说明（如实披露）**：
   1. `full_link`（纯默认离线连接、不插值）在 target 与 cross 两套特征下**同步提升 D HOTA（+0.319 / +0.545）、D meanSeq（+0.214 / +0.346）、AssA、IDF1、MOTA、M mean5（+0.150 / +0.148）、M minA2，同时降低 IDSW（−4 / −12）与 M IDSW（−14 / −13），Frag 不增**——是干净的离线连接增益，论文消融核心证据。
   2. `interpolate_gaps`（补帧插值）虽大幅降 IDSW/Frag 并升 M `mean5`，但牺牲 D COMBINED HOTA（−0.046 / −0.004）、DetA 与 MOTA（**−1.564 / −2.163**），且在 identity-clean cross 下折胜仅 2/5 **未过预注册 promote 门**。注意 runner 全局 `selected_tag` 字段显示为 `tgt_sel__full_link_interp` 是因为其选择循环按 `candidate_tag` 各自匹配所属 pair（两个 base 的 promote pair 候选 tag 不同），故 `tgt` 单 pair 过门即入选——**如实披露此细节，冻结决策按逐 base `pair_results` 与跨口径一致性做出：主冻结采用 `online_only` 与 `full_system_link`（不加插值）两个分开标注的口径，不把未在 cross 过门的插值塞入主冻结候选。**
+
+### 10.15 B3 DanceTrack 冻结候选官方 test 前向与双 zip 完成（1.1.14：已生成自检候选包，未上传）
+
+- **前置 dev 逐字节复现门 100% 通过**：B3 独立前向管线（主 NMS0.80 + `compute_sequence_gmc` + `extract_reid_into_new_cache` + `SystemMotTracker` + 读回在线 txt 后跑 `link_tracklets`）在 4 条 `train_dev` 序列（`dancetrack0001/0006/0008/0012`）上与 S3z/A2 已评测产物 **`xyxy/conf/feat_reid(2048)/gmc` 全部 `np.array_equal`**，且 `online_only` txt 与 S3z、`full_system_link` txt 与 A2 **SHA-256 逐字节相等**、打包器 `format_and_validate_rows` 字节与写盘 txt 相等；证明写入证据 `dev_repro_bitwise_proof.json` 后才进入 test 阶段。v1 曾因 `scale_boxes` 缩进在 `inference_mode` 块外于首个 dev 批次中止（未碰 test），已隔离归档并走 `supersedes` 写 B3 v2 预注册 `track_b_b3_dancetrack_freeze_prereg_v2.json`（SHA **`587CB166244A380116DA8E9839C58AC42125F90490979519D5DEBEFB632239F8`**，参数与门禁设置与 v1 完全一致）。
+- **官方 test 前向执行（15:19:37–16:24:37，总 wall 4380.6s，退出码 0，stderr 零报错）**：仅在 `G:\基准测试\DanceTrack\test_input`（35 序列、38,551 帧）上跑前向，前后及阶段中反复断言 `gt.txt=0`、`gt` 目录=0（无 GT 可读）、盲测 41 缓存/封存清单/密封 GT zip 哈希全不变。产物根目录 `G:\基准测试\_mot_v2_runs\b3_dancetrack_freeze\`，完成报告 `b3_freeze_report.json` SHA **`A6B80C0EC45E6735A4073941961B1FB9CD2CD420657AE59520A7964C27B1E51E`**。
+- **两个候选 zip（均用 `build_submission_zip` 生成，独立复核 CRC、根目录平铺 35 个 `.txt`、10 列与尾列 `-1,-1,-1`、宽高>0、zip 成员字节与磁盘 txt 一致；`min_box_area=0, max_aspect_wh=None` 与 dev 口径完全一致；`upload_performed=False, upload_authorized=False`）**：
+
+| 模式 | zip 文件名 | 字节数 | 总行数 | SHA-256 | 本地允许 dev 参考指标（train_dev） |
+|---|---|---:|---:|---|---|
+| `online_only`（纯在线） | `dancetrack_b3_online_only_v1.zip` | 4,866,816 | 278,266 | `9F4AD837076397957143F4894D541607F0286641DE822E195A495C40D4CD81AE` | target ReID HOTA 57.806 / IDF1 60.954；cross HOTA 50.960 / IDF1 51.873 |
+| `full_system_link`（在线+默认离线连接，无插值，**推荐首选**） | `dancetrack_b3_full_system_link_v1.zip` | 4,864,390 | 278,266 | `3820C724B3C243897C30066429EA0633C069B68902D814693D4594B2A2C029FA` | target ReID HOTA 58.125 / IDF1 61.408；cross HOTA 51.505 / IDF1 52.663 |
+
+- **上传门禁状态（不变铁律）**：
+  - DanceTrack `Submission Format` 页面原文（已 pin `codabench_pages_text.json` SHA）明确要求“`.txt` 直接放 zip 根目录（`Important`: not inside a subfolder）”，35 个真实 test 序列名直接来自本地 `test_input` 物化清单（SHA `B586F1CD…DD15`），DanceTrack **0 个 dummy 文件**。`prepare_upload_candidate_pack` 额外要求的“用户从已登录浏览器 `结果` 页下载的公开参考 zip”尚未取得；上传前可由用户决定是否补一份参考 zip 走该防呆门，或直接以官方页面格式哈希证据写 §3.4 上传预注册。
+  - **必须取得用户对“哪一次、哪一个 zip”单独明确同意**后，写 `open('x')` 上传预注册（`track_b_submission_<name>.json`），在用户已登录浏览器 `我的投稿` 界面上传（不绕过登录/验证码直接 POST 接口），传后只读保存 submission id、原始返回指标与 zip SHA，标记为已消耗 test 评估，**分数绝不进入任何调参**。DanceTrack 对标已发表最高线 SAM2MOT `75.8`（公开页 90.50 异常线不作目标），MOT17/MOT20 审核未过前不上传。仓库代码自全套件 `2303 passed, 2 skipped` 后零改动。
 
 ---
 

@@ -1,4 +1,11 @@
-# 当前最新执行进展块（2026-12-27，协议 1.1.13：路线 1 后续 A 已完成 cross 2/2 过门与离线连接验证，主冻结 online_only / full_system_link 准备 B3 DanceTrack 候选包；先读此块再读下方历史块）
+# 当前最新执行进展块（2026-12-27，协议 1.1.14：B3 DanceTrack 双候选 zip 已完成自检、dev 逐字节复现门 100% 过，等待用户指定单次上传授权；先读此块再读下方历史块）
+
+> **1.1.14 最新时点（2026-12-27 16:30，优先于下方所有时点块；协议 §10.15）**：
+> - **B3 已于 16:24:37 全部正常完成（退出码 0，无后台进程）**：dev 4 序列全链逐字节复现门 100% 过（框/conf/feat_reid/GMC 全等，online txt 与 S3z、link txt 与 A2 逐字节 SHA 相同），随后完成 DanceTrack 官方 `test_input` 35 序列 0 GT 前向并打出 2 个根目录平铺 35 成员自检 zip。完成报告 `G:\基准测试\_mot_v2_runs\b3_dancetrack_freeze\b3_freeze_report.json`（SHA `A6B80C0E…1E51E`），B3 v2 预注册 SHA `587CB166…39F8`。
+> - **两个 zip（均 278,266 行、`upload_performed=False`、`upload_authorized=False`，尚未上传）**：
+>   - 推荐首选 `full_system_link`：`zips\dancetrack_b3_full_system_link_v1.zip`（4,864,390 B，SHA `3820C724B3C243897C30066429EA0633C069B68902D814693D4594B2A2C029FA`）；
+>   - 纯在线备选 `online_only`：`zips\dancetrack_b3_online_only_v1.zip`（4,866,816 B，SHA `9F4AD837076397957143F4894D541607F0286641DE822E195A495C40D4CD81AE`）。
+> - **下一棒红线**：必须等用户明确指定**哪一个 zip、同意这一次 DanceTrack（14885）上传**后，写 `open('x')` 上传预注册 `track_b_submission_<name>.json`，在用户已登录浏览器 `我的投稿` 上传（不绕过登录/验证码 POST，排队期间严禁取消重传），保存 submission id 与原始返回指标 JSON；分数绝不回头调参。若用户要先走 `prepare_upload_candidate_pack` 防呆门，请其从已登录浏览器 `结果` 页下载一条公开提交 zip 到 `G:\基准测试\_downloads\`。MOT17/MOT20 仍待审核、MOT20 还需核 `我的投稿` 入口；盲测封存已独立复核未变；未 push。
 
 > **1.1.13 最新时点（2026-12-27 15:10，优先于下方所有时点块；协议 §10.14）**：
 > - **用户选 A 已完成全部允许 dev 验证，盲测封存独立复核未变、代码零改动（全套件 2303 passed, 2 skipped）**：
