@@ -1,5 +1,7 @@
 # 当前最新执行进展块（2026-12-27，协议 1.1.17：1194565 官方 test 出分 54.7 HOTA 已归档已消耗；S4 0/4 null 负结果已归档；无后台进程；先读此块再读下方历史块）
 
+> **PR 提交记录（2026-12-27 用户指令）**：用户要求按仓库 PR 规则提交 PR 且先不合并。已推 `codex/mot-v2-tracker` 到 `public`（`EclipticAxis/OminVisionFlowSight`）并创建 **Draft PR #45**：`https://github.com/EclipticAxis/OminVisionFlowSight/pull/45`（`base=main`、`draft=true`、未开启 auto-merge、未合并；PR 模板与 CI 预检全过）。GitHub 记录 JSON `G:\基准测试\_mot_v2_runs\specs\track_b_github_pr_record_20261227.json`。
+
 > **1.1.17 最新时点（2026-12-27 约 18:30，优先于下方所有时点块；协议 §10.18）**：
 > - **DanceTrack 官方 test `1194565` 已完成评分并归档（已消耗一次 test 评估）**：用户提供 `scoring_result (1).zip`（`exitCode: 0`，耗时 47.16s）与 `prediction_result (1).zip`（仅 null 元数据，单评分程序模式正常现象）。**官方指标：HOTA `54.7` / MOTA `84.3` / IDF1 `58.3` / AssA `41.0` / DetA `73.2`**。`scores.json` SHA `52FADAA7…`，原始 zip SHA `367E969F…`；已原字节归档至 `G:\基准测试\_mot_v2_runs\official_submissions\dancetrack_1194565\`，`final_score_record.json` SHA **`9714C190…C651`**（`consumed_official_test_evaluation=True`）。zip SHA `3820C724…` 与上传预注册 `9B8CC36E…` 一致。
 > - **诚实对标**：54.7 远低于已发表 SOTA 线（SAM2MOT `75.8`、MOTIP `73.7`、TrackTrack `66.5`），**未创任何榜面名次**。它是首条走通官方格式的 test 锚点。短板在 AssA（41.0，`train_dev` 仅 199 身份的 ReID 泛化弱）与 DetA/MOTA（73.2/84.3 vs MOTIP 82.6/92.7）。**严禁拿 54.7 这组分数去调任何参数、权重或决定补传 `online_only`**（`online_only` 未经授权禁止上传；任何下次上传必须新本地 dev 预注册冻结 + 新上传预注册 + 用户新的单次明确同意）。是否把 `1194565` 设为公开榜单条目由用户自己决定（代理未点公开开关）。
