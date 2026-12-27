@@ -702,6 +702,7 @@ CodaBench 公开页混合了在线/离线、不同检测器、不同训练数据
     - `PagingFiles`（`REG_MULTI_SZ`）：`["?:\pagefile.sys"]` → **`["C:\pagefile.sys 8192 8192", "F:\pagefile.sys 32768 32768"]`**（C: 固定 8 GB 供启动卷 dump 且比原 9.5 GB 更小；F: 固定 32 GB，F: 剩余空间仍 ~170 GB）。
     - 原注册表导出备份：`MemoryManagement_backup_20261227_124732.reg` 与结果日志 `setup_result_20261227_124732.txt` 已归档到 `G:\基准测试\_mot_v2_runs\specs\pagefile_config_evidence\`。
   - 预计重启生效后系统 commit 上限由 **40.62 GB → ~72 GB**（对比 ~47.7 GB 峰值需求留出 **24 GB+ 余量**）。**恢复训练保持 100% 原预注册超参**（`workers=6`、`batch=4`、`epochs=7/4/3`、所有 lr/seed/增强参数、原链 v2 预注册 `F655EC83…` 与原 MOT17 manifest `C4212A7F…` 逐字节复用），仍用 SHA 未变的原 runner `run_s3_one_det_train.py` 与恢复链脚本 `run_s3_det_chain_v2_resume_after_shutdown.py`（SHA `423F4328…`），Post-S3 队列仍原样运行 `run_post_s3_gpu_queue.py`（SHA `AAAE1524…`）。
+  - **第一次重启验证补遗（12-27 12:50:56 开机实测）**：首次重启后 `C:\pagefile.sys` 8 GB 正常创建，但 `F:\pagefile.sys` **磁盘上并未创建**（`dir /a` 不存在、commit 上限反而因 C: 缩到 8 GB 变成 39.12 GiB，无事件 26/49 报错）。根因是 `Memory Management` 下非默认 DWORD 键 **`PagefileOnOsVolume = 1`**（`smss.exe` 内建“只允许系统卷建页面文件”开关，静默忽略非系统卷项）。已于 12:55:02 经第二次 UAC 提权脚本将 **`PagefileOnOsVolume` 改为 `0`** 并再次固定 `PagingFiles`（修改前整键备份 `MemoryManagement_before_osvol_fix_20261227_125502.reg` 与日志已归档 `pagefile_config_evidence/`，非提权进程独立复核 `PagefileOnOsVolume=0` 成功）。**需再重启一次**使 F: 32 GB 生效；预期 commit 上限 = 39.12 GiB + 32 GiB ≈ **71 GiB**。
   - **重启与运维纪律**：重启前必须确认受控工作树 `dirty == ""`（相关文档立即提交）；重启后先只读验证 C:/F: `pagefile.sys` 实际字节与系统 commit 上限、`G:` 盘符与盲测封存哈希未变再启动。训练期间保持插电（AC 空闲睡眠已设为 0）、**禁止合盖/按电源键/开始菜单睡眠或关机**。
 
 ---
