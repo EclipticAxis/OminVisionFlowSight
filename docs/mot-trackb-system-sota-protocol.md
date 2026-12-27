@@ -1,6 +1,6 @@
 # 赛道 B 系统级 SOTA 冲榜协议与官方渠道契约（MOT17 / MOT20 / DanceTrack）
 
-> **版本**：1.1.11（2026-12-27）
+> **版本**：1.1.12（2026-12-27）
 > **范围**：赛道 B（系统级完全体冲榜）的目标与口径分离契约、官方 test 渠道与两档目标水位、训练与下载/上传纪律；§6 首轮模块与 B2 初筛、§8 方案甲下载物化与 S1 SAM2 沙箱、§9 S2 `io_workers` 与训练前契约，以及 §10 工程推进记录（S2 MOT17 `last.pt` 完成与 DanceTrack 启动前 `str==Path` 事故及不可变 manifest v2 替代；S3 零验证 `last.pt` 检测训练模块、三域 YOLO 训练数据集与资源预算链式预注册；S4 `SystemMotTracker` 默认关闭 `mask_mix` 接入与改前快照 1,200 次逐位对拍、SAM2 动态移除/重生因果 smoke、当前 PyTorch 未编 FlashAttention 导致必须开 BF16 autocast 的实测结论、YOLO26 `end2end` 与 NMS 原地改写坑）；全部 clean-room，`ai/`、`rust/`、golden 零改动。
 > **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2303 passed, 2 skipped**；P3 产品落地**仍未触发**，20 条 `blind_reserved` 连图像也 100% 封存未动，未做任何官方上传。三个域（MOT17、DanceTrack、MOT20）的 ReID `last.pt` 均已完成固定 30 轮训练，**18 份 2048 维重嵌入缓存**全部生成并校验（S2 12 份 + S2b MOT20 6 份，§10.9）；S3 三域 `yolo26l` 检测器微调链 v2 先后经历两次外部中断：① 12-25 17:36:58 开始菜单关机（第 1 轮 ~4 分钟处，0 checkpoint，见 §10.10）；② 恢复后 12-25 22:19:29 **Windows 主机提交内存（commit）上限耗尽**导致 OpenCV `cv2.imdecode` 分配失败（第 2 轮第 522 步，仅完成第 1 轮且零验证指标，见 §10.11）。第二次中断残留已隔离归档，经用户批准将页面文件固定为 `C: 8 GB + F: 32 GB`（内置 NVMe，总 commit 上限由 ~40.62 GB 提至 ~72 GB，**不改任何预注册训练超参**），重启生效后将用原恢复链逐字节复用原链 v2 预注册与原 MOT17 manifest 重启三域训练，并原样重启 Post-S3 总队列。）
 
@@ -718,6 +718,37 @@ CodaBench 公开页混合了在线/离线、不同检测器、不同训练数据
   2. 检测框升级候选为零微调 COCO `yolo26x.pt`（SHA `9FDD44A3…E92`）与 `yolo26l.pt`（SHA `9FE3C544…26`），推理契约沿用 §10.3/§10.7 固定参数（`imgsz=1280, conf=0.03, NMS 0.80 main / 0.95 pool95, max_det=300, infer_batch=4, end2end=False, classes=[0] person, LetterBox(1280,auto=False,scaleup=True,stride=32), 每次 NMS 独立 clone, canonical sort (-conf,x1,y1,x2,y2)`）。纯 `inference_mode` 推理无 DataLoader worker 子进程，commit 占用远低于 40 GB 系统上限。
   3. 严格只在**允许 dev**（DanceTrack `train_dev` 20 条全帧、MOT17 `half_dev` 7 条仅前 H 帧）跑推理与跟踪评测；M 五条件 `A2_orig/A2_pow18/A2_lin06/A2_pow06`（新框 conf 变换）+ `A1_orig`（公开 FRCNN 框配同 ReID）与 §10.7 完全一致；M `half_dev` 记录每序列最大读取帧号 `<= H` 作证据。**不碰 20 条盲测、不碰 `half_val`、MOT20 train、旧 DanceTrack `val`，本轮不跑任何官方 test 图像。**
   4. **两阶段 `open('x')` 锁**：第一阶段在生成任何零微调缓存前写 `track_b_s3z_zeroshot_cache_build_prereg.json`，锁死检测器/ReID 权重 SHA、推理参数、脚本 SHA，并**内嵌锁死后续跟踪门禁与 11-tag 固定面板规则**；第二阶段生成缓存落盘 manifest 后写 `track_b_s3z_zeroshot_det_dev_prereg.json`（断言门禁与第一阶段逐字一致），用**原样未改的统一运行器 `run_unified_dev_ablation.py`** 先 `--validate-only` 再正式跑。门禁沿用 §10.7 原值（`D meanSeqHOTA ≥ +0.20`、`D 折胜 ≥3/5`、`M meanHOTA5 ≥ +0.10`、`D IDSW 增幅 ≤2%`），`selected_tag` 仅是本地 dev 里程碑候选，`blind_nomination_allowed=False`，未过门如实记 `null`，禁止逃逸改门重刷。
+
+### 10.13 路线 1 零微调强检测两阶段预注册完成：4/4 主配对过门、`selected_tag` 非空（1.1.12）
+
+- **执行与工程小恢复记录（2026-12-27 13:02–14:45）**：
+  - Stage 1 首次构建在 13:08:24 跑完 M `half_dev` 七条零微调双 NMS 原始框缓存后，因调用 keyword-only 的 `extract_reid_into_new_cache` 误用位置参数报 `TypeError` 退出（**0 个 ReID 缓存、0 跟踪/GT 指标**）；首次跟随器按设计在 90 秒宽限内即时报错退出。原 Stage 1 预注册（SHA `55952FE7…2C28`）与 v1 构建脚本、旧 S3 脚本 SHA 全部原封未动；单序列真实探针（21,871 行 2048 维 + 条件变换 + `compute_extra_det_frame`）验证通过后，写 v2 构建脚本与 v2 预注册（`track_b_s3z_zeroshot_cache_build_prereg_v2.json` SHA **`7FD9BB9AD45C975811B779E3BBEEE45CA96C81F36324608DCD26E7DCA3D96D13`**，`supersedes` 链向原 Stage 1，硬断言 `planned_tracking_spec`/`inference_fixed_params`/`scope_lock` 100% 不变），复用校验后的 `zs_yolo26x` M 原始缓存并全部 keyword 调用完成重嵌入。恢复说明 JSON `track_b_s3z_stage1_to_v2_recovery_note.json`（SHA `D50D5808…`）归档。
+  - v2 缓存构建于 **14:39:21 全部完成**（总耗时 5023.55s，stderr 零报错），写出 `track_b_s3z_zeroshot_caches_manifest.json`（SHA **`232B0B52DF76697C74DDECD2AF3BF1F682B60D121BA7B62052CC2DC025B4D19B`**）。第二阶段跟随器（v2）自动完成 Stage 2 预注册生成、`--validate-only` 与完整统一运行器消融（跟踪+TrackEval 总耗时 **308.4s**，14:45:33 退出码 0）。进程全部正常结束退出，当前无后台实验进程、GPU 空闲。
+- **证据与哈希清单**：
+  - Stage 2 跟踪预注册：`track_b_s3z_zeroshot_det_dev_prereg.json`（SHA **`FC7C2B86749BFE880B768CD13E466BE9FF82B762BA97F452EC12B5BF7054D307`**，11 tag、8 个 pairwise，原样未改的 `run_unified_dev_ablation.py`）。
+  - `selection.json` SHA **`802A5D39A753F2A3126EAFB3F593B241AFF6FAB0F875CBA7A0685AE2208E0078`**；运行目录 `G:\基准测试\_mot_v2_runs\track_b_s3z_zeroshot_det_dev\`；流水线完成标记 `track_b_s3z_zeroshot_stage2_pipeline_completion.json` SHA **`D809B86A602EF2B4315695C286C0DA0FCD730AE015550450E56920B9DD6C6714`**。
+  - 完整性报告 `integrity_report.json`：`passed=True`，`anchor_txt_sha_checked=55` 与 B2 逐字节一致，`anchor_max_abs_diff_d=0.0`、`anchor_max_abs_diff_m=0.0`，`blind_seals_verified=true`，`blind_tracking_executed=false`、`blind_trackeval_executed=false`、`blind_gt_read=false`、`blind_images_used=false`；结束后独立复核 41 缓存/封存清单/密封 GT zip 哈希仍全部一致。`blind_candidate_from_this_dev_run_only=null`（`blind_nomination_allowed=False`）。
+- **结果总览（`selected_tag = zs_yolo26x__l1_w00_n0_m3__zs_only`，4/4 主配对全部过门，门禁沿用 §10.7 原值未改）**：
+
+| tag | D HOTA (COMBINED) | D meanSeqHOTA | D AssA | D DetA | D IDF1 | D MOTA | D IDSW | D Frag | M meanHOTA5 | M minA2 | M 总 IDSW |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `anchor_cm_qfix_z1`（旧共识锚点） | 47.018 | 44.137 | 32.019 | 69.358 | 47.376 | 80.625 | 1520 | 3142 | 53.110 | 51.754 | 805 |
+| `old__l1_w00_n0_m3`（旧框+同目标ReID） | 53.210 | 50.716 | 40.586 | 69.987 | 56.289 | 81.128 | 1263 | 3067 | 53.982 | 52.125 | 597 |
+| `old__l1_w00_n1_m3`（旧框+同目标ReID） | 53.142 | 50.677 | 40.683 | 69.658 | 55.842 | 80.915 | 1311 | 3089 | 53.791 | 52.137 | 684 |
+| **`zs_yolo26x__l1_w00_n0_m3__zs_only`（选中）** | **57.806** | **54.638** | **47.317** | **70.824** | **60.954** | 79.358 | **1189** | **2689** | **55.629** | **54.506** | 756 |
+| `zs_yolo26x__l1_w00_n0_m3__zs_plus_extra` | 57.784 | 54.820 | 47.293 | 70.804 | 60.951 | 79.351 | 1172 | 2674 | 55.649 | 54.611 | 755 |
+| `zs_yolo26x__l1_w00_n1_m3__zs_only` | 57.680 | 54.373 | 47.387 | 70.415 | 60.727 | 78.979 | 1265 | 2718 | 55.567 | 54.842 | 795 |
+| `zs_yolo26l__l1_w00_n0_m3__zs_only` | 56.106 | 53.215 | 44.433 | 71.045 | 59.063 | 80.422 | 1195 | 2760 | 54.647 | 53.438 | 674 |
+
+  - 4 个 `primary_det_only` 配对（`zs_only` vs 同 `st` 的 `old` 同 ReID 基线，门禁 `D meanSeqHOTA≥+0.20 / 折胜≥3 / M mean5≥+0.10 / D IDSW增幅≤2%`）**4/4 全过**：
+    - `zs_yolo26x` `n0_m3`：D meanSeq **+3.922**（HOTA Δ+4.596、AssA +6.731、IDF1 +4.665、IDSW −74、Frag −378）、折胜 3/5，M mean5 **+1.647**、minA2 **+2.381**；
+    - `zs_yolo26x` `n1_m3`：D meanSeq **+3.696**（HOTA Δ+4.538）、折胜 4/5，M mean5 **+1.776**、minA2 **+2.705**；
+    - `zs_yolo26l` `n0_m3` / `n1_m3`：D meanSeq **+2.498 / +3.929**，M mean5 **+0.666 / +0.658**，亦全过。选中规则（各过门候选的 D meanSeq Δ + M mean5 Δ 之和最大）选出 `zs_yolo26x__l1_w00_n0_m3__zs_only`。
+  - 次要角色 `extra`（pool95 `extra_dets` 松 NMS 池）增益接近零且对 `l1_w00_n1_m3` 微负（`n1` 下 `zs_plus_extra` D meanSeq Δ−0.443 未过非主门）；选中格 `zs_only` 不使用 `extra` 通道，结构更简洁。
+- **必须如实写明的口径边界（防 dev 数字误当 test 预期）**：
+  1. 本轮目标域 ReID（`reid_dt_traindev_rn50` / `reid_mot17_rn50`）是在各自目标 train GT（含本地 `train_dev` / `half_dev` 所属 train 序列身份）上训练的，**在本地 dev 评测时存在同身份记忆红利**（AssA/IDF1/IDSW 偏乐观，`old` 基线也已因此受益达 D HOTA 53.2）。官方 test 身份与 train 不相交，**在官方 test 上使用目标域 ReID 本身 100% 合规且是标准做法**（测试身份对 ReID 同样陌生），但 test 的 AssA/IDF1/HOTA **不能直接按本地 `57.8` 预估**。
+  2. **检测框对比完全无身份泄漏**：`yolo26x`/`yolo26l` 是 COCO 零微调模型，从未见过任何 MOT/DT 图像或标注；`zs_only` vs `old` 配对中 ReID 模型与跟踪器参数逐字相同，只换检测框，因此 **D meanSeq +3.92 / M mean5 +1.65 的检测升级增益是干净真实的**，不受 ReID 记忆影响。同时 M 总 IDSW 虽比 `old` 基线增（596/684→756/795，因低置信框池召回更密），但选中格 M 总 IDSW `756` 仍低于旧共识锚点 `805`，且 `minA2` 显著提升 `+2.38`。
+  3. `blind_reserved` 20 条盲测依旧 100% 封存、零跟踪零评测，本轮候选**不自动进入盲测，也不自动上传**；若用于 DanceTrack 官方 test 首提，须按 §3.4 写独立上传预注册并取得用户对该次的明确同意，如实标注 `online_only` / `full_system` 口径与训练来源声明。
 
 ---
 
