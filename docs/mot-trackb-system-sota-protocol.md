@@ -1,8 +1,8 @@
 # 赛道 B 系统级 SOTA 冲榜协议与官方渠道契约（MOT17 / MOT20 / DanceTrack）
 
-> **版本**：1.1.9（2026-12-25）
+> **版本**：1.1.10（2026-12-27）
 > **范围**：赛道 B（系统级完全体冲榜）的目标与口径分离契约、官方 test 渠道与两档目标水位、训练与下载/上传纪律；§6 首轮模块与 B2 初筛、§8 方案甲下载物化与 S1 SAM2 沙箱、§9 S2 `io_workers` 与训练前契约，以及 §10 工程推进记录（S2 MOT17 `last.pt` 完成与 DanceTrack 启动前 `str==Path` 事故及不可变 manifest v2 替代；S3 零验证 `last.pt` 检测训练模块、三域 YOLO 训练数据集与资源预算链式预注册；S4 `SystemMotTracker` 默认关闭 `mask_mix` 接入与改前快照 1,200 次逐位对拍、SAM2 动态移除/重生因果 smoke、当前 PyTorch 未编 FlashAttention 导致必须开 BF16 autocast 的实测结论、YOLO26 `end2end` 与 NMS 原地改写坑）；全部 clean-room，`ai/`、`rust/`、golden 零改动。
-> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2303 passed, 2 skipped**；P3 产品落地**仍未触发**，20 条 `blind_reserved` 连图像也 100% 封存未动，未做任何官方上传。三个域（MOT17、DanceTrack、MOT20）的 ReID `last.pt` 均已完成固定 30 轮训练，**18 份 2048 维重嵌入缓存**全部生成并校验（S2 12 份 + S2b MOT20 6 份，§10.9）；S3 三域 `yolo26l` 检测器微调链 v2 首次运行（17:32:52 启动）于 2026-12-25 17:36:58 被外部 Windows 开始菜单正常关机（事件 1074，非崩溃）中断，仅跑至第 1/7 轮约 4 分钟、**0 checkpoint、0 验证指标**；21:55 已按 §10.10 将残留目录隔离归档、逐字节复用原链 v2 预注册与原 MOT17 manifest 从初始 `yolo26l.pt` 重新固定轮次训练三域，并原样重启 Post-S3 总队列守候自动接力。）
+> **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2303 passed, 2 skipped**；P3 产品落地**仍未触发**，20 条 `blind_reserved` 连图像也 100% 封存未动，未做任何官方上传。三个域（MOT17、DanceTrack、MOT20）的 ReID `last.pt` 均已完成固定 30 轮训练，**18 份 2048 维重嵌入缓存**全部生成并校验（S2 12 份 + S2b MOT20 6 份，§10.9）；S3 三域 `yolo26l` 检测器微调链 v2 先后经历两次外部中断：① 12-25 17:36:58 开始菜单关机（第 1 轮 ~4 分钟处，0 checkpoint，见 §10.10）；② 恢复后 12-25 22:19:29 **Windows 主机提交内存（commit）上限耗尽**导致 OpenCV `cv2.imdecode` 分配失败（第 2 轮第 522 步，仅完成第 1 轮且零验证指标，见 §10.11）。第二次中断残留已隔离归档，经用户批准将页面文件固定为 `C: 8 GB + F: 32 GB`（内置 NVMe，总 commit 上限由 ~40.62 GB 提至 ~72 GB，**不改任何预注册训练超参**），重启生效后将用原恢复链逐字节复用原链 v2 预注册与原 MOT17 manifest 重启三域训练，并原样重启 Post-S3 总队列。）
 
 ---
 
@@ -682,6 +682,27 @@ CodaBench 公开页混合了在线/离线、不同检测器、不同训练数据
   3. 全部通过后 `open('x')` 写出规范路径 `track_b_s3_det_chain_completion.json`（含标准 `detectors` 字段供 Stage A 读取，并附 `recovery_provenance` 指向事故 JSON 与恢复脚本哈希）。
   4. **Post-S3 总队列原样重启**：`run_post_s3_gpu_queue.py`（SHA-256 `AAAE15249788C51C234B671414AE609F7A7A7EEB60E728337888AB45238CB105`）**代码零改动**重新守候，仍按原顺序执行 Stage A（S3 允许 dev 双 NMS 缓存）→ S4 smoke → S4 full D/M 因果掩码线索。
   5. **多域链期间工作树纪律（维护要点）**：`run_s3_one_det_train.py` 在**每个域训练启动前**都断言 `git status --porcelain --untracked-files=no` 为 `""`（不 pin HEAD commit 号，只 pin 4 个代码文件 SHA）。因此 S3 数小时训练期间若更新文档，必须立即本地提交保持 `dirty == ""`，严禁留未提交的受控文件改动；也严禁改动 4 个 pin 代码文件、`system_tracker.py`（S4 pin）及 S4 脚本 pin 文件。运维侧须避免在 GPU 长链运行期间通过开始菜单关机/重启系统。本次恢复前全套件实测 3 passed, 2 skipped\（91.13s，仓库代码零改动）。
+
+### 10.11 S3 第二次中断（主机 commit 上限 OOM）取证、隔离与 F 盘页面文件根治契约（1.1.10）
+
+- **事故真实根因（修正“仅被关机打断”的直觉判断）**：
+  - 12-25 21:57:33 重启的 S3 恢复链并非一直健康跑到关机——它于 **22:11:56 跑完第 1 轮**（`results.csv` 1 行仅 `train/box_loss` 等训练损失与 lr 列，**无任何验证列/验证指标**，耗时 801.359s），随后在 **22:19:06** 触发 Windows `Resource-Exhaustion-Detector` **事件 2004（虚拟内存不足）**，**22:19:26–22:19:29** 在 DataLoader worker 3 的 `cv2.imdecode` 抛出 `OpenCV(5.0.0) (-4:Insufficient memory) Failed to allocate 6220800 bytes`（1920×1080×3）退出（`Detector training subprocess failed domain=mot17_train rc=1`，第 2 轮停在第 522/1329 步）。**第 1 轮保存的 `last.pt`/`best.pt`（epoch 索引 0/6）绝不能使用**。
+  - 更早一次运行（17:32:52 启动）在 **17:34:52** 也曾触发事件 2004——说明这是可复现的 commit 上限撞墙，不是偶发软件冲突。
+- **事件 2004 精确 Private Bytes（提交内存）与上限核算**：
+  - 22:19:06：主进程 `python.exe (33956)` Private Bytes **`19,182,641,152`（17.86 GiB）**；worker `21128`/`9608` 各 `2,135,572,480` / `2,104,549,376` 字节（~2.1 GB）；17:34:52 主进程 `35436` 同为 `19,056,357,376` 字节。
+  - 本机物理内存 `33,412,722,688` B（32 GB），系统托管页面文件 `C:\pagefile.sys` 实际仅 **9.5 GB**（注册表 `PagingFiles = ?:\pagefile.sys`），开机后实测系统 **commit 上限 = 40.62 GB**，空闲基线已用 commit **15.91 GB**（含内核/驱动/Hyper-V VBS）。
+  - 需求合计 ≈ 主进程 19.2 + 6 worker × 2.1 (12.6) + 空闲基线 15.9 ≈ **47.7 GB > 40.62 GB 上限**（超出 ~7 GB）。物理 RAM 工作集并未满，但 Windows commit 额度（含 WDDM 对约 12 GB GPU 显存分配的 backing 记账、pin_memory 预取队列——`build.py` 训练 `shuffle=True` 时 `prefetch_factor=4`、6 worker 加载 CUDA 运行时栈）先撞顶，导致换页降速（2.5 → 1.1 it/s）后分配失败。随后 Post-S3 守候进程空等至 **12-26 07:57:47 触发自身 10h 超时退出**（未写任何 prereg 或输出）；12-26 17:07 发生合盖/按钮睡眠并恢复，12-26 20:31:55 再次发生开始菜单关机（此时 S3 早已退出），12-27 12:19:20 重新开机。
+- **第二次残留隔离（不删不改证据）**：
+  - 脚本 `G:\基准测试\_mot_v2_runs\s3_det_scripts\quarantine_commit_oom_s3_mot17.py` 校验残留目录仅含 `args.yaml`、`results.csv`（1 行训练轮、0 验证列）及第 1 轮 `last.pt`/`best.pt`（**从未 `torch.load`、从未推理使用**，只算字节 SHA 入档），`shutil.move` 至 `G:\基准测试\_models_trackb\_quarantine_interrupted_runs\yolo26l_mot17_train_i1280_b4_e7_s20261225_commit_oom_20261225_221929`。
+  - 事故 JSON（`open('x')`）：`track_b_s3_commit_oom_incident_20261225.json`（SHA-256 **`4808E8B620697D03DFB02244DFCACADC76A6954C421128051527719A8AA7A1CC`**）。事后 MOT17 `expected_run_dir` 恢复不存在，MOT20/DT manifest、结果 JSON、链完成 JSON、Post-S3 prereg/输出全部确认仍不存在。
+- **页面文件扩容方案与落盘位置（用户拍板放 F 盘；只改标准页面文件项，不改任何训练超参）**：
+  - **总线核查（关键）**：`C/D/E/F` 均在内置 NVMe（Disk 0，`BusType=NVMe`）；**`G:` 与 `H:` 均在 USB 外接 NVMe 硬盘盒（Disk 2，`Realtek RTL9210CN`，`BusType=USB`）**，USB 可热插拔总线不能可靠承担内核页面文件（拒绝创建/掉盘蓝屏风险），故严禁放 G/H。用户选择大页面文件放 **F:**（NTFS，原空闲 202.24 GB）。
+  - 经用户授权后通过一次 UAC 提权脚本（`C:\ProgramData\VisionBata_pagefile\setup_pagefile_f.ps1`，先 `reg.exe export` 备份原键再改）执行，结果 `STATUS=SUCCESS`：
+    - `AutomaticManagedPagefile`：`True → False`；
+    - `PagingFiles`（`REG_MULTI_SZ`）：`["?:\pagefile.sys"]` → **`["C:\pagefile.sys 8192 8192", "F:\pagefile.sys 32768 32768"]`**（C: 固定 8 GB 供启动卷 dump 且比原 9.5 GB 更小；F: 固定 32 GB，F: 剩余空间仍 ~170 GB）。
+    - 原注册表导出备份：`MemoryManagement_backup_20261227_124732.reg` 与结果日志 `setup_result_20261227_124732.txt` 已归档到 `G:\基准测试\_mot_v2_runs\specs\pagefile_config_evidence\`。
+  - 预计重启生效后系统 commit 上限由 **40.62 GB → ~72 GB**（对比 ~47.7 GB 峰值需求留出 **24 GB+ 余量**）。**恢复训练保持 100% 原预注册超参**（`workers=6`、`batch=4`、`epochs=7/4/3`、所有 lr/seed/增强参数、原链 v2 预注册 `F655EC83…` 与原 MOT17 manifest `C4212A7F…` 逐字节复用），仍用 SHA 未变的原 runner `run_s3_one_det_train.py` 与恢复链脚本 `run_s3_det_chain_v2_resume_after_shutdown.py`（SHA `423F4328…`），Post-S3 队列仍原样运行 `run_post_s3_gpu_queue.py`（SHA `AAAE1524…`）。
+  - **重启与运维纪律**：重启前必须确认受控工作树 `dirty == ""`（相关文档立即提交）；重启后先只读验证 C:/F: `pagefile.sys` 实际字节与系统 commit 上限、`G:` 盘符与盲测封存哈希未变再启动。训练期间保持插电（AC 空闲睡眠已设为 0）、**禁止合盖/按电源键/开始菜单睡眠或关机**。
 
 ---
 
