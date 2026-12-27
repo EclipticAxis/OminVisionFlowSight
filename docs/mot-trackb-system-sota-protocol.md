@@ -1,6 +1,6 @@
 # 赛道 B 系统级 SOTA 冲榜协议与官方渠道契约（MOT17 / MOT20 / DanceTrack）
 
-> **版本**：1.1.12（2026-12-27）
+> **版本**：1.1.13（2026-12-27）
 > **范围**：赛道 B（系统级完全体冲榜）的目标与口径分离契约、官方 test 渠道与两档目标水位、训练与下载/上传纪律；§6 首轮模块与 B2 初筛、§8 方案甲下载物化与 S1 SAM2 沙箱、§9 S2 `io_workers` 与训练前契约，以及 §10 工程推进记录（S2 MOT17 `last.pt` 完成与 DanceTrack 启动前 `str==Path` 事故及不可变 manifest v2 替代；S3 零验证 `last.pt` 检测训练模块、三域 YOLO 训练数据集与资源预算链式预注册；S4 `SystemMotTracker` 默认关闭 `mask_mix` 接入与改前快照 1,200 次逐位对拍、SAM2 动态移除/重生因果 smoke、当前 PyTorch 未编 FlashAttention 导致必须开 BF16 autocast 的实测结论、YOLO26 `end2end` 与 NMS 原地改写坑）；全部 clean-room，`ai/`、`rust/`、golden 零改动。
 > **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2303 passed, 2 skipped**；P3 产品落地**仍未触发**，20 条 `blind_reserved` 连图像也 100% 封存未动，未做任何官方上传。三个域（MOT17、DanceTrack、MOT20）的 ReID `last.pt` 均已完成固定 30 轮训练，**18 份 2048 维重嵌入缓存**全部生成并校验（S2 12 份 + S2b MOT20 6 份，§10.9）；S3 三域 `yolo26l` 检测器微调链 v2 先后经历两次外部中断：① 12-25 17:36:58 开始菜单关机（第 1 轮 ~4 分钟处，0 checkpoint，见 §10.10）；② 恢复后 12-25 22:19:29 **Windows 主机提交内存（commit）上限耗尽**导致 OpenCV `cv2.imdecode` 分配失败（第 2 轮第 522 步，仅完成第 1 轮且零验证指标，见 §10.11）。第二次中断残留已隔离归档，经用户批准将页面文件固定为 `C: 8 GB + F: 32 GB`（内置 NVMe，总 commit 上限由 ~40.62 GB 提至 ~72 GB，**不改任何预注册训练超参**），重启生效后将用原恢复链逐字节复用原链 v2 预注册与原 MOT17 manifest 重启三域训练，并原样重启 Post-S3 总队列。）
 
@@ -749,6 +749,50 @@ CodaBench 公开页混合了在线/离线、不同检测器、不同训练数据
   1. 本轮目标域 ReID（`reid_dt_traindev_rn50` / `reid_mot17_rn50`）是在各自目标 train GT（含本地 `train_dev` / `half_dev` 所属 train 序列身份）上训练的，**在本地 dev 评测时存在同身份记忆红利**（AssA/IDF1/IDSW 偏乐观，`old` 基线也已因此受益达 D HOTA 53.2）。官方 test 身份与 train 不相交，**在官方 test 上使用目标域 ReID 本身 100% 合规且是标准做法**（测试身份对 ReID 同样陌生），但 test 的 AssA/IDF1/HOTA **不能直接按本地 `57.8` 预估**。
   2. **检测框对比完全无身份泄漏**：`yolo26x`/`yolo26l` 是 COCO 零微调模型，从未见过任何 MOT/DT 图像或标注；`zs_only` vs `old` 配对中 ReID 模型与跟踪器参数逐字相同，只换检测框，因此 **D meanSeq +3.92 / M mean5 +1.65 的检测升级增益是干净真实的**，不受 ReID 记忆影响。同时 M 总 IDSW 虽比 `old` 基线增（596/684→756/795，因低置信框池召回更密），但选中格 M 总 IDSW `756` 仍低于旧共识锚点 `805`，且 `minA2` 显著提升 `+2.38`。
   3. `blind_reserved` 20 条盲测依旧 100% 封存、零跟踪零评测，本轮候选**不自动进入盲测，也不自动上传**；若用于 DanceTrack 官方 test 首提，须按 §3.4 写独立上传预注册并取得用户对该次的明确同意，如实标注 `online_only` / `full_system` 口径与训练来源声明。
+
+### 10.14 路线 1 后续 A 双验证完成：身份干净 cross ReID 2/2 过门、离线默认连接正增益而插值被门禁拦下（1.1.13）
+
+- **用户决策**：用户在路线 1 首批结果后回复 **`A`**，批准在允许 dev 上执行：① 身份不相交 `cross` ReID 干净复核；② 离线后处理 `full_system` 用模块默认参数做预注册验证并与 `online_only` 分开报告（我提出的选项 A 同时约定：完成后冻结候选、生成官方 test 推理与自检 zip 呈报，**等用户单独同意才上传**）。全程仓库代码零改动，冻结基线全套件实测 **`2303 passed, 2 skipped`**（59.10s）。
+
+#### 10.14.1 A1：身份不相交 `cross` ReID 干净复核（2/2 主门全过，剥离同身份记忆红利）
+
+- **设计与执行**：D `train_dev` 使用 **MOT17 训练的 ReID `last.pt`**（训练身份仅 MOT17 GT 509 类，与 DanceTrack `train_dev` 身份零交集）；M `half_dev` 使用 **DanceTrack `train_dev` 训练的 ReID `last.pt`**（与 MOT17 身份零交集）。`zs_yolo26x` `zs_only` 新框缓存用上述 cross ReID 重嵌特征（D 372,494 行、M `A2_orig` 118,125 行，重嵌耗时 441.6s），`old_cross` 基线直接复用 S2 已生成的 cross 旧框缓存（M `A1_orig` 公共框缓存经核验 `xyxy/conf` 与 `zs` 完全一致后共用）。A1 跟踪预注册先于任何 cross 跟踪指标写出（门禁先于重嵌入已在 `track_b_a1_cross_reid_job_prereg.json` 锁死，阈值与 S3z 原 §10.7 门禁完全相同：`D meanSeq ≥+0.20 / 折胜≥3 / M mean5 ≥+0.10 / D IDSW增幅 ≤2%`）。原样未改的 `run_unified_dev_ablation.py` 跑 5 tag（275 任务，退出码 0）。
+- **哈希证据链**：
+  - A1 job 预注册 SHA `7B7E6F20…E81A`；A1 cross 缓存摘要 SHA **`C2492A6DCAA8B9B154E43067AD564F09369A7B30337E08133E99EBE91731900F`**；
+  - A1 跟踪预注册 `track_b_a1_cross_reid_det_prereg.json` SHA **`1C47429FB95243348FAE5A1CC747928E68A200500279FA901752BEF9B9FEC9B7`**；
+  - `selection.json` SHA **`DE3C2E0A4F4D902286852A16BEA5454A8788C13BA28EBF2C084F780967EF4FAC`**；运行目录 `G:\基准测试\_mot_v2_runs\track_b_a1_cross_reid_det\`；
+  - `integrity_report.json`：`passed=True`，55 锚点 txt SHA 全对、`anchor_max_abs_diff_d=0.0`、`anchor_max_abs_diff_m=0.0`、盲测 `tracking/trackeval/gt_read/images_used` 全为 `false`。A1+A2 后再次独立复核 41 盲测缓存 + 封存清单 + 密封 GT zip 哈希未变。
+- **A1 结果表（D `train_dev` 20 条 + M `half_dev` 五条件）**：
+
+| tag | D HOTA | D meanSeq | D AssA | D DetA | D IDF1 | D MOTA | D IDSW | D Frag | M mean5 | M minA2 | M 总IDSW |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `old_cross__l1_w00_n0_m3`（旧框+cross ReID） | 47.613 | 44.944 | 32.816 | 69.382 | 49.465 | 80.708 | 1542 | 3078 | 53.119 | 51.426 | 695 |
+| `zs_yolo26x_cross__l1_w00_n0_m3`（A1 选中） | **50.960** | **46.855** | **37.312** | 69.874 | **51.873** | 78.927 | 1531 | **2757** | **54.636** | **53.912** | 885 |
+| `old_cross__l1_w00_n1_m3` | 47.528 | 45.156 | 32.732 | 69.315 | 49.147 | 80.572 | 1597 | 3122 | 53.072 | 51.288 | 759 |
+| `zs_yolo26x_cross__l1_w00_n1_m3` | **51.192** | **46.992** | **37.777** | 69.620 | **52.553** | 78.602 | 1527 | **2788** | **54.506** | **53.856** | 1004 |
+
+  - 两个主配对 **2/2 过门**（`selected_tag = zs_yolo26x_cross__l1_w00_n0_m3`，`blind_candidate=null`）：`n0` D meanSeq **+1.911**、HOTA **+3.347**、AssA +4.496、IDF1 +2.408、IDSW −11、折胜 3/5，M mean5 **+1.517**、minA2 **+2.486**；`n1` D meanSeq **+1.836**、HOTA **+3.664**、折胜 4/5，M mean5 **+1.434**、minA2 **+2.568**。
+  - **定量揭示记忆红利与真实泛化**：同一跟踪器同一批旧框下，`target` 目标域 ReID 在 dev 比身份干净 `cross` ReID 高出约 **5.6 HOTA**（`53.210 → 47.613`）——证明上一轮 `oldboxes` 53.21 主要是同身份记忆红利。换用零微调 `yolo26x` 检测框后，**在完全没有身份记忆红利的 `cross` 特征上 D HOTA 仍从 `47.61` 跃升至 `50.96`（+3.35）/ `51.19`（+3.66）**，在本地 `train_dev` 上超过本地参考 `tt_mot_fixed`（D HOTA 48.792、IDF1 48.993）约 **+2.17 / +2.40 HOTA**，IDF1 也超过它（51.87 / 52.55 vs 48.99）；M 侧 M 总 IDSW 随密集候选召回上升（695→885），但 HOTA/minA2 显著改善。检测器升级结论彻底去掉了身份泄漏疑虑。
+
+#### 10.14.2 A2：离线后处理（`link_tracklets` / `interpolate_gaps` **模块默认参数零调参**）预注册验证
+
+- **口径与恢复记录**：两个固定在线基线 `tgt_sel`（S3z 选中的目标域 ReID 在线 `zs_only`）与 `cross_sel`（A1 的 identity-clean cross ReID 在线 `zs_yolo26x_cross__l1_w00_n0_m3`），各自跑 `online_only` → `full_link`（`link_tracklets(track_reid=None, max_gap=20, max_cost=0.55, w_iou=0.6, w_app=0.4, min_iou_mid=0.05, min_frames=1)`）→ `full_link_interp`（再叠加 `interpolate_gaps(max_gap=20, enabled=True)`）。参数通过 `inspect.signature` 断言等于模块默认值，**未做任何离线参数调节**。`online_only` 重写 txt 与来源 txt **逐字节 SHA 相等**且 TrackEval 指标差 **0.0**（`D_max_diff=0.0, M_max_diff=0.0`）。
+  - 工程小插曲（零指标泄漏）：A2 v1 在离线 txt 写完（`online_only` 逐字节断言通过）后、**任何 TrackEval 指标尚未计算**前，因动态加载模块名 `unified_runner_lib_a2` 在 spawn 子进程不可 import 触发 `PicklingError` 退出；部分目录隔离归档（未删除），原 v1 预注册（SHA `C7140247…C42BB`）与脚本不动，v2 脚本把顶层 `_eval_part_job_a2` 放本文件并调用 `benchmark.mot_v2_eval.run_trackeval_for_tags`（参数与统一运行器逐字一致），写 **v2 预注册**（SHA **`038014A496DB1EE30D24B93457C0AD8A937708B0C668DA36042123F30F5A9C21`**，`supersedes` 链向 v1，断言 `tags/bases/offline_defaults/pairwise_comparisons/selection_rule` 100% 相同）后重跑，81.5s 退出码 0。
+  - `selection.json` SHA **`5A0A4B08282C4BC6D2073ACD57BCDF3E048454A2A031DEBA0676205CAAF3BC4D`**；运行目录 `G:\基准测试\_mot_v2_runs\track_b_a2_offline_postproc_dev\`。
+- **A2 精确结果表**：
+
+| base / stage | D HOTA | D meanSeq | D AssA | D DetA | D IDF1 | D MOTA | D IDSW | D Frag | M mean5 | M minA2 | M 总IDSW | promote 门 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `tgt_sel__online_only` | 57.806 | 54.638 | 47.317 | 70.824 | 60.954 | 79.358 | 1189 | 2689 | 55.629 | 54.506 | 756 | — |
+| `tgt_sel__full_link` | **58.125** | **54.853** | **47.861** | 70.802 | **61.408** | **79.360** | **1185** | 2689 | **55.779** | **54.712** | **742** | 副步进过（主 promote 针对 link_interp） |
+| `tgt_sel__full_link_interp` | 57.760 | 54.785 | 47.846 | 69.960 | 60.787 | 77.794 | 1015 | 1953 | 56.534 | 55.946 | 700 | pass=True（仅本 base pair 过） |
+| `cross_sel__online_only` | 50.960 | 46.855 | 37.312 | 69.874 | 51.873 | 78.927 | 1531 | 2757 | 54.636 | 53.912 | 885 | — |
+| **`cross_sel__full_link`** | **51.505** | **47.200** | **38.114** | **69.876** | **52.663** | **78.934** | **1519** | 2757 | **54.784** | **54.051** | **872** | **link 步进全指标正增益** |
+| `cross_sel__full_link_interp` | 50.956 | 47.026 | 37.993 | 68.650 | 52.037 | 76.764 | 1306 | 2056 | 55.312 | 55.090 | 838 | **pass=False（卡在 `d_fold_wins` 2/5）** |
+
+- **机选与冻结决策说明（如实披露）**：
+  1. `full_link`（纯默认离线连接、不插值）在 target 与 cross 两套特征下**同步提升 D HOTA（+0.319 / +0.545）、D meanSeq（+0.214 / +0.346）、AssA、IDF1、MOTA、M mean5（+0.150 / +0.148）、M minA2，同时降低 IDSW（−4 / −12）与 M IDSW（−14 / −13），Frag 不增**——是干净的离线连接增益，论文消融核心证据。
+  2. `interpolate_gaps`（补帧插值）虽大幅降 IDSW/Frag 并升 M `mean5`，但牺牲 D COMBINED HOTA（−0.046 / −0.004）、DetA 与 MOTA（**−1.564 / −2.163**），且在 identity-clean cross 下折胜仅 2/5 **未过预注册 promote 门**。注意 runner 全局 `selected_tag` 字段显示为 `tgt_sel__full_link_interp` 是因为其选择循环按 `candidate_tag` 各自匹配所属 pair（两个 base 的 promote pair 候选 tag 不同），故 `tgt` 单 pair 过门即入选——**如实披露此细节，冻结决策按逐 base `pair_results` 与跨口径一致性做出：主冻结采用 `online_only` 与 `full_system_link`（不加插值）两个分开标注的口径，不把未在 cross 过门的插值塞入主冻结候选。**
 
 ---
 

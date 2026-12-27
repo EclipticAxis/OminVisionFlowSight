@@ -1,4 +1,10 @@
-# 当前最新执行进展块（2026-12-27，协议 1.1.12：路线 1 零微调强检测预注册 4/4 主门全过、selected_tag=zs_yolo26x__l1_w00_n0_m3__zs_only，等待用户决定下一步；先读此块再读下方历史块）
+# 当前最新执行进展块（2026-12-27，协议 1.1.13：路线 1 后续 A 已完成 cross 2/2 过门与离线连接验证，主冻结 online_only / full_system_link 准备 B3 DanceTrack 候选包；先读此块再读下方历史块）
+
+> **1.1.13 最新时点（2026-12-27 15:10，优先于下方所有时点块；协议 §10.14）**：
+> - **用户选 A 已完成全部允许 dev 验证，盲测封存独立复核未变、代码零改动（全套件 2303 passed, 2 skipped）**：
+>   - **A1 cross ReID（身份不相交）2/2 过门**（`track_b_a1_cross_reid_det`，`selection.json` SHA `DE3C2E0A…FAC`）：剥离目标 ReID 同身份记忆红利后（旧框 cross 仅 47.53–47.61，证明目标 ReID 在 dev 含 ~5.6 HOTA 记忆红利），换零微调 `yolo26x` 框仍使 cross D HOTA 升至 **50.960（`n0_m3`）/ 51.192（`n1_m3`）**（D meanSeq Δ **+1.911 / +1.836**，折胜 3/5 / 4/5，M mean5 Δ **+1.517 / +1.434**，均过 §10.7 原门禁）；本地超过 `tt_mot_fixed` `train_dev` HOTA 48.792 与 IDF1 48.993。
+>   - **A2 离线默认参数验证**（`track_b_a2_offline_postproc_dev`，`selection.json` SHA `5A0A4B08…C4D`）：**`full_link`（`link_tracklets` 默认参数、不插值）在 target 与 cross 下全指标正增益且 MOTA 微升/不降**（D HOTA 58.125 / 51.505，cross Δ **+0.545**、AssA +0.802、IDF1 +0.790、IDSW −12；M mean5 +0.150 / +0.148）；**插值 `full_link_interp` 在 cross 下未过 promote 门（折胜 2/5，D HOTA −0.004、MOTA −2.163）**，runner 全局 `selected_tag` 单字段局限已如实披露——**冻结不采用插值**，采用分开标注的 **`online_only`（纯在线）** 与 **`full_system_link`（在线 + 默认离线连接，无插值）** 双口径。
+> - **正在推进 B3（按选项 A 约定，做完 zip 呈报用户、绝不自动上传）**：先写 `open('x')` B3 冻结与前向预注册 → 在 `train_dev` 4 条确定性序列上做**检测框/ReID/GMC/在线 txt/离线连接 txt/打包字节全链逐字节复现断言**（不过则在碰 test 前直接中止）→ 通过后对 DanceTrack 官方 `test_input`（35 序列、38,551 帧、0 GT）推理并用 `build_submission_zip` 生成 `online_only` 与 `full_system_link` 两个根目录平铺 35 `.txt` 自检 zip → 呈报用户。上传预注册还须用户单次明确同意；若要走 `prepare_upload_candidate_pack` 防呆门需用户从已登录浏览器 `结果` 页下载一份公开参考 zip（不绕过鉴权）；MOT17/20 仍待审核、MOT20 还需核 `我的投稿` 入口。未 push。
 
 > **1.1.12 最新时点（2026-12-27 14:50，优先于下方所有时点块；协议 §10.13）**：
 > - **路线 1 全流程已跑完且退出码 0（当前无后台实验进程）**：v2 缓存构建 14:39:21 完成（manifest SHA `232B0B52…`），跟随器自动完成 Stage 2 预注册与统一运行器消融（308.4s，14:45:33 完成）。`selection.json` SHA **`802A5D39…E0078`**，运行目录 `G:\基准测试\_mot_v2_runs\track_b_s3z_zeroshot_det_dev\`。
