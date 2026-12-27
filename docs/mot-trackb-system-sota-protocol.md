@@ -1,6 +1,6 @@
 # 赛道 B 系统级 SOTA 冲榜协议与官方渠道契约（MOT17 / MOT20 / DanceTrack）
 
-> **版本**：1.1.16（2026-12-27）
+> **版本**：1.1.17（2026-12-27）
 > **范围**：赛道 B（系统级完全体冲榜）的目标与口径分离契约、官方 test 渠道与两档目标水位、训练与下载/上传纪律；§6 首轮模块与 B2 初筛、§8 方案甲下载物化与 S1 SAM2 沙箱、§9 S2 `io_workers` 与训练前契约，以及 §10 工程推进记录（S2 MOT17 `last.pt` 完成与 DanceTrack 启动前 `str==Path` 事故及不可变 manifest v2 替代；S3 零验证 `last.pt` 检测训练模块、三域 YOLO 训练数据集与资源预算链式预注册；S4 `SystemMotTracker` 默认关闭 `mask_mix` 接入与改前快照 1,200 次逐位对拍、SAM2 动态移除/重生因果 smoke、当前 PyTorch 未编 FlashAttention 导致必须开 BF16 autocast 的实测结论、YOLO26 `end2end` 与 NMS 原地改写坑）；全部 clean-room，`ai/`、`rust/`、golden 零改动。
 > **状态**：开发中（分支 `codex/mot-v2-tracker`，未合入 main；标准全套件 `venv\Scripts\python.exe -m pytest tests/` 实测 **2303 passed, 2 skipped**；P3 产品落地**仍未触发**，20 条 `blind_reserved` 连图像也 100% 封存未动，未做任何官方上传。三个域（MOT17、DanceTrack、MOT20）的 ReID `last.pt` 均已完成固定 30 轮训练，**18 份 2048 维重嵌入缓存**全部生成并校验（S2 12 份 + S2b MOT20 6 份，§10.9）；S3 三域 `yolo26l` 检测器微调链 v2 先后经历两次外部中断：① 12-25 17:36:58 开始菜单关机（第 1 轮 ~4 分钟处，0 checkpoint，见 §10.10）；② 恢复后 12-25 22:19:29 **Windows 主机提交内存（commit）上限耗尽**导致 OpenCV `cv2.imdecode` 分配失败（第 2 轮第 522 步，仅完成第 1 轮且零验证指标，见 §10.11）。第二次中断残留已隔离归档，经用户批准将页面文件固定为 `C: 8 GB + F: 32 GB`（内置 NVMe，总 commit 上限由 ~40.62 GB 提至 ~72 GB，**不改任何预注册训练超参**），重启生效后将用原恢复链逐字节复用原链 v2 预注册与原 MOT17 manifest 重启三域训练，并原样重启 Post-S3 总队列。）
 
@@ -839,6 +839,52 @@ CodaBench 公开页混合了在线/离线、不同检测器、不同训练数据
     - **门禁完全沿用 §10.7 原 S4 门禁原值**：`D meanSeqHOTA ≥ +0.15`、`D 折胜 ≥ 3/5`、`M meanHOTA5 ≥ +0.08`、`D IDSW 增幅 ≤ 2%`；`selection_rule` 同原脚本（`required_pair_roles=["primary_mask_effect"]`，`blind_nomination_allowed=False`）。
     - 额外完整性断言（跑完后独立核验，不改统一运行器）：`maskoff` 两组 tag 的所有 D/M 输出 txt 必须与 S3z 对应 `zs_only` 逐字节 SHA 相同且指标差 `0.0`；55 个 B2 锚点由统一运行器强制逐字节核对。
   - 全流程编排器：先跑 Stage B0 35 帧冒烟 fail-fast → B1-D `train_dev` 全量 21,597 帧掩码预计算 → B1-M `half_dev` 前 H 帧 2,657 帧掩码预计算 → 写 `track_b_s4_zs_mask_dev_prereg.json`（断言门禁与执行预注册逐字相等）→ 原样 `run_unified_dev_ablation.py --validate-only` 再完整运行 → 写出 `track_b_s4_zs_pipeline_completion.json`（`open('x')`）。只在允许 dev 跑，不碰任何 test 图像或 `half_val`/MOT20 train/旧 DT `val`/盲测，不上传任何官方提交。
+
+### 10.18 两个关键结果落盘归档：DanceTrack 官方 test `1194565` = 54.7 HOTA（已消耗）与 S4 掩码预实验 0/4 `null`（1.1.17）
+
+> 本节取代 §10.15/§10.16 的“未上传/排队待分”时点描述（对应时点快照原文仍保留于 §10.15/§10.16 与交接 1.1.14/1.1.15 块中，不回改历史）。本节**没有**使用官方返回分数去调整任何参数、权重或 S4 门禁（S4 门禁与执行预注册早在 12-25/17:09 即已锁死，远早于官方分数返回）。
+
+#### 10.18.1 DanceTrack 官方 test 首次评分结果（Submission ID `1194565`，已完成并归档）
+
+- **评分状态与用户下载证据**：用户自行在浏览器查看已出分，并提供了两个下载 zip：
+  - `D:\Edge\scoring_result (1).zip`（335 B，SHA-256 **`367E969F728307D461A1D3A287726D42F3CD26CAAB0388E7766C95B3D70AF8F7`**）：内含 `metadata`（原文 `elapsedTime: 47.16325855255127\nexitCode: 0\ningestionElapsedTime: null\ningestionExitCode: null\n`）与 **`scores.json`（70 B，SHA-256 `52FADAA73ED4A1621FCE2767A5C208189257E997306A22AA8817F2F7722BE6A4`）**；
+  - `D:\Edge\prediction_result (1).zip`（159 B，SHA-256 **`DBE8FDCC9D7FEF7372354F395FDCF325A82E06458F44F5F4D0803B37E5CD07A9`**）：仅含 `metadata`（`elapsedTime: null\nexitCode: null...`）。**说明**：本竞赛只有单一 `scoring_program`、无独立预测子程序，因此 `prediction_result` 元数据字段为 `null` 属正常平台结构，**不是失败**；真正的成功证据是 `scoring_result` 的 **`exitCode: 0`** 与 `scores.json`。
+- **归档位置与证据哈希（原文件不动，排他复制/排他写出）**：
+  - 目录 `G:\基准测试\_mot_v2_runs\official_submissions\dancetrack_1194565\`；原始 zip 逐字节复制为 `scoring_result_original_1194565.zip` 与 `prediction_result_original_1194565.zip`（SHA 与源完全相同）；另存独立 `scores_raw_1194565.json`（SHA `52FADAA7…`）与 `scoring_metadata_1194565.txt`；
+  - 汇总最终记录 `final_score_record.json`（`open('x')`，SHA-256 **`9714C190BC9341D5A882A60AAB355B4B72A2F6C8BAFE48DB134D8C10EFC6C651`**），其中 `consumed_official_test_evaluation=True`。
+- **官方 test 指标与已发表 SOTA 线对比（口径 `full_system`：在线 + 默认离线连接无插值；检测器 COCO 预训练零微调 + 仅 `train_dev` 199 身份训练的 R50 ReID）**：
+
+| 方法 / 来源 | 口径与发表 | HOTA | MOTA | IDF1 | AssA | DetA |
+|---|---|---:|---:|---:|---:|---:|
+| **VisionBata TrackB 首提（CodaBench `1194565`）** | **官方 test（`full_system_link`）** | **54.7** | **84.3** | **58.3** | **41.0** | **73.2** |
+| SAM2MOT (Grounding-DINO-L) | AAAI 2026 已发表最高线 | **75.8** | 88.5 | **83.9** | **72.2** | 79.7 |
+| SAM2MOT (Co-DINO-L) | AAAI 2026 | 75.5 | 89.2 | 83.4 | 71.3 | 80.3 |
+| MOTIP | CVPR 2025 | 73.7 | 92.7 | 79.4 | 65.9 | **82.6** |
+| ColTrack / MOTRv2 | ICCV/CVPR 2023 | 72.6 / 69.9 | 92.1 / 91.9 | 74.0 / 71.7 | 62.3 / 59.0 | — / 83.0 |
+| TrackTrack | CVPR 2025 | 66.5 | 93.6 | 67.8 | 52.9 | — |
+| 公开页异常榜首 `atomscott` | 不作目标 | 90.50（异常 AssA 90） | — | — | — | — |
+
+  - 相对 SAM2MOT 75.8 线的差距：**HOTA −21.1、MOTA −4.2、IDF1 −25.6、AssA −31.2、DetA −6.5**；也明显低于 TrackTrack 66.5（−11.8 HOTA）。**如实结论：首提远未达到已发表 SOTA，未创任何名次；它只是把“本地冻结 → 官方 test 推理 → zip 格式 → CodaBench 评分（exitCode 0）→ 证据归档”整条链路完整打通的第一个官方 test 锚点。**（是否将该私有投稿设为榜单公开由用户本人决定，代理未点击任何公开/榜单开关。）
+- **机制诊断（仅作机理与文献分析，绝不用于拿 test 分回调参数）**：
+  1. **外观泛化（AssA 41.0 / IDF1 58.3）是最大短板**：本地 dev 上同域目标 ReID 的 AssA 为 47.3（`maskoff`/`zs_only`），官方 test 陌生舞者上降到 41.0，印证了此前“`train_dev` 仅 199 个舞者身份的 ReID 在 dev 有强同身份记忆红利、跨身份泛化弱”的判断（对比 cross-dataset ReID dev AssA 37.3，官方 test 41.0 合理居于二者之间）。文献中 SAM2MOT 靠 SAM2 掩码传播记忆拿到 AssA 72.2，MOTIP 靠端到端身份建模拿到 AssA 65.9，**靠小数据自训 ReID + 框 IoU/余弦关联无法跳到 70 AssA**。
+  2. **检测召回与假阳性（DetA 73.2 / MOTA 84.3）同样偏弱**：对比 MOTIP `DetA 82.6 / MOTA 92.7`、TrackTrack `MOTA 93.6`，零微调通用 COCO 检测在舞蹈人体姿态/遮挡/相似服装场景下的 MOTA 基线明显偏低。提高域适配检测质量（在允许 train GT 固定轮次微调）与开放词汇/更强行人检测先验是文献共同方向。
+
+#### 10.18.2 S4 SAM2 因果掩码线索预实验结果：0/4 主门未过，`selected_tag = null`（如实归档负结果）
+
+- **运行完整性（全部核验通过）**：S4 编排器于 **18:22:53** 全部正常结束（退出码 0，总 wall `4412.3s`）：原 12-25 S4 job 预计算 D（`train_dev` 21,597 帧，`3730.3s`）与 M（`half_dev` 前 H 帧 2,657 帧，`462.9s`）全部完成，S4 跟踪预注册 `track_b_s4_zs_mask_dev_prereg.json` 自动落盘并断言门禁等于执行预注册，`--validate-only` 与统一运行器完整消融（`207.2s`）均成功。
+- **SHA 证据链**：`track_b_s4_zs_pipeline_completion.json` SHA **`742940EA40F3C2A66E4BA94BFE2F662D245322E8C9B35F5344894F1EA8F00096`**；归档摘要 `official_submissions\s4_zs_dev_negative_result_archive.json` SHA **`2A27AFC91CDBE04FF013968F8E3301C56C99E0521A5D502018554FC8ADD0EB86`**。统一运行器 `integrity_report.json` `passed=True`（55 锚点 txt 逐字节一致、指标差 0.0，盲测未跟踪/未评测/未读 GT/未用图像）；编排器额外断言通过：**两组 `maskoff` 的全部 D/M 输出 txt 与 S3z `zs_only` 逐字节 SHA 相同且指标差 0.0**；盲测封存哈希归档时再核全过。
+- **S4 面板结果（D `train_dev` 与 M `half_dev` 五条件，门禁为 §10.7 原值）**：
+
+| 候选 vs 各自 `maskoff` | D HOTA | ΔD HOTA | ΔD 等权HOTA | ΔD AssA | ΔD IDSW | D 折胜(/5) | ΔM mean5 | ΔM minA2 | 未过门 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `n0_m3` `mmix025` vs `maskoff`（`57.806`） | 57.248 | −0.558 | −1.004 | −0.966 | −36 | 3 | +0.046 | +0.127 | `d_mean_seq_hota_gain`, `m_mean_cond_hota_gain` |
+| `n0_m3` `mmix040` vs `maskoff` | 57.283 | −0.523 | −0.983 | −0.794 | +9 | 3 | +0.004 | +0.009 | `d_mean_seq_hota_gain`, `m_mean_cond_hota_gain` |
+| `n1_m3` `mmix025` vs `maskoff`（`57.680`） | 57.687 | +0.007 | −0.775 | +0.026 | +3 | 3 | −0.020 | +0.073 | `d_mean_seq_hota_gain`, `m_mean_cond_hota_gain` |
+| `n1_m3` `mmix040` vs `maskoff` | 57.924 | +0.244 | −0.465 | +0.353 | +30 | 2 | −0.040 | −0.002 | 四项全挂（含折胜 2/5 与 IDSW 超 2%） |
+
+  - **结论**：**0/4 过门，`selected_tag=null`、`blind_candidate=null`**。简单把 SAM2 掩码外接框 IoU 与卡尔曼预测 IoU 做线性混合（`blend_geometry_cost`）在已很强的 `yolo26x` 检测输入上未能提分：D 等权 HOTA 一致下跌（−0.46～−1.00），即便部分配置 COMBINED HOTA 微升也只是集中少数大序列且伴随折胜率下降或 IDSW 超门。
+  - **机制解释（供论文消融/分析）**：① 掩码来自旧弱参考轨迹（`yolo26s`）的锚点 prompt 传播，在舞者密集、服装高度相似场景下锚点身份本身可能漂移；② `mask_assign_min_iou=0.05` 较松，按 IoU Hungarian 分配掩码框给不同来源的候选轨迹时易错配；③ 用当帧掩码框 IoU 替换卡尔曼运动预测 IoU，削弱了快速非线性舞蹈运动中的运动外推先验。
+  - **`no_escape` 纪律**：严格接受 0/4 负结果，**严禁**为了追门继续在同一 dev 上扫 `mask_mix`、`mask_assign_min_iou`、`mask_min_cue_score` 或 `w_app`。所有 S4 掩码配置（含未过门格）严禁拿去跑盲测、`half_val`、MOT20 train 或旧 DanceTrack `val`。
 
 ---
 
